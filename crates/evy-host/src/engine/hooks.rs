@@ -1,7 +1,7 @@
 //! The hooks of one launch ([`Launched`]): their attaches and reports, and the tool calls the ACP
 //! stream shows that no check allowed.
 //!
-//! Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]), and a call is acted
+//! Every start issues the runtime's hook a fresh token ([`Core::issue_launch`]), and a call is acted
 //! on only when it carries this launch ([`Core::launched_for`]). A session is loaded in this
 //! connection, and prompted, only once its hook attached for the ACP open that admitted it
 //! ([`Opening`]).
@@ -35,12 +35,12 @@ fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
 }
 
 impl Core {
-    /// A fresh token for `kind`'s hook on the launch that starts now, which pins its session
-    /// folder's workspace. Whatever an earlier launch's hook still had in flight reaches nothing.
-    pub(super) fn issue_hook(
+    /// Fresh tokens for the launch of `kind` that starts now, which pins its session folder's
+    /// workspace. Whatever an earlier launch still had in flight reaches nothing.
+    pub(super) fn issue_launch(
         &mut self,
         kind: RuntimeKind,
-    ) -> crate::runtime::endpoints::HookEndpoint {
+    ) -> crate::runtime::endpoints::LaunchEndpoints {
         let adapter = self.adapter(kind);
         let cwd = std::path::PathBuf::from(adapter.describe().session_cwd);
         let limits = self.config.settings.tools().limits;
@@ -68,7 +68,7 @@ impl Core {
             first_step: None,
             model: None,
         });
-        self.tool_server.issue_hook(number)
+        self.tool_server.issue_launch(number)
     }
 
     /// What the launch's file tools resolve paths against.
@@ -193,10 +193,10 @@ impl Core {
             .retain(|s| Some(s.id.as_str()) != reloading);
     }
 
-    /// The launch's connection is gone: its hook reaches nothing any more.
-    pub(super) fn forget_hook(&mut self) {
+    /// The launch's connection is gone: nothing of it reaches EVY any more.
+    pub(super) fn revoke_launch(&mut self) {
         if let Some(launched) = self.launched.take() {
-            self.tool_server.revoke_hook(launched.number);
+            self.tool_server.revoke_launch(launched.number);
         }
     }
 
@@ -223,7 +223,7 @@ impl Core {
             return;
         };
         let completed = request.outcome == Outcome::Completed;
-        if !self.record_outcome(&allowed.recorded, completed) {
+        if !self.record_outcome(&allowed.recorded, request.outcome) {
             channel::answer(reply, ReportReply::NotRecorded);
             return;
         }
@@ -340,13 +340,14 @@ impl Core {
         let kind = self.kind;
         (self.log).warn(Component::Engine, format!("{what}; stopping {kind}"));
         let error = fill(&why.turn, &[("runtime", kind.display_name())]);
-        self.forget_hook();
-        if let Some(turn) = self.turn.as_mut() {
+        self.revoke_launch();
+        // A paused turn has no agent of its own to stop, and waits for the next one.
+        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.paused()) {
             turn.approvals.interrupted = true;
             turn.approvals.end_error = Some(error.clone());
+            self.cancel_turn();
+            self.fail_turn(error);
         }
-        self.cancel_turn();
-        self.fail_turn(error);
         let conn = self.take_conn();
         let why = why.runtime.clone();
         self.stop(conn, kind, AfterStop::Fail { why });

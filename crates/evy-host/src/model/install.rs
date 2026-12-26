@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 use crate::api::{ModelState, ModelStatus, StartFailure, StartPart};
 use crate::channel;
 use crate::config::Component;
-use crate::deps::installs::{InstallLock, Installs, Look};
+use crate::deps::installs::{InstallHolds, InstallLock, Installs, Look};
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -28,6 +28,8 @@ pub(super) struct ServerTool {
     /// Its name in `config/dependencies.json`.
     pub(super) name: &'static str,
     pub(super) installs: Installs,
+    /// Those of `installs`.
+    pub(super) holds: InstallHolds,
     /// Held while the program is looked for and installed.
     pub(super) lock: InstallLock,
     pub(super) store: Arc<Store>,

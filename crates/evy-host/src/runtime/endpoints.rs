@@ -1,5 +1,6 @@
 //! Where a launch's runtime reaches EVY, each with that launch's credential: the MCP endpoint its
-//! model's tools use, and the endpoint its hook asks.
+//! model's tools use, and the endpoint its hook asks. Both are made for one launch and revoked with
+//! it.
 
 use std::fmt;
 
@@ -43,6 +44,20 @@ impl fmt::Debug for Credential {
         f.debug_struct("Credential")
             .field("url", &self.url)
             .finish_non_exhaustive()
+    }
+}
+
+/// What one launch is given to reach EVY.
+#[derive(Clone, Debug)]
+pub struct LaunchEndpoints {
+    pub hook: HookEndpoint,
+    /// `None`: the agent runs for a test that has no tools of EVY's.
+    pub tools: Option<ToolEndpoint>,
+}
+
+impl From<HookEndpoint> for LaunchEndpoints {
+    fn from(hook: HookEndpoint) -> Self {
+        LaunchEndpoints { hook, tools: None }
     }
 }
 
@@ -94,20 +109,26 @@ impl HookEndpoint {
     }
 }
 
-/// Where a runtime's model calls EVY's own tools, with that runtime's token.
+/// Where a launch's model calls EVY's own tools, with this launch's token.
 #[derive(Clone, Debug)]
-pub(crate) struct ToolEndpoint(Credential);
+pub struct ToolEndpoint(Credential);
 
 impl ToolEndpoint {
     pub(crate) fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
         ToolEndpoint(Credential::new(url, token))
     }
 
-    pub(crate) fn url(&self) -> &str {
+    /// What a profile written before any launch names: it has the server's entry, which opens
+    /// nothing until a launch fills it in.
+    pub(crate) fn unissued() -> Self {
+        Self::new("", "")
+    }
+
+    pub fn url(&self) -> &str {
         &self.0.url
     }
 
-    pub(crate) fn authorization(&self) -> String {
+    pub fn authorization(&self) -> String {
         self.0.authorization(&MCP.authorization_scheme)
     }
 

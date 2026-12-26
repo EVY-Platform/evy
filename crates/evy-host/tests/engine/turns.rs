@@ -1,7 +1,7 @@
 //! Prompts, replies and what a chat keeps: commits, cancels, imports and synced turns.
 
 use evy_contracts::runtime_names::ModelBinding;
-use evy_host::api::{OtherModel, PromptRefusal};
+use evy_host::api::OtherModel;
 use evy_host::runtime::profiles;
 
 use super::waiting::message;
@@ -14,7 +14,7 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     let mut host = Host::start(&fixture.dir, fakes, Opts::default());
 
     let snap = host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(snap.refuses, None);
+    assert_eq!(snap.blocked, None);
     assert_eq!(snap.runtime.agent.as_ref().unwrap().name, FX.agent_names.pi);
     assert_eq!(fakes.pi.cleanups(), 1);
     assert_eq!(fakes.hermes.cleanups(), 1);
@@ -276,7 +276,7 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_death_before_the_commit_discards_the_reply() {
+async fn host_death_before_the_commit_starts_the_task_again() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let hooks = EngineHooks::default();
@@ -305,14 +305,18 @@ async fn host_death_before_the_commit_discards_the_reply() {
     assert_eq!(host.turn_ids(&conv).len(), 1);
     drop(host);
 
-    let mut host = fixture.ready().await;
+    // The task starts again, from the chat as the store has it.
+    let mut host = Host::start(&fixture.dir, fakes, Opts::default());
+    host.wait_started().await;
+    let again = host.finish(&conv).await.turn_id.unwrap();
     assert_eq!(host.store.conversations().unwrap().len(), 1);
-    assert_eq!(host.turn_ids(&conv), vec![first.turn_id.clone().unwrap()]);
-    let reply = host.prompt(Some(&conv), &FX.recall.pin.ask).await;
-    assert_eq!(reply.ok(), FX.recall.pin.answer);
+    let first = first.turn_id.unwrap();
+    assert_eq!(host.turn_ids(&conv), [first.clone(), again]);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
-    assert_eq!(ids(&imports[0].turns), vec![first.turn_id.unwrap()]);
+    assert_eq!(ids(&imports[0].turns), [first]);
+    let reply = host.prompt(Some(&conv), &FX.recall.pin.ask).await;
+    assert_eq!(reply.ok(), FX.recall.pin.answer);
     assert_eq!(
         host.prompt(Some(&conv), &FX.recall.code.ask).await.ok(),
         FX.recall.code.answer
@@ -542,23 +546,9 @@ async fn the_identity_is_settled_before_a_saved_session_loads() {
     fixture.assert_intact();
 }
 
-fn message_limit() -> usize {
+pub(super) fn message_limit() -> usize {
     let limit = LIMITS["engine"]["max_message_bytes"].as_u64().unwrap();
     usize::try_from(limit).unwrap()
-}
-
-/// The limit is on the bytes of my own text, and counts nothing else.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_over_the_limit_is_refused_with_its_text() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let text = format!("{}a", "é".repeat(message_limit() / "é".len()));
-    assert_eq!(text.len(), message_limit() + 1);
-    host.refused(None, &text).await;
-    assert_eq!(host.refusal(), PromptRefusal::TooLong);
-    assert_eq!(fixture.fakes.pi.prompted(), Vec::<String>::new());
-    host.shutdown().await;
-    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,6 +17,7 @@ use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
+use crate::engine::recover_state::step_words;
 use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
@@ -30,6 +31,37 @@ impl Approvals {
             .filter(|entry| matches!(entry.state, OpState::Held))
             .map(|entry| entry.deadline)
             .min()
+    }
+
+    /// What the reading covered is spent, whatever is read next.
+    fn keep_spent(&mut self) {
+        let consumed = std::mem::take(&mut self.consumed);
+        if let Intent::Ready { candidates, .. } = &self.intent {
+            let spent = (consumed.iter()).filter_map(|at| candidates.requests.get(*at));
+            self.spent.extend(spent.cloned());
+        }
+    }
+
+    /// The state the turn goes on with after a pause: no question, answer or reading from before it,
+    /// and what was spent stays spent.
+    pub(in crate::engine) fn after_pause(mut self) -> Approvals {
+        self.keep_spent();
+        Approvals {
+            spent: self.spent,
+            ..Approvals::default()
+        }
+    }
+
+    /// The step `id` that waits for an answer: its tool and what it does.
+    pub(in crate::engine) fn step(&self, id: &str) -> Option<(&str, &Operation)> {
+        self.op(id).map(|entry| (entry.tool.as_str(), &entry.op))
+    }
+
+    /// The steps that wait for an answer, in the words I would be asked with.
+    pub(in crate::engine) fn waiting_steps(&self) -> Vec<String> {
+        (self.ops.iter())
+            .map(|entry| step_words(&entry.tool, &entry.shown))
+            .collect()
     }
 }
 
@@ -57,11 +89,7 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        let consumed = std::mem::take(&mut approvals.consumed);
-        if let Intent::Ready { candidates, .. } = &approvals.intent {
-            let spent = (consumed.iter()).filter_map(|at| candidates.requests.get(*at));
-            approvals.spent.extend(spent.cloned());
-        }
+        approvals.keep_spent();
         let steps_wait = approvals.held_until().is_some();
         self.defer_intent(text);
         if steps_wait {
@@ -204,6 +232,7 @@ impl Core {
                 Some(Naming {
                     attempt,
                     failed: Some(failure),
+                    ..
                 }) => {
                     if self.clock.now() + timeout > deadline {
                         let cause = Cause::of(*failure, self.part_of(Layer::Pages));
@@ -212,15 +241,17 @@ impl Core {
                     attempt + 1
                 }
             };
+            let number = self.next_op();
             let naming = Naming {
                 attempt,
+                number,
                 failed: None,
             };
             self.approvals.naming.insert(site.clone(), naming);
             let namer = self.approvals.page_namer.clone();
             let answer = move |result| TaskMsg::PageSubject {
                 site,
-                attempt,
+                number,
                 result,
             };
             let failed = answer.clone();
@@ -234,20 +265,24 @@ impl Core {
         }
     }
 
-    /// The local model answered for `site`, asked for the `attempt`th time. A subject, the unknown one
+    /// The local model answered the question `number`, about `site`. An answer to another question
+    /// than the one that waits is dropped. A subject, the unknown one
     /// included, is kept for the life of the host process. After a failure it is asked once more, if a
     /// step still waits for it; a second one refuses the step. Only the reason code of a failure is
     /// logged, never the site, the address, the title or the reply.
     pub(in crate::engine) fn on_page_subject(
         &mut self,
         site: &str,
-        attempt: u32,
+        number: u64,
         result: Result<String, Failure>,
     ) {
         let asked = self.approvals.naming.get(site);
-        if asked.is_none_or(|naming| naming.attempt != attempt || naming.failed.is_some()) {
+        let Some(attempt) = asked
+            .filter(|naming| naming.number == number && naming.failed.is_none())
+            .map(|naming| naming.attempt)
+        else {
             return;
-        }
+        };
         self.approvals.naming.remove(site);
         let result = result.and_then(|subject| {
             (PERMISSIONS.vocabulary.subjects().contains(&subject))
@@ -256,7 +291,7 @@ impl Core {
         });
         let subject = match result {
             Ok(subject) => subject,
-            Err(failure) => return self.page_not_named(site, attempt, failure),
+            Err(failure) => return self.page_not_named(site, number, attempt, failure),
         };
         (self.approvals.page_subjects).insert(site.to_owned(), subject.clone());
         let Some(turn) = self.turn.as_mut() else {
@@ -286,7 +321,7 @@ impl Core {
         }
     }
 
-    fn page_not_named(&mut self, site: &str, attempt: u32, failure: Failure) {
+    fn page_not_named(&mut self, site: &str, number: u64, attempt: u32, failure: Failure) {
         self.log.info(
             Component::Engine,
             format!("could not tell what a web page is about ({failure})"),
@@ -305,6 +340,7 @@ impl Core {
         }
         let failed = Naming {
             attempt,
+            number,
             failed: Some(failure),
         };
         self.approvals.naming.insert(site.to_owned(), failed);
@@ -419,7 +455,7 @@ impl Core {
     }
 
     /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. It is
-    /// there: a step that arrives without it is refused, and its failure ends the task.
+    /// there: a step that arrives without it is refused, and its failure pauses the task.
     pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -499,7 +535,7 @@ impl Core {
         );
         if attempt > 1 {
             self.classifier_failed(&fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
-            self.refuse_unchecked(Unmade::Score, CLASSIFIER);
+            self.pause_for_parts();
         } else if in_time {
             self.start_scoring(&id, attempt + 1);
         } else {

@@ -51,6 +51,16 @@ function cut(text: string, limit: number): { result: string; truncated?: true } 
 	return { result: decoder.decode(bytes.subarray(0, end)), truncated: true };
 }
 
+/**
+ * Whether a failed call may still have happened: Pi gives the tool's own error and the end of a call it
+ * stopped or gave up on the same flag. Only a tool that returned has structured content; of a thrown
+ * error the text is all there is. Output that reads like a stop counts as one: a question too many is
+ * better than an action done twice.
+ */
+function unsure(text: string, structured: unknown, aborted: boolean): boolean {
+	return structured === undefined && (aborted || /abort|time[d -]*out|without an exit code|connection/i.test(text));
+}
+
 export default function (pi: ExtensionAPI) {
 	const url = process.env.EVY_HOOK_URL;
 	const token = process.env.EVY_HOOK_TOKEN;
@@ -130,10 +140,11 @@ export default function (pi: ExtensionAPI) {
 		const server = isObject(event.structuredContent) ? event.structuredContent.structuredContent : undefined;
 		const result = () =>
 			event.isError || server === undefined ? text() : JSON.stringify({ structuredContent: server });
+		const failed = unsure(text(), event.structuredContent, ctx.signal?.aborted === true) ? "unknown" : "failed";
 		await tell({
 			verb: "report",
 			operation: call.operation,
-			outcome: event.isError ? "failed" : "completed",
+			outcome: event.isError ? failed : "completed",
 			...(call.result > 0 ? cut(result(), call.result) : {}),
 		});
 	});

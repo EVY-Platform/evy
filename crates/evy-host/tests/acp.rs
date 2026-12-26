@@ -21,7 +21,7 @@ use evy_host::acp::{
 };
 use evy_host::config::timing::millis;
 use evy_host::log::{LogLevel, LogLine, LogSink};
-use evy_host::runtime::fake::FAKE;
+use evy_host::runtime::fake::{FAKE, agent_command};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -184,7 +184,7 @@ struct Agent {
 }
 
 fn command(state_dir: &Path, extra: &[&str]) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(AGENT);
+    let mut cmd = agent_command(AGENT);
     cmd.arg("--state-dir")
         .arg(state_dir)
         .arg("--name")

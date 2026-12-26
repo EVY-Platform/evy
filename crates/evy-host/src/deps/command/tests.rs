@@ -1,10 +1,8 @@
-use std::path::PathBuf;
-
 use evy_test_support::timing::TIMING;
-use evy_test_support::waits;
 
 use super::*;
 use crate::config::Settings;
+use crate::process_group::tests::{ROUNDS, chain, started};
 
 fn shell(script: &str) -> Vec<String> {
     ["/bin/sh", "-c", script].map(str::to_owned).to_vec()
@@ -24,14 +22,6 @@ fn environment() -> Vec<(OsString, OsString)> {
 /// Writes its process id to `pid`, and leaves a child waiting that has let go of the output.
 const LEAVES_A_CHILD: &str = "mkfifo go; (read -r line < go) > /dev/null 2>&1 & \
                               echo $$ > pid.new; mv pid.new pid; read -r line < go";
-
-async fn started(folder: &Path) -> u32 {
-    let file: PathBuf = folder.join("pid");
-    waits::until_some("the command runs", TIMING.timeout(), || {
-        std::fs::read_to_string(&file).ok()?.trim().parse().ok()
-    })
-    .await
-}
 
 #[tokio::test]
 async fn a_dropped_command_has_ended_with_all_it_started_when_the_drop_returns() {
@@ -66,6 +56,29 @@ async fn a_command_past_its_limit_has_ended_with_all_it_started() {
     let error = ended.unwrap_err().to_string();
     assert!(error.contains("took longer than"), "{error}");
     assert!(!group_alive(started(folder.path()).await), "it still runs");
+}
+
+#[tokio::test]
+async fn a_process_that_starts_as_its_command_is_ended_ends_too() {
+    let mut settings = keeping(1000);
+    let env = environment();
+    for _ in 0..ROUNDS {
+        let (folder, script) = chain();
+        let argv = shell(&script);
+        let group = tokio::select! {
+            ended = run(&settings, &argv, folder.path(), &env) => panic!("{ended:?}"),
+            group = started(folder.path()) => group,
+        };
+        assert!(!group_alive(group), "it still runs after a drop");
+    }
+    settings.step_timeout = TIMING.poll() * 10;
+    for _ in 0..ROUNDS {
+        let (folder, script) = chain();
+        let ended = run(&settings, &shell(&script), folder.path(), &env).await;
+        let error = format!("{:#}", ended.unwrap_err());
+        assert!(!error.contains("still runs"), "{error}");
+        assert!(!group_alive(started(folder.path()).await), "{error}");
+    }
 }
 
 #[tokio::test]

@@ -3,33 +3,29 @@
 
 use anyhow::Result;
 use evy_contracts::messages::{EvyMessage, MessageKind};
-use evy_contracts::record::short_id;
 
 use super::Core;
 use super::missed_state::{MissedChoice, Question, Wording};
-use crate::api::PeerState;
 use crate::config::Component;
 
 impl Core {
-    pub(super) fn missed_wording(&self) -> Wording {
+    /// `unreached`: the names of my computers that were not connected when the others said what they ran.
+    pub(super) fn missed_wording(&self, unreached: &[String]) -> Wording {
         let limits = &self.config.settings.engine().limits;
-        let unreached = (self.snap.peers.iter())
-            .filter(|peer| peer.state != PeerState::Connected)
-            .map(|peer| {
-                let name = peer.name.as_deref();
-                name.unwrap_or_else(|| short_id(&peer.id)).to_owned()
-            });
         Wording {
             prompt_chars: limits.title_chars,
             listed: self.scheduler.settings.limits.missed_listed,
-            unreached: unreached.collect(),
+            others: !self.snap.peers.is_empty(),
+            unreached: unreached.to_vec(),
         }
     }
 
-    /// Asks `questions` and no others: an open message about anything else is closed.
-    pub(super) fn ask_about_missed(&mut self, questions: Vec<Question>) -> Result<()> {
+    /// Closes every open question about missed runs that is none of `questions`.
+    pub(super) fn keep_missed(&mut self, questions: &[Question]) {
         let asked = |message: &EvyMessage| {
-            (questions.iter()).any(|question| question.saying.subject == message.subject)
+            (questions.iter()).any(|Question { saying, .. }| {
+                saying.subject == message.subject && saying.text == message.text
+            })
         };
         let gone: Vec<EvyMessage> = (self.snap.messages.iter())
             .filter(|m| m.kind == MessageKind::MissedRun && !asked(m))
@@ -38,30 +34,43 @@ impl Core {
         for message in gone {
             self.close_message(message);
         }
-        for Question { since_ms, saying } in questions {
-            // It was asked about these runs before, and closed while my other computers were
-            // still to say what they ran.
-            let earlier = if self.open_message(saying.kind, &saying.subject).is_none() {
-                self.store.message(saying.kind, &saying.subject)?
-            } else {
-                None
-            };
-            match earlier.filter(|earlier| earlier.created_at_ms >= since_ms) {
-                Some(earlier) => self.keep_message(saying.over(&earlier)),
-                None => self.say(saying),
-            }
+    }
+
+    /// Asks `questions` and no others. One that says something else than the open message about the same
+    /// runs closes that one and is asked in another message, so an answer is always to what I read.
+    pub(super) fn ask_about_missed(&mut self, questions: Vec<Question>) -> Result<()> {
+        self.keep_missed(&questions);
+        for question in questions {
+            self.ask(question)?;
+        }
+        Ok(())
+    }
+
+    /// Asks it in the message that asked the same before, if any: it was closed while EVY was blocked,
+    /// or while something else was true, as each time one of my computers comes or goes. An answer that
+    /// was acted on left a run for all that its message told of, so what is missed since came due later
+    /// and reads differently: that message stays closed.
+    fn ask(&mut self, Question { since_ms, saying }: Question) -> Result<()> {
+        let earlier = if self.open_message(saying.kind, &saying.subject).is_none() {
+            (self.store).message_saying(saying.kind, &saying.subject, &saying.text, since_ms)?
+        } else {
+            None
+        };
+        match earlier {
+            Some(earlier) => self.keep_message(saying.over(&earlier)),
+            None => self.say(saying),
         }
         Ok(())
     }
 
     pub(super) fn answer_missed(&mut self, message: EvyMessage, choice: &str) {
-        match self.settle_missed(&message, choice) {
-            Ok(Some(changed)) => self.say(changed.saying),
-            Ok(None) => self.close_message(message),
-            Err(error) => {
-                let error = error.context("recording a missed-run decision");
-                self.chat_store_said(Component::Scheduler, &error);
-            }
+        let settled = self.settle_missed(&message, choice).and_then(|changed| {
+            self.close_message(message);
+            changed.map_or(Ok(()), |question| self.ask(question))
+        });
+        if let Err(error) = settled {
+            let error = error.context("recording a missed-run decision");
+            self.chat_store_said(Component::Scheduler, &error);
         }
     }
 
@@ -72,9 +81,14 @@ impl Core {
         let Some(schedule) = (schedules.iter()).find(|s| s.version == message.subject) else {
             return Ok(None);
         };
+        // One connected since it was asked, and can have run it. It is asked again once that one answers.
+        let election = self.elect_scheduler();
+        if !election.answered {
+            return Ok(None);
+        }
         let now = self.clock.now_ms();
         let (missed, _) = self.scheduler.due(&self.store, schedule, now, false)?;
-        let question = self.missed_wording().question(schedule, &missed)?;
+        let question = (self.missed_wording(&election.unreached)).question(schedule, &missed)?;
         let Some(question) = question else {
             return Ok(None);
         };

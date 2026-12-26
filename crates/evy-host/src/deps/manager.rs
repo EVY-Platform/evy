@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{fill, version};
 use futures::future::join_all;
 
-use super::elevate::Refused;
 use super::environment::HostEnvironment;
-use super::installs::{InstallLock, MESSAGES, labelled};
+use super::installs::{InstallLock, MESSAGES, held_by, labelled};
 use super::progress::ProgressSink;
 use super::provider::{
     AfterFailure, FailedUpdate, Maintained, Resolved, UpdateProgress, UpdateWay,
@@ -87,8 +87,8 @@ pub struct FailedChange {
     pub error: anyhow::Error,
     /// What to tell me.
     pub message: String,
-    /// I closed the password prompt.
-    pub closed: bool,
+    /// Why it is not to be tried again by itself. `None`: it is an ordinary failure.
+    pub held: Option<HoldReason>,
 }
 
 /// How a change of a tool ended.
@@ -463,7 +463,7 @@ impl Changed {
 impl FailedChange {
     pub fn new(error: anyhow::Error, message: String) -> FailedChange {
         FailedChange {
-            closed: matches!(error.downcast_ref(), Some(Refused::Closed)),
+            held: held_by(&error),
             error,
             message,
         }

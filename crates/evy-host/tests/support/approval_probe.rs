@@ -31,10 +31,11 @@ use evy_contracts::{PREFLIGHT, Verb};
 use evy_host::acp::AcpConnection;
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{HostConfig, ModelSettings};
+use evy_host::deps::InstallHolds;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
-use evy_host::runtime::endpoints::HookEndpoint;
+use evy_host::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use evy_host::runtime::process::LeftRunning;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 use serde::Deserialize;
@@ -170,33 +171,39 @@ impl RuntimeAdapter for Hooked {
         self.inner.write_model(model)
     }
 
+    fn install_holds(&self) -> InstallHolds {
+        self.inner.install_holds()
+    }
+
     fn programs(&self) -> Vec<Resolved> {
         self.inner.programs()
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, launch: LaunchEndpoints) -> Result<StartedRuntime> {
+        let LaunchEndpoints { hook, tools } = launch;
+        let given = |hook| LaunchEndpoints { hook, tools };
         match self.fault {
             Fault::Proxied => {
                 let proxy = RouteProxy::start(&hook).await;
                 let endpoint = proxy.endpoint.clone();
                 *self.proxy.lock().unwrap() = Some(proxy);
-                self.inner.start(log, endpoint).await
+                self.inner.start(log, given(endpoint)).await
             }
             Fault::WrongToken => {
                 let token = uuid::Uuid::new_v4().simple().to_string();
                 assert_ne!(token, hook.token());
                 (self.inner)
-                    .start(log, HookEndpoint::new(hook.url(), token))
+                    .start(log, given(HookEndpoint::new(hook.url(), token)))
                     .await
             }
             Fault::NoToken => {
                 (self.inner)
-                    .start(log, HookEndpoint::new(hook.url(), String::new()))
+                    .start(log, given(HookEndpoint::new(hook.url(), String::new())))
                     .await
             }
             Fault::NoHookFile | Fault::BrokenHookFile => {
                 assert_eq!(self.inner.kind(), RuntimeKind::Pi, "Pi loads its hook late");
-                let started = self.inner.start(log, hook).await?;
+                let started = self.inner.start(log, given(hook)).await?;
                 self.change_hook_files();
                 Ok(started)
             }
@@ -223,7 +230,7 @@ impl RuntimeAdapter for Hooked {
         self.inner.stop().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<LeftRunning> {
         self.inner.cleanup(log).await
     }
 }

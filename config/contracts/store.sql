@@ -23,6 +23,15 @@ CREATE TABLE IF NOT EXISTS waiting_prompts (
     position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
     text TEXT NOT NULL, turn_id TEXT);
 
+-- What each task that has not ended asked to do, in order. `step` is what I am shown of it, `answer` is
+-- mine about an unsure change, and `result` is what a tool of EVY's own answered. Never synced.
+CREATE TABLE IF NOT EXISTS task_operations (
+    operation TEXT PRIMARY KEY, turn_id TEXT NOT NULL, position INTEGER NOT NULL,
+    tool TEXT NOT NULL, digest TEXT NOT NULL, step TEXT NOT NULL,
+    reads INTEGER NOT NULL CHECK (reads IN (0, 1)),
+    unsure INTEGER NOT NULL DEFAULT 0 CHECK (unsure IN (0, 1)), answer TEXT, result TEXT);
+CREATE INDEX IF NOT EXISTS task_operations_by_turn ON task_operations(turn_id, position);
+
 -- The programs EVY uses that are not in its own folder, and who installed each. Never synced.
 CREATE TABLE IF NOT EXISTS installed_programs (
     tool TEXT PRIMARY KEY, program TEXT NOT NULL, version TEXT,
@@ -43,3 +52,5 @@ CREATE INDEX IF NOT EXISTS evy_messages_by_conversation
     ON evy_messages(conversation_id, created_at_ms, id);
 CREATE INDEX IF NOT EXISTS evy_messages_by_subject ON evy_messages(kind, subject, created_at_ms);
 CREATE UNIQUE INDEX IF NOT EXISTS evy_messages_open ON evy_messages(kind, subject) WHERE open = 1;
+-- How far each fix is that a message tells of.
+CREATE TABLE IF NOT EXISTS evy_fixes (message_id TEXT PRIMARY KEY, record TEXT NOT NULL);

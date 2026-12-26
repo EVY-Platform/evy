@@ -10,7 +10,12 @@ use super::*;
 const ALL: [ToolGroup; 3] = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
 
 fn launch(a: &PiAdapter) -> Result<ModelBinding> {
-    a.write_config(&a.launch_now(), Some("prefix"))
+    a.write_config(&a.launch_now(), None, Some("prefix"))
+}
+
+/// [`launch`], with EVY's tools at `tools`.
+fn launch_with(a: &PiAdapter, tools: &ToolEndpoint) -> Result<ModelBinding> {
+    a.write_config(&a.launch_now(), Some(tools), Some("prefix"))
 }
 
 fn path(a: &PiAdapter, file: &str) -> PathBuf {
@@ -48,14 +53,14 @@ fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile 
 fn writes_the_tool_server_into_an_owner_only_mcp_config() {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = ToolEndpoint::fixture();
-    let a = adapter_in(tmp.path()).with_tools(endpoint.clone());
-    launch(&a).unwrap();
+    let a = adapter_in(tmp.path());
+    launch_with(&a, &endpoint).unwrap();
     let mcp = &FX.layout.mcp;
     assert_eq!(read(&a, mcp), rendered(&a, Some(&endpoint)).mcp_json);
     // The next host has another token, and the file only that one.
     let rotated = ToolEndpoint::rotated_fixture();
-    let a = adapter_in(tmp.path()).with_tools(rotated.clone());
-    launch(&a).unwrap();
+    let a = adapter_in(tmp.path());
+    launch_with(&a, &rotated).unwrap();
     let written = read(&a, mcp);
     assert!(!written.contains(&endpoint.authorization()));
     assert!(written.contains(&rotated.authorization()));
@@ -273,8 +278,8 @@ fn a_server_evy_does_not_render_this_launch_is_taken_out() {
     let tmp = tempfile::tempdir().unwrap();
     let mcp = &FX.layout.mcp;
     let endpoint = ToolEndpoint::fixture();
-    let a = adapter_in(tmp.path()).with_tools(endpoint.clone());
-    launch(&a).unwrap();
+    let a = adapter_in(tmp.path());
+    launch_with(&a, &endpoint).unwrap();
     assert!(tree(&a, mcp)["mcpServers"][endpoint.server_name()].is_object());
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
@@ -296,7 +301,7 @@ async fn a_profile_that_fails_its_check_stops_the_launch_and_is_left_alone() {
     let files = || [&l.models, &l.settings, &l.mcp, &l.system].map(|file| read(&a, file));
     let mine = files();
     let hook = HookEndpoint::fixture();
-    let error = a.start(LogSink::discard(), hook).await.unwrap_err();
+    let error = a.start(LogSink::discard(), hook.into()).await.unwrap_err();
     let error = format!("{error:#}");
     assert!(
         error.contains("gone:1b, which models.json does not define"),

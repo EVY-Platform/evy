@@ -16,6 +16,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, PeerState, RuntimeState};
 use evy_host::config::timing::millis;
@@ -38,7 +39,7 @@ use support::scripted_model::{Hold, ModelFixture, Remembers};
 struct Fixture {
     /// Loopback address with an OS-assigned port, for the sync sockets.
     loopback: SocketAddr,
-    refused_prompt: String,
+    waiting_prompt: String,
     records_limit: usize,
     /// A recall slower than this suggests a blocked session.
     #[serde(rename = "recall_max_ms", deserialize_with = "millis")]
@@ -208,6 +209,22 @@ fn assert_cut(host: &Host, conversation_id: &str, reply: &Reply, stored: usize) 
     assert_eq!(host.store.turns(conversation_id).unwrap().len(), stored);
 }
 
+/// The task whose agent was killed in the middle of the held reply waited, and went on by itself: the
+/// chat has it as one turn after its `stored` ones, with what the agent had said and what came after.
+async fn goes_on(host: &mut Host, hold: &Hold, held: (String, usize, Instant), stored: usize) {
+    let (conversation, start, began) = held;
+    hold.release();
+    let reply = host.finish(&conversation, start, began).await;
+    let turns = host.store.turns(&conversation).unwrap();
+    assert_eq!(turns.len(), stored + 1, "{reply:?}");
+    let turn = &turns[stored];
+    assert_eq!(Some(&turn.id), reply.turn_id.as_ref(), "{reply:?}");
+    assert_eq!(turn.user_text, LIVE.held.prompt);
+    let said = turn.assistant_text.strip_prefix(LIVE.held.start.trim_end());
+    let after = said.expect("what the agent had said is kept").trim();
+    assert!(!after.is_empty(), "the task did not go on: {turn:?}");
+}
+
 /// Sends the prompt whose reply the model holds, and returns once the reply is shown to be under
 /// way: its conversation, the index of its start in [`Host::seen`], and when it was sent.
 async fn begin_held_reply(
@@ -344,29 +361,24 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
         s.runtime.state == RuntimeState::Draining
     })
     .await;
-    host.send_prompt(Some(&conv), &FX.refused_prompt);
-    let refused = host
-        .wait_event("refused prompt", TIMING.timeout(), |e| {
-            matches!(e, Event::PromptRefused { .. })
+    host.send_prompt(Some(&conv), &FX.waiting_prompt);
+    let to = RuntimeKind::Hermes;
+    let snap = host
+        .wait_snap("the message waits for the switch", TIMING.timeout(), |s| {
+            s.waiting.len() == 1 && s.blocked == Some(Blocked::Switching { to })
         })
         .await;
-    let Event::PromptRefused {
-        conversation_id,
-        text,
-        ..
-    } = refused
-    else {
-        unreachable!()
-    };
+    let waiting = &snap.waiting[0];
     assert_eq!(
-        (conversation_id, text),
-        (conv.clone(), FX.refused_prompt.clone())
+        (&waiting.conversation_id, &waiting.text),
+        (&conv, &FX.waiting_prompt)
     );
-    host.wait_event(
-        "why it was refused",
-        TIMING.timeout(),
-        |e| matches!(e, Event::Log(line) if line.message.contains("switching to Hermes")),
-    )
+    host.send(Command::WithdrawWaiting {
+        message_id: waiting.message_id.clone(),
+    });
+    host.wait_snap("the message is withdrawn", TIMING.timeout(), |s| {
+        s.waiting.is_empty()
+    })
     .await;
 
     rig.hold.release();
@@ -415,21 +427,19 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
-async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
+async fn killing_pi_mid_turn_pauses_the_task_and_it_goes_on() {
     let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
     let conv = planted(host).await;
 
-    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
+    let held = begin_held_reply(host, Some(&conv), &rig.hold).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
     kill_matching(&rig.guard, "");
-    let cut = host.finish(&conv, start, began).await;
-    assert_cut(host, &conv, &cut, 1);
-    assert!(cut.error.is_some(), "{cut:?}");
+    goes_on(host, &rig.hold, held, 1).await;
 
     wait_restarted(host, restarts).await;
     recalls(host, &conv, RuntimeKind::Pi).await;
-    assert_eq!(host.store.turns(&conv).unwrap().len(), 2);
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 3);
 
     host.shutdown().await;
     rig.guard.assert_none_left().await;
@@ -450,12 +460,10 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     wait_restarted(host, restarts).await;
     recalls(host, &conv, RuntimeKind::Hermes).await;
 
-    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
+    let held = begin_held_reply(host, Some(&conv), &rig.hold).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
     kill_matching(&rig.guard, "");
-    let cut = host.finish(&conv, start, began).await;
-    assert_cut(host, &conv, &cut, 2);
-    assert!(cut.error.is_some(), "{cut:?}");
+    goes_on(host, &rig.hold, held, 2).await;
 
     wait_restarted(host, restarts).await;
     recalls(host, &conv, RuntimeKind::Hermes).await;
@@ -464,9 +472,10 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     rig.guard.assert_none_left().await;
 }
 
-/// Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
-/// supervision replaces the gateway (gracefully: a hard kill would leave the session behind a
-/// stale lock), and the next prompt in the same chat answers quickly with the planted code.
+/// Only the ACP process dies mid-turn; the gateway keeps running the turn. The task
+/// waits, supervision replaces the gateway (gracefully: a hard kill would leave the session behind a
+/// stale lock), the task goes on, and the next prompt in the same chat answers
+/// quickly with the planted code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
@@ -474,7 +483,8 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let host = &mut rig.host;
     let conv = planted(host).await;
 
-    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
+    let held = begin_held_reply(host, Some(&conv), &rig.hold).await;
+    let began = held.2;
     let (restarts, started_at) = {
         let snap = host.snapshot.borrow();
         (snap.runtime.restart_count, snap.runtime.started_at_ms)
@@ -486,19 +496,14 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
         left.iter().any(|(_, cmd)| cmd.contains(&FX.hermes_gateway)),
         "the gateway should still be running: {left:?}"
     );
-    let cut = host.finish(&conv, start, began).await;
-    assert_cut(host, &conv, &cut, 1);
-    assert!(cut.error.is_some(), "{cut:?}");
+    goes_on(host, &rig.hold, held, 1).await;
 
     wait_restarted(host, restarts).await;
     let restarted_at = host.snapshot.borrow().runtime.started_at_ms;
     assert_ne!(restarted_at, started_at, "no new connection");
     eprintln!("restarted {:?} after the kill", began.elapsed());
     recalls(host, &conv, RuntimeKind::Hermes).await;
-    assert_eq!(
-        host.runtimes(&conv),
-        [RuntimeKind::Hermes, RuntimeKind::Hermes]
-    );
+    assert_eq!(host.runtimes(&conv), [RuntimeKind::Hermes; 3]);
 
     host.shutdown().await;
     rig.guard.assert_none_left().await;

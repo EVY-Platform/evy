@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use super::checks::{CheckFault, PartChecks};
 use super::turn_state::AbortOnDrop;
 use crate::model::check::{ModelFault, ModelTarget};
+use crate::model::claude::ClaudeFault;
 
 pub(super) struct Health {
     pub checks: Arc<dyn PartChecks>,
@@ -170,21 +171,35 @@ impl FullCheck {
         self.wanted || self.running.is_some()
     }
 
-    pub(super) fn end(&mut self, result: Result<(), CheckFault>) {
+    /// Takes the result of the full check of `subject`, which this is of.
+    pub(super) fn end(&mut self, subject: &Subject, result: Result<(), CheckFault>) {
         self.running = None;
-        // A quick look sees these too, so the first look that does not is a reason to check again.
-        // The others would only fail again.
-        self.look_failed = matches!(
-            result,
-            Err(CheckFault::Gone(_)
-                | CheckFault::Model(ModelFault::Silent { .. } | ModelFault::NotListed { .. }))
-        );
+        // What a quick look sees too is checked again after the first look that does not. A look at a
+        // server asks all that its full check does. Of the others, the rest would only fail again.
+        self.look_failed = match (subject, &result) {
+            (Subject::Server { .. }, result) => result.is_err(),
+            (_, Err(CheckFault::Gone(_))) => true,
+            (_, Err(CheckFault::Model(fault))) => matches!(
+                fault,
+                ModelFault::Silent { .. } | ModelFault::ServerLate | ModelFault::NotListed { .. }
+            ),
+            (_, Err(CheckFault::Claude(fault))) => matches!(fault, ClaudeFault::NoProgram { .. }),
+            (_, Ok(()) | Err(CheckFault::Session(_))) => false,
+        };
         self.last = Some(result.map_err(|fault| fault.reason()));
     }
 
     /// Asks for it, unless it runs: that result is as good.
     pub(super) fn ask(&mut self) {
         self.wanted |= self.running.is_none();
+    }
+
+    /// What it was of may have changed: it is as if it had never been checked.
+    pub(super) fn begin_again(&mut self) {
+        *self = FullCheck {
+            wanted: true,
+            ..FullCheck::default()
+        };
     }
 
     /// Takes the result of the quick look `op`, unless it was of what was there before. The full

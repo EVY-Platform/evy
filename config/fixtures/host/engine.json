@@ -68,7 +68,7 @@
     "pin": {
       "plant": "my pin is 9876",
       "ask": "recall pin",
-      "answer": "I don't know your pin."
+      "answer": "Your pin is 9876."
     },
     "car": {
       "plant": "my car is red",

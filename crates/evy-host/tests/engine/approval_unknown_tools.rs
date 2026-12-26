@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_tool_of_a_group_i_turned_off_is_still_refused() {
-    let settings = evy_host::config::Settings::defaults()
+    let settings = settings::unhurried(|_| {})
         .with_native_tools(RuntimeKind::Pi, &FX.rollback.browser_only)
         .unwrap();
     let opts = Opts {
@@ -118,7 +118,7 @@ async fn a_tool_evy_does_not_know_is_refused_when_its_score_fails() {
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let next = host.queue_next().await;
     let held = hook.ask("unknown", call("unknown_tool"));
-    host.ended_unchecked(&fixture, &chat, "score", vec![held], next)
+    host.paused_unchecked(&fixture, &chat, vec![held], next)
         .await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     host.shutdown().await;

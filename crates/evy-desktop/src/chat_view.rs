@@ -11,14 +11,14 @@
 
 use std::collections::HashSet;
 
-use evy_contracts::messages::{EvyMessage, SettingsPage};
+use evy_contracts::messages::{EvyMessage, MessageKind, SettingsPage};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
+    HostSnapshot, PeerStatus, TurnStage, WaitingPrompt,
 };
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
     Window, div, prelude::FluentBuilder as _,
 };
@@ -53,6 +53,7 @@ use state::{ActiveReply, EndedReply, PartsList, Permissions};
 
 use crate::chrome::WindowChrome as _;
 use crate::composer;
+use crate::drafts::Boxes;
 use crate::format::first_message_title;
 use crate::history::{self, Requests};
 use crate::settings::{DesktopSettings, current};
@@ -61,6 +62,11 @@ use crate::settings::{DesktopSettings, current};
 pub enum ChatEvent {
     OpenChanged(Option<String>),
     BoxChanged,
+    /// The box of this chat, which is not on screen, has this text now.
+    BoxKept {
+        chat: Option<String>,
+        text: String,
+    },
     Sent(WaitingPrompt),
     /// EVY took the message with this id, or gave it back. Can come more than once.
     Answered(String),
@@ -128,7 +134,10 @@ pub struct ChatView {
     approvals: Approvals,
     permissions: Permissions,
     scroller: Entity<MessageScrollerState>,
+    /// The box of the open chat.
     composer: Entity<TextareaState>,
+    /// The boxes of the others.
+    boxes: Boxes,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -185,6 +194,7 @@ impl ChatView {
             permissions: Permissions::default(),
             scroller,
             composer,
+            boxes: Boxes::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -205,6 +215,27 @@ impl ChatView {
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         composer::set_text(&self.composer, text.to_owned(), window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn boxes(&self) -> &Boxes {
+        &self.boxes
+    }
+
+    /// Takes the boxes of the chats that are not open.
+    pub(crate) fn set_boxes(&mut self, boxes: Boxes) {
+        self.boxes = boxes;
+    }
+
+    /// The chats with an id that may have nothing but the text in their box, with that text.
+    pub(crate) fn drafted_chats(&self, cx: &App) -> Vec<(String, String)> {
+        let mut chats: Vec<(String, String)> = (self.boxes.chats())
+            .map(|(chat, text)| (chat.to_owned(), text.to_owned()))
+            .collect();
+        let typed = self.composer.read(cx).value();
+        if let Some(open) = self.open.clone().filter(|_| !typed.trim().is_empty()) {
+            chats.push((open, typed.to_string()));
+        }
+        chats
     }
 
     pub fn title(&self) -> SharedString {
@@ -242,18 +273,20 @@ impl ChatView {
         self.visible_active().is_some()
     }
 
-    pub fn disabled_reason(&self) -> Option<SharedString> {
-        if self.engine == EngineLink::Closing {
-            return Some(CLOSING.into());
-        }
-        if self.engine == EngineLink::Gone {
-            return Some("EVY closed. Open EVY again to send.".into());
-        }
-        (self.snapshot.refuses).map(|reason| self.refusal(reason).into())
+    /// Whether the task in progress is paused: it waits for a part, or for my answer about a step of
+    /// it. Stop still ends it.
+    pub(crate) fn is_paused(&self) -> bool {
+        (self.snapshot.active_turn.as_ref()).is_some_and(|turn| turn.stage == TurnStage::Paused)
     }
 
-    fn refusal(&self, reason: PromptRefusal) -> String {
-        notices::refusal(reason, &self.snapshot, self.settings)
+    /// Why I cannot send: nothing is there to take a message. Whatever holds the work back is no
+    /// reason, as a message then waits.
+    pub fn disabled_reason(&self) -> Option<SharedString> {
+        match self.engine {
+            EngineLink::Open => None,
+            EngineLink::Closing => Some(CLOSING.into()),
+            EngineLink::Gone => Some("EVY closed. Open EVY again to send.".into()),
+        }
     }
 
     fn can_send(&self) -> bool {
@@ -303,13 +336,15 @@ impl ChatView {
             .peers
             .iter()
             .map(peer_name));
-        let line_changed = snapshot.waiting != self.snapshot.waiting
+        let moved = snapshot.waiting != self.snapshot.waiting
             || snapshot.active_turn != self.snapshot.active_turn;
-        if line_changed {
+        if moved {
             for prompt in &snapshot.waiting {
                 cx.emit(ChatEvent::Answered(prompt.message_id.clone()));
             }
         }
+        // What blocks is named under each waiting message, and changes at every step of a check.
+        let line_changed = moved || snapshot.blocked != self.snapshot.blocked;
         self.follow_line(snapshot);
         if host_changed || names_changed {
             self.rebuild_rows(cx);
@@ -341,7 +376,7 @@ impl ChatView {
     /// Show reply all come here. Opening the chat already open asks for it again.
     pub fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
-        self.select(id, cx);
+        self.select(id, window, cx);
         self.scroller.update(cx, |s, cx| {
             s.reset(self.rows.len(), cx);
             s.scroll_to_end(cx);
@@ -353,14 +388,17 @@ impl ChatView {
     }
 
     /// Make `id` the open chat. Another chat drops the old rows, pending replies and error and
-    /// asks only for the new one. The active reply's buffer stays whichever chat is open.
-    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+    /// asks only for the new one. The active reply's buffer stays whichever chat is open, and each chat
+    /// keeps what is in its box.
+    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.open == id {
             self.refresh(cx);
             self.sync_approvals(cx);
             return;
         }
-        if let Some(left) = std::mem::replace(&mut self.open, id) {
+        let left = std::mem::replace(&mut self.open, id);
+        self.change_box(left.clone(), window, cx);
+        if let Some(left) = left {
             self.drop_failed(&left);
         }
         self.begun_here = false;
@@ -496,16 +534,21 @@ impl ChatView {
                     self.notice = Some(not_sent(error));
                 }
                 if let Some(text) = returned {
-                    self.put_back(text, window, cx);
+                    self.put_back(conversation_id, text, None, window, cx);
                 }
                 self.rebuild_rows(cx);
             }
             Event::PromptRefused {
                 message_id,
+                conversation_id,
                 text,
                 reason,
-                ..
-            } => self.take_back(message_id, text, *reason, window, cx),
+            } => {
+                self.told.insert(message_id.clone());
+                let why = notices::refusal(*reason);
+                self.put_back(conversation_id, text, Some(why), window, cx);
+                cx.emit(ChatEvent::Answered(message_id.clone()));
+            }
             Event::PromptSteered {
                 message_id,
                 turn_id,
@@ -544,7 +587,7 @@ impl ChatView {
         cx.emit(ChatEvent::Sent(prompt));
         self.notice = None;
         if new_chat.is_some() {
-            self.select(new_chat, cx);
+            self.select(new_chat, window, cx);
             self.begun_here = true;
         }
         self.drop_last_failed();
@@ -660,7 +703,18 @@ impl ChatView {
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings;
         let t = &settings.theme;
-        let reason = self.disabled_reason();
+        let disabled = self.disabled_reason();
+        let closed = disabled.is_some();
+        // The message of a paused task, just above the box, says what does not work.
+        // So does the message of a fix, which also has what I can do.
+        let told = self.is_paused() && self.visible_active().is_some();
+        let fix_here = |m: &EvyMessage| m.open && m.kind == MessageKind::Fix;
+        let fix_told = self.messages.iter().any(fix_here);
+        let trouble = || {
+            let trouble = notices::trouble(&self.snapshot, settings, told);
+            trouble.filter(|_| !fix_told).map(SharedString::from)
+        };
+        let reason = disabled.or_else(trouble);
         let stop = self.stop_available();
         let background = self.background_chat().map(|(_, asking)| asking);
         let empty = self.composer.read(cx).value().trim().is_empty();
@@ -697,7 +751,7 @@ impl ChatView {
             .primary()
             .small()
             .label("Send")
-            .disabled(reason.is_some() || empty)
+            .disabled(closed || empty)
             .on_click(cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)));
         let stop = stop.then(|| {
             Button::new("stop")

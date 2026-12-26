@@ -110,6 +110,33 @@ async fn a_request_claude_could_not_read_has_claude_checked() {
         script.checks(Of::Claude) > 1
     })
     .await;
-    assert_eq!(script.checks(Of::Model), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_waits_for_a_claude_that_is_signed_out_and_goes_on_after_i_sign_in() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let (script, mut asks) = Script::holding(&[]);
+    let opts = Opts {
+        settings: Some(chosen(&["REQUESTS"])),
+        intent: Arc::new(|_| Box::pin(std::future::ready(None))),
+        ..checked_by(&script)
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    script.hold(&[Of::Claude]);
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(denied(&reply, reason("unavailable")), "{reply}");
+    let verdict = asks.of(Of::Claude).await;
+    verdict.send(Err(signed_out())).unwrap();
+    host.wait_broken(&[PartId::Claude]).await;
+    let snap = host.paused(&chat).await;
+    host.paused_for(&chat, &snap).await;
+
+    script.hold(&[]);
+    host.send(Command::CheckPart(PartId::Claude));
+    host.goes_on(&chat).await;
+    host.stop(&chat).await;
     host.shutdown().await;
 }

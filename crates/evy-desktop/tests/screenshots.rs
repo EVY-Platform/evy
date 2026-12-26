@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
@@ -128,9 +128,13 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 16] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 20] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
+        ("paused", parts::scene_paused, default),
+        ("paused-until-restart", parts::scene_until_restart, default),
+        ("fixing", parts::scene_fixing, default),
+        ("repeat-or-skip", parts::scene_repeat_or_skip, default),
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
@@ -367,8 +371,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
         RuntimeKind::Pi,
     );
     s.runtime.state = RuntimeState::Ready;
-    s.refuses = None;
-    s.blocked = None;
+    (s.blocked, s.no_switch) = (None, None);
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
     s
@@ -656,6 +659,12 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     )?;
     // Three missed weeks: one question, answered with one run.
     let texts = &REPAIR_TEXT.missed_run;
+    let missed = [
+        ("count", "3"),
+        ("when", "Mon 9 Nov, 09:00"),
+        ("prompt", &prompt),
+    ];
+    let unreached = [("computers", "Desktop"), ("run", &texts.run)];
     let missed = EvyMessage {
         id: "missed".into(),
         revision: 1,
@@ -663,14 +672,11 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         created_at_ms: now - 60_000,
         kind: MessageKind::MissedRun,
         subject: "one".into(),
-        text: fill(
-            &texts.several,
-            &[
-                ("count", "3"),
-                ("when", "Mon 9 Nov, 09:00"),
-                ("prompt", &prompt),
-            ],
-        ),
+        text: [
+            fill(&texts.several, &missed),
+            fill(&texts.unreached.several, &unreached),
+        ]
+        .join(" "),
         progress: None,
         buttons: vec![
             MessageButton::answer("run", &texts.run),
@@ -684,6 +690,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         snapshot.messages = vec![missed];
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: conversation.into(),
             message_id: None,
             runtime: RuntimeKind::Pi,
@@ -747,6 +754,7 @@ fn replying(scene: &mut Scene, runtime: RuntimeKind, prompt: &str, chunks: &[&st
         s.runtime.kind = runtime;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: ferry().into(),
             message_id: None,
             runtime,
@@ -829,6 +837,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
         *s = snapshot;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: new_chat.into(),
             message_id: None,
             runtime: RuntimeKind::Pi,
@@ -851,6 +860,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
+/// A message waits for the switch while I type the next one. EVY gave back one of a chat I had left.
 fn scene_switching(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -859,9 +869,10 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.selected_runtime = RuntimeKind::Pi;
         s.runtime = evy_host::api::RuntimeStatus::new(RuntimeKind::Hermes);
         s.runtime.state = RuntimeState::Starting;
-        s.refuses = Some(PromptRefusal::Switching {
-            to: RuntimeKind::Hermes,
-        });
+        let to = RuntimeKind::Hermes;
+        s.blocked = Some(Blocked::Switching { to });
+        s.no_switch = Some("EVY is switching to Hermes.".into());
+        s.waiting = vec![waiting("m1", ferry(), "Remind me of the code on Friday")];
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -873,11 +884,17 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
     scene.open_conversation(ferry())?;
+    scene.send(Event::PromptRefused {
+        message_id: "m2".into(),
+        conversation_id: "new-chat".into(),
+        text: "Find a pharmacy open on Sunday".into(),
+        reason: PromptRefusal::NotSaved,
+    });
     let app = scene.app.clone();
     scene.cx.update_window(scene.window, |_, window, cx| {
         let composer = app.read(cx).chat().read(cx).composer().clone();
         composer.update(cx, |state, cx| {
-            state.set_value("Remind me of the code on Friday morning", window, cx);
+            state.set_value("And of the gate on Saturday morning", window, cx);
         });
     })?;
     Ok(())

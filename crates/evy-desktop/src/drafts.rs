@@ -1,9 +1,56 @@
-//! What I wrote and EVY has not taken, kept in the data folder by the starter. There is one box, so
-//! at most one draft of a text that was never sent. A message I sent is a draft until EVY says what
-//! became of it.
+//! What I wrote and EVY has not taken, kept in the data folder by the starter. Each chat has a box of
+//! its own, whose text is a draft. A message I sent is one too, until EVY says what became of it.
+
+use std::collections::BTreeMap;
 
 use evy_host::api::{Draft, StartRequest, WaitingPrompt};
 use tokio::sync::{mpsc, watch};
+
+/// The boxes of the chats that are not on screen, by the chat (`None`: a new one). None is empty.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Boxes(BTreeMap<Option<String>, KeptBox>);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KeptBox {
+    pub(crate) text: String,
+    /// Why it has a message back, which I have not seen.
+    pub(crate) notice: Option<String>,
+}
+
+impl Boxes {
+    pub(crate) fn put(&mut self, chat: Option<String>, kept: KeptBox) {
+        if kept.text.trim().is_empty() {
+            self.0.remove(&chat);
+        } else {
+            self.0.insert(chat, kept);
+        }
+    }
+
+    /// Puts `text` in the box of `chat`, before what is there, for the reason `notice`. Returns all of
+    /// it.
+    pub(crate) fn put_before(
+        &mut self,
+        chat: Option<String>,
+        text: &str,
+        notice: Option<String>,
+    ) -> String {
+        let mut kept = self.take(chat.as_ref());
+        kept.text = join([text, &kept.text]);
+        kept.notice = notice.or(kept.notice);
+        let all = kept.text.clone();
+        self.put(chat, kept);
+        all
+    }
+
+    pub(crate) fn take(&mut self, chat: Option<&String>) -> KeptBox {
+        self.0.remove(&chat.cloned()).unwrap_or_default()
+    }
+
+    /// The chats that have an id, with their texts.
+    pub(crate) fn chats(&self) -> impl Iterator<Item = (&str, &str)> {
+        (self.0.iter()).filter_map(|(chat, kept)| Some((chat.as_deref()?, kept.text.as_str())))
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Drafts {
@@ -27,51 +74,41 @@ impl Drafts {
         }
     }
 
-    /// What the last run of the app left, the first time it can be read: the chat it belongs to and
-    /// the text for the box, with the messages EVY never took first.
-    pub(crate) fn read(&mut self) -> Option<(Option<String>, String)> {
+    /// What the last run of the app left, the first time it can be read: the text for the box of each
+    /// chat, with the messages EVY never took first.
+    pub(crate) fn read(&mut self) -> Option<Vec<(Option<String>, String)>> {
         // A starter that is gone reads nothing more.
         if self.wanted.is_some() || !self.saved.has_changed().unwrap_or(false) {
             return None;
         }
         let saved = self.saved.borrow_and_update().clone();
-        self.wanted = Some(saved.clone());
-        let chat = saved.iter().find_map(|draft| draft.conversation.clone());
-        let (sent, typed): (Vec<_>, Vec<_>) = saved.iter().partition(|draft| draft.id.is_some());
-        let text = sent.into_iter().chain(typed).map(|draft| &draft.text);
-        Some((chat, join(text)))
+        let boxes = by_chat(&saved);
+        self.wanted = Some(saved);
+        Some(boxes)
     }
 
-    /// The messages EVY has not taken, as one text. The box has them from then on, so
-    /// they stop being drafts of their own.
-    pub(crate) fn take_sent(&mut self) -> String {
+    /// The messages EVY has not taken, as one text for the box of each chat. The boxes have them from
+    /// then on, so they stop being drafts of their own.
+    pub(crate) fn take_sent(&mut self) -> Vec<(Option<String>, String)> {
         let wanted = self.wanted.clone().unwrap_or_default();
         let sent: Vec<Draft> = (wanted.into_iter())
             .filter(|draft| draft.id.is_some())
             .collect();
-        let text = join(sent.iter().map(|draft| &draft.text));
+        let boxes = by_chat(&sent);
         for draft in sent {
             self.remove(draft);
         }
-        text
+        boxes
     }
 
-    /// Makes `text` the only draft that was never sent.
+    /// Makes `text` the draft in the box of `chat`.
     pub(crate) fn save_box(&mut self, chat: Option<String>, text: &str) {
-        let next = Draft {
+        self.save(Draft {
             conversation: chat,
             id: None,
-            text: text.to_owned(),
-        };
-        let kept = self.wanted.as_deref().unwrap_or_default();
-        let earlier: Vec<Draft> = (kept.iter())
-            .filter(|draft| draft.id.is_none() && !draft.same_place(&next))
-            .cloned()
-            .collect();
-        for draft in earlier {
-            self.remove(draft);
-        }
-        self.save(next);
+            // One of blanks only is empty.
+            text: join([text]),
+        });
     }
 
     pub(crate) fn sent(&mut self, prompt: &WaitingPrompt) {
@@ -120,6 +157,27 @@ impl Drafts {
     pub(crate) fn all_saved(&self) -> Option<bool> {
         (self.wanted.as_ref()).map(|wanted| *self.saved.borrow() == *wanted)
     }
+}
+
+/// The text `drafts` make in the box of each chat, sent messages first. The chats are in the order of
+/// their first draft.
+fn by_chat(drafts: &[Draft]) -> Vec<(Option<String>, String)> {
+    let mut boxes: Vec<(Option<String>, String)> = Vec::new();
+    let (sent, typed): (Vec<_>, Vec<_>) = drafts.iter().partition(|draft| draft.id.is_some());
+    for draft in drafts {
+        if !boxes.iter().any(|(chat, _)| *chat == draft.conversation) {
+            boxes.push((draft.conversation.clone(), String::new()));
+        }
+    }
+    for draft in sent.into_iter().chain(typed) {
+        for (_, text) in boxes
+            .iter_mut()
+            .filter(|(chat, _)| *chat == draft.conversation)
+        {
+            *text = join([&*text, &draft.text]);
+        }
+    }
+    boxes
 }
 
 /// `texts` below each other, without the empty ones.

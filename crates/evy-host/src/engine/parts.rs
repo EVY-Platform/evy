@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Duration;
 
 use anyhow::Result;
+use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 #[cfg(feature = "test-support")]
 use tokio::sync::oneshot;
@@ -16,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use super::checks::NoChecks;
 use super::checks::{HostChecks, PartChecks};
 use super::clock::Clock;
+use super::fixes_state::{FixHandler, Need};
 use super::history::Gate;
 use super::intent::reader::ModelReader;
 use super::intent::steer::SteerReader;
@@ -32,11 +34,12 @@ use crate::model::claude::Claude;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 #[cfg(feature = "test-support")]
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::hermes::HermesAdapter;
 use crate::runtime::pi::PiAdapter;
 use crate::store::Store;
 use crate::sync::SyncConfig;
+#[cfg(feature = "test-support")]
 use crate::tools::ToolServer;
 
 #[expect(
@@ -103,12 +106,8 @@ impl EngineParts {
     }
 
     /// The real parts, for the owner whose process this is.
-    pub(super) fn real(
-        config: &HostConfig,
-        tools: &ToolServer,
-        store: &Arc<Store>,
-    ) -> Result<Self> {
-        let mut parts = Self::without_tools(config, tools, store)?;
+    pub(super) fn real(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
+        let mut parts = Self::without_tools(config, store)?;
         let owner = HostEnvironment::from_process();
         let server = OllamaConfig::for_host(&config.settings, &config.layout());
         let server = server.local_install_values();
@@ -119,28 +118,19 @@ impl EngineParts {
 
     /// The real parts, for a host that manages no tools: a live test shares its
     /// programs with others.
-    pub(super) fn without_tools(
-        config: &HostConfig,
-        tools: &ToolServer,
-        store: &Arc<Store>,
-    ) -> Result<Self> {
-        Self::for_owner(config, tools, store, &HostEnvironment::from_process())
+    pub(super) fn without_tools(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
+        Self::for_owner(config, store, &HostEnvironment::from_process())
     }
 
     /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
     pub(super) fn for_owner(
         config: &HostConfig,
-        tools: &ToolServer,
         store: &Arc<Store>,
         owner: &HostEnvironment,
     ) -> Result<Self> {
-        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
-        );
-        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-            HermesAdapter::for_owner(config, owner.clone())
-                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
-        );
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::for_owner(config, owner.clone()));
+        let hermes: Arc<dyn RuntimeAdapter> =
+            Arc::new(HermesAdapter::for_owner(config, owner.clone()));
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         let model = OllamaManager::for_host(config, owner, store.clone())?;
         let sync = SyncConfig::from_host_config(config);
@@ -191,6 +181,12 @@ pub struct EngineHooks {
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
+    /// How often the stores were read for what became of a task's steps.
+    pub step_reads: Arc<AtomicUsize>,
+    /// What makes some of the fixes, instead of what EVY has for them.
+    pub fixes: Vec<(PartId, FixKind, FixHandler)>,
+    /// What some tools need, and the fix that a call of one asks for.
+    pub needs: Vec<Need>,
 }
 
 /// One operation whose classifier inputs the engine projected.
@@ -207,11 +203,7 @@ pub struct Projected {
 pub struct Observed {
     /// The engine's own store: reads see its state and writes reach its commit feed.
     pub store: Arc<Store>,
-    /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
-    /// the way a runtime does.
-    pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
-    /// The private permission route of the launch that runs now, to call it the way that
-    /// launch's hook does.
+    /// Where the launch that runs now reaches EVY, to call it the way that launch does.
     pub hook: HookWatch,
     projected: mpsc::UnboundedReceiver<Projected>,
     /// `None` for an engine of a starter, which gives its failures to the window.
@@ -240,45 +232,48 @@ impl Observed {
         tools: &ToolServer,
         projected: mpsc::UnboundedReceiver<Projected>,
     ) -> Observed {
-        let all = |endpoint: &dyn Fn(RuntimeKind) -> (String, String)| {
-            RuntimeKind::ALL
-                .into_iter()
-                .map(|kind| (kind, endpoint(kind)))
-                .collect()
-        };
         Observed {
             projected,
             ended: None,
             store: store.clone(),
-            tool_endpoints: all(&|kind| {
-                let endpoint = tools.endpoint(kind);
-                (endpoint.url().to_owned(), endpoint.authorization())
-            }),
             hook: HookWatch {
-                endpoint: tools.hook_watch(),
+                launch: tools.launch_watch(),
                 queued: tools.queued_watch(),
+                shift: tools.stamp_shift(),
             },
         }
     }
 }
 
-/// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
+/// The two routes, for the launch that may call them now ([`Observed::hook`]).
 #[cfg(feature = "test-support")]
 pub struct HookWatch {
-    endpoint: Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>,
+    launch: Box<dyn Fn() -> Option<LaunchEndpoints> + Send + Sync>,
     queued: Box<dyn Fn() -> usize + Send + Sync>,
+    shift: Box<dyn Fn(i64, i64) + Send + Sync>,
 }
 
 #[cfg(feature = "test-support")]
 impl HookWatch {
     /// `None` while no launch holds a token.
     pub fn current(&self) -> Option<HookEndpoint> {
-        (self.endpoint)()
+        (self.launch)().map(|launch| launch.hook)
+    }
+
+    /// Where that launch's model calls EVY's own tools.
+    pub fn tools(&self) -> Option<ToolEndpoint> {
+        (self.launch)()?.tools
     }
 
     /// How many calls arrived that the engine has not taken yet.
     pub fn queued(&self) -> usize {
         (self.queued)()
+    }
+
+    /// From now on a call arrives as one of the launch and the turn that many places from those that
+    /// run, as when it waited while they ended. The opposite undoes it.
+    pub fn shift_stamp(&self, launch: i64, turn: i64) {
+        (self.shift)(launch, turn);
     }
 }
 

@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Output, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -12,7 +13,40 @@ use tokio::process::Child;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::config::InstallSettings;
-use crate::process_group::{Signalled, group_alive, new_session, signal_group};
+use crate::process_group::{
+    Killing, Signalled, end_group_now, gone_within, group_alive, new_session, signal_group,
+};
+
+tokio::task_local! {
+    static LEFT: Left;
+}
+
+/// The commands of some work that still ran after they were ended.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Left(Arc<Mutex<Vec<(u32, String)>>>);
+
+impl Left {
+    /// `work`, whose commands are noted here when nobody waits for them any more and they cannot be ended.
+    pub(crate) fn watch<T>(&self, work: impl Future<Output = T>) -> impl Future<Output = T> {
+        LEFT.scope(self.clone(), work)
+    }
+
+    /// Those that still run, each with its process id.
+    pub(crate) fn running(&self) -> Vec<String> {
+        let left = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (left.iter().filter(|(group, _)| group_alive(*group)))
+            .map(|(group, program)| format!("{program} ({group})"))
+            .collect()
+    }
+
+    /// Notes `group` for the work it belongs to. Work that nobody can stop has no such list.
+    fn note(group: u32, program: &str) {
+        if let Ok(left) = LEFT.try_with(Left::clone) {
+            let mut left = left.0.lock().unwrap_or_else(PoisonError::into_inner);
+            left.push((group, program.to_owned()));
+        }
+    }
+}
 
 /// Runs `argv` to its end within the time of one install step. Its failure ends with its last lines.
 pub(crate) async fn run(
@@ -176,6 +210,9 @@ fn keep_end(end: &mut Vec<u8>, more: &[u8], kept: usize) {
 struct Running {
     child: Child,
     group: u32,
+    killing: Killing,
+    /// Its file name.
+    program: String,
     over: bool,
     limit: Duration,
     poll: Duration,
@@ -201,59 +238,57 @@ impl Running {
             .kill_on_drop(true);
         new_session(&mut command);
         let child = (command.spawn()).with_context(|| format!("starting {program}"))?;
+        let group = child.id().context("it has no process id")?;
         Ok(Running {
-            group: child.id().context("it has no process id")?,
+            group,
+            killing: Killing::of(group),
             child,
+            program: (Path::new(program).file_name()).map_or_else(
+                || program.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
             over: false,
             limit: settings.cleanup_timeout,
             poll: settings.cleanup_poll,
         })
     }
 
-    /// Whether nothing of it is left. An ended process counts until it is waited for.
-    fn gone(&mut self) -> Result<bool> {
-        Ok(self.child.try_wait()?.is_some() && !group_alive(self.group))
+    /// Kills what runs of it, and says what was left to end.
+    fn kill(&mut self) -> Signalled {
+        // An ended process counts until it is waited for.
+        let waited_for = matches!(self.child.try_wait(), Ok(Some(_)));
+        match self.killing.look() {
+            Signalled::Gone if !waited_for => Signalled::Sent,
+            left => left,
+        }
     }
 
     async fn end(mut self) -> Result<()> {
-        let refused = signal_group(self.group, rustix::process::Signal::KILL) == Signalled::Refused;
-        let limit = self.limit;
-        let gone = async {
-            let mut looks = tokio::time::interval(self.poll);
-            while !self.gone()? {
-                looks.tick().await;
-            }
-            anyhow::Ok(())
+        let (limit, poll) = (self.limit, self.poll);
+        let mut left = Signalled::Sent;
+        let look = || {
+            left = self.kill();
+            left == Signalled::Gone
         };
-        let ended = timeout(limit, gone).await;
+        gone_within(limit, poll, look).await;
         // Another wait for it would end no better.
         self.over = true;
-        ended.with_context(|| {
-            let why = if refused {
-                ", and is not EVY's to end"
-            } else {
-                ""
-            };
-            format!("what it started still runs{why}")
-        })?
+        match left {
+            Signalled::Gone => Ok(()),
+            Signalled::Sent => bail!("what it started still runs"),
+            Signalled::Refused => bail!("what it started still runs, and is not EVY's to end"),
+        }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // A command that already runs as root ends by its own limits and holds a lock of its own.
-        if self.over
-            || signal_group(self.group, rustix::process::Signal::KILL) == Signalled::Refused
-        {
+        if self.over {
             return;
         }
-        let deadline = std::time::Instant::now() + self.limit;
-        while matches!(self.gone(), Ok(false)) && std::time::Instant::now() < deadline {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "a drop cannot await, and only a look says that a process group is empty"
-            )]
-            std::thread::sleep(self.poll);
+        let (limit, poll) = (self.limit, self.poll);
+        if end_group_now(|| self.kill(), limit, poll) != Signalled::Gone {
+            Left::note(self.group, &self.program);
         }
     }
 }

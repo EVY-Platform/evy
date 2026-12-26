@@ -9,10 +9,9 @@ use std::net::{SocketAddr, TcpListener};
 
 use anyhow::{Context, Result};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::ScheduleStatus;
 use evy_contracts::{APP_VERSION, MCP, McpTool, RPC, ToolAction};
 use serde_json::{Value, json};
@@ -20,21 +19,19 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use self::ingress::{IngressSlot, Stamp, bearer, read_body, refuse_browser, same_secret};
+use self::ingress::{IngressSlot, Stamp, Tokens, read_body, tools_caller};
 #[cfg(feature = "test-support")]
 use self::permissions::HookRequest;
 use self::permissions::{PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Component, Settings, ToolSettings};
-use crate::fresh::secret;
 use crate::log::LogSink;
-use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
-    pub runtime: RuntimeKind,
-    /// Generation of the turn that was active when the call arrived.
-    pub generation: u64,
+    /// What the engine had published when the call arrived.
+    pub stamp: Stamp,
     pub tool: Tool,
     pub arguments: Value,
     pub reply: oneshot::Sender<Result<Value, String>>,
@@ -56,12 +53,19 @@ pub(crate) enum Change {
     Status(ScheduleStatus),
 }
 
+impl Change {
+    /// The name its tool is declared with.
+    pub(crate) fn name(self) -> &'static str {
+        (MCP.tools.iter())
+            .find(|tool| handler(tool) == Tool::Change(self))
+            .map(|tool| tool.name.as_str())
+            .expect("the contract declares every action")
+    }
+}
+
 pub(crate) struct ToolServer {
     /// The bound listener (loopback, port assigned by the OS unless configured).
     local: SocketAddr,
-    /// What a runtime's MCP client presents. The model can use it, so it opens the MCP route
-    /// only.
-    tokens: Tokens,
     ingress: IngressSlot,
     /// The queue of the permission route, without keeping it open.
     #[cfg(feature = "test-support")]
@@ -94,7 +98,6 @@ impl ToolServer {
         let local = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        let tokens = Tokens::fresh();
         let ingress = IngressSlot::default();
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let (permission_requests, permission_receiver) =
@@ -105,7 +108,6 @@ impl ToolServer {
             .route(&MCP.route, post(rpc))
             .with_state(RpcState {
                 tools,
-                tokens: tokens.clone(),
                 requests,
                 ingress: ingress.clone(),
             })
@@ -132,7 +134,6 @@ impl ToolServer {
         Ok((
             Self {
                 local,
-                tokens,
                 ingress,
                 #[cfg(feature = "test-support")]
                 permission_queue,
@@ -143,32 +144,26 @@ impl ToolServer {
         ))
     }
 
-    pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
-        ToolEndpoint::new(mcp_url(self.local), self.tokens.get(runtime))
-    }
-
-    /// A fresh token for the hook of the launch `launch`, whose requests carry it from now on.
-    /// The token of any earlier launch stops opening the route at once.
-    pub(crate) fn issue_hook(&self, launch: u64) -> HookEndpoint {
+    /// Fresh tokens for the launch `launch`: one for its hook and one for its model's tools. Those of
+    /// any earlier launch stop opening either route at once.
+    pub(crate) fn issue_launch(&self, launch: u64) -> LaunchEndpoints {
         let mut ingress = self.ingress.lock().expect("ingress lock");
-        let token = secret();
-        ingress.token = Some(token.clone());
+        let endpoints = endpoints(self.local, ingress.tokens.insert(Tokens::fresh()));
         ingress.stamp = Stamp {
             launch,
             ..Stamp::default()
         };
         ingress.refused.clear();
-        HookEndpoint::new(permission_url(self.local), token)
+        endpoints
     }
 
-    /// Where the current launch's hook asks, when one holds a token.
+    /// Where the current launch reaches EVY, when one holds tokens.
     #[cfg(feature = "test-support")]
-    pub(crate) fn hook_watch(&self) -> Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync> {
-        let ingress = self.ingress.clone();
-        let url = permission_url(self.local).to_string();
+    pub(crate) fn launch_watch(&self) -> Box<dyn Fn() -> Option<LaunchEndpoints> + Send + Sync> {
+        let (ingress, local) = (self.ingress.clone(), self.local);
         Box::new(move || {
-            let token = ingress.lock().expect("ingress lock").token.clone()?;
-            Some(HookEndpoint::new(url.clone(), token))
+            let ingress = ingress.lock().expect("ingress lock");
+            Some(endpoints(local, ingress.tokens.as_ref()?))
         })
     }
 
@@ -181,11 +176,22 @@ impl ToolServer {
         })
     }
 
-    /// `launch`'s token stops opening the route. A later launch's stays.
-    pub(crate) fn revoke_hook(&self, launch: u64) {
+    /// Moves the launch and the turn that calls are stamped with, until the engine publishes them again.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn stamp_shift(&self) -> Box<dyn Fn(i64, i64) + Send + Sync> {
+        let ingress = self.ingress.clone();
+        Box::new(move |launch, turn| {
+            let stamp = &mut ingress.lock().expect("ingress lock").stamp;
+            stamp.launch = stamp.launch.wrapping_add_signed(launch);
+            stamp.turn = stamp.turn.map(|now| now.wrapping_add_signed(turn));
+        })
+    }
+
+    /// `launch`'s tokens stop opening the routes. A later launch's stay.
+    pub(crate) fn revoke_launch(&self, launch: u64) {
         let mut ingress = self.ingress.lock().expect("ingress lock");
         if ingress.stamp.launch == launch {
-            ingress.token = None;
+            ingress.tokens = None;
         }
     }
 
@@ -202,55 +208,25 @@ impl ToolServer {
     }
 }
 
-#[derive(Clone)]
-struct Tokens {
-    pi: String,
-    hermes: String,
-}
-
-impl Tokens {
-    fn fresh() -> Tokens {
-        Tokens {
-            pi: secret(),
-            hermes: secret(),
-        }
-    }
-
-    fn get(&self, runtime: RuntimeKind) -> &str {
-        match runtime {
-            RuntimeKind::Pi => &self.pi,
-            RuntimeKind::Hermes => &self.hermes,
-        }
-    }
-
-    /// The runtime whose credential the `Authorization` header carries, compared without stopping
-    /// at the first difference.
-    fn native_caller(&self, headers: &HeaderMap) -> Result<RuntimeKind, StatusCode> {
-        refuse_browser(headers)?;
-        bearer(headers, &MCP.authorization_scheme)
-            .and_then(|candidate| {
-                RuntimeKind::ALL
-                    .into_iter()
-                    .find(|kind| same_secret(candidate, self.get(*kind)))
-            })
-            .ok_or(StatusCode::UNAUTHORIZED)
+fn endpoints(local: SocketAddr, tokens: &Tokens) -> LaunchEndpoints {
+    LaunchEndpoints {
+        hook: HookEndpoint::new(permission_url(local), &tokens.hook),
+        tools: Some(ToolEndpoint::new(mcp_url(local), &tokens.tools)),
     }
 }
 
 #[derive(Clone)]
 struct RpcState {
     tools: ToolSettings,
-    tokens: Tokens,
     requests: mpsc::Sender<ToolRequest>,
     ingress: IngressSlot,
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
-    let runtime = match state.tokens.native_caller(request.headers()) {
-        Ok(runtime) => runtime,
-        Err(status) => return status.into_response(),
+    let stamp = match tools_caller(&state.ingress, request.headers()) {
+        Ok(stamp) => stamp,
+        Err(refused) => return refused.status.into_response(),
     };
-    let active_turn = state.ingress.lock().expect("ingress lock").stamp.turn;
     let limit = state.tools.limits.max_request_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,
@@ -311,11 +287,10 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                     "Tool arguments must be an object",
                 );
             }
-            match active_turn {
-                Some(generation) => {
-                    call_tool(state, runtime, generation, handler(definition), arguments).await
-                }
-                None => tool_result(Err("This tool needs an active EVY turn".into())),
+            if stamp.turn.is_some() {
+                call_tool(state, stamp, handler(definition), arguments).await
+            } else {
+                tool_result(Err("This tool needs an active EVY turn".into()))
             }
         }
         _ => return rpc_error(&id, RPC.codes.method_not_found, "Method not supported"),
@@ -328,17 +303,10 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
         .into_response()
 }
 
-async fn call_tool(
-    state: RpcState,
-    runtime: RuntimeKind,
-    generation: u64,
-    tool: Tool,
-    arguments: Value,
-) -> Value {
+async fn call_tool(state: RpcState, stamp: Stamp, tool: Tool, arguments: Value) -> Value {
     let (reply, response) = oneshot::channel();
     let result = match state.requests.try_send(ToolRequest {
-        runtime,
-        generation,
+        stamp,
         tool,
         arguments,
         reply,
@@ -426,11 +394,12 @@ mod tests {
         let (server, _requests, _permissions) =
             ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
-        let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
+        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
+        let url = endpoint.url();
         let list =
             json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id});
-        let post = || client.post(&url).bearer_auth(&server.tokens.pi);
-        let unauthorized = client.post(&url).json(&list).send().await.unwrap();
+        let post = || (client.post(url)).header(header::AUTHORIZATION, endpoint.authorization());
+        let unauthorized = client.post(url).json(&list).send().await.unwrap();
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
         let forbidden = post()
             .header(header::ORIGIN, FX.foreign_origin.as_str())
@@ -458,9 +427,10 @@ mod tests {
 
     /// What the MCP route answers to `body`: the status, and the reply when there is one.
     async fn answer(server: &ToolServer, body: String) -> (StatusCode, Option<Value>) {
+        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
         let response = reqwest::Client::new()
-            .post(server.endpoint(RuntimeKind::Pi).url())
-            .bearer_auth(&server.tokens.pi)
+            .post(endpoint.url())
+            .header(header::AUTHORIZATION, endpoint.authorization())
             .header(header::CONTENT_TYPE, FX.content_type.as_str())
             .body(body)
             .send()

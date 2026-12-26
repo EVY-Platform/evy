@@ -3,7 +3,7 @@
 //! [`Core::refuse_unchecked`].
 
 use evy_contracts::Denial;
-use evy_contracts::parts::{Blocked, PartId, troubles};
+use evy_contracts::parts::PartId;
 use tokio::sync::oneshot;
 
 use super::native::answer_native;
@@ -14,7 +14,7 @@ use crate::config::Component;
 use crate::engine::Core;
 use crate::engine::audit::{AuditReason, Code};
 use crate::engine::facts::OWN_TOOLS;
-use crate::engine::health_state::Asker;
+use crate::engine::fixes::Wanted;
 use crate::engine::messages_state::Saying;
 use crate::engine::operations::Event as Audit;
 use crate::engine::policy::Category;
@@ -23,11 +23,17 @@ use crate::engine::turn::Turn;
 use crate::tools::permissions::CheckReply;
 
 impl Core {
-    /// The one way to refuse a step because a check of it could not be made. It ends the task: every
-    /// call the turn holds is denied, those with their checks made included, so none runs afterwards.
-    /// All I asked for in the turn comes back with its end when no part of EVY is at fault, and always
-    /// when EVY could not read it.
+    /// The one way to refuse a step because a check of it could not be made. When the part behind the
+    /// check does not work the task pauses. Else it ends the task: every call the turn holds is denied,
+    /// those with their checks made included, so none runs afterwards. A model that did not answer is
+    /// checked first, to tell which of the two it is. All I asked for in the turn comes back with its end
+    /// when no part of EVY is at fault, and always when EVY could not read it.
     pub(super) fn refuse_unchecked(&mut self, unmade: Unmade, cause: Cause) {
+        if matches!(cause, Cause::Prerequisite(_))
+            && let Some(part) = self.part_in_the_way()
+        {
+            return self.pause_turn(part, None);
+        }
         self.log.warn(
             Component::Engine,
             format!(
@@ -46,15 +52,16 @@ impl Core {
             && turn.approvals.end_error.is_none()
         {
             turn.told = Some(told.clone());
+            if matches!(cause, Cause::Prerequisite(part) if part != PartId::Classifier) {
+                let unchecked = turn.approvals.waiting_steps();
+                turn.life.not_started.extend(unchecked);
+                self.retire_approvals(Denial::Unavailable, Denial::Unavailable);
+                return self.check_then_fail(told);
+            }
             let (chat, about) = (turn.conversation_id.clone(), turn.turn_id.clone());
             self.say(Saying::notice(chat, about, told.clone()));
         }
         self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
-        if let Cause::Prerequisite(part) = cause
-            && part != PartId::Classifier
-        {
-            self.request_full_check(part, Asker::Health);
-        }
     }
 
     /// Why a call of the turn `generation` in `session` is not of the live turn. `None`: it is.
@@ -72,9 +79,9 @@ impl Core {
         })
     }
 
-    /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, also
-    /// in a task that a switch lets finish. EVY's own tools need no part. Gives `reply` back when
-    /// nothing is in the way.
+    /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, or that
+    /// needs a fix first, and pauses the task, also one that a switch lets finish. EVY's own tools need
+    /// no part. Gives `reply` back when nothing is in the way.
     pub(super) fn refuse_blocked(
         &mut self,
         tool: &str,
@@ -83,26 +90,24 @@ impl Core {
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
         }
-        let Some(blocked) = self.unmade_for_parts() else {
+        let wanted = match self.request_fix(tool) {
+            Wanted::Nothing => None,
+            Wanted::Waits(cause) => Some(cause),
+            Wanted::Refused(told) => {
+                deny(reply, Denial::Unavailable);
+                self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
+                return None;
+            }
+        };
+        let Some(cause) = wanted.or_else(|| self.part_in_the_way()) else {
             return Some(reply);
         };
-        deny(reply, Denial::Unavailable);
-        self.refuse_unchecked(blocked, Cause::Blocked);
-        None
-    }
-
-    /// Why no step may go ahead while a part EVY needs is failed or being checked. `None`: all work.
-    /// It is asked as a call arrives and again as it is allowed, since a part can fail in between.
-    pub(super) fn unmade_for_parts(&self) -> Option<Unmade> {
-        match self.blocked_by_parts()? {
-            Blocked::Failed { parts } | Blocked::GettingReady { parts } => {
-                Some(Unmade::Blocked(troubles(&parts)))
-            }
-            Blocked::Closing
-            | Blocked::SwitchingBack { .. }
-            | Blocked::Switching { .. }
-            | Blocked::Updating { .. } => None,
+        if let Some(turn) = self.turn.as_mut() {
+            turn.life.not_started.push(tool.to_owned());
         }
+        deny(reply, Denial::Paused);
+        self.pause_turn(cause, None);
+        None
     }
 
     pub(in crate::engine) fn overflow(&mut self) {
@@ -194,10 +199,14 @@ impl Core {
     }
 
     /// Ends everything the turn waits for: checks are denied, native requests answered `cancelled`,
-    /// and intent extraction and scoring cancelled. Stop, expiry, overflow, the end of the turn and
-    /// shutdown come here; a switch's drain does not, so its questions stay answerable until the
+    /// and intent extraction and scoring cancelled. Stop, expiry, overflow, a pause, the end of the
+    /// turn and shutdown come here; a switch's drain does not, so its questions stay answerable until the
     /// turn ends.
-    fn retire_approvals(&mut self, reason: Denial, audited: impl Into<AuditReason>) {
+    pub(in crate::engine) fn retire_approvals(
+        &mut self,
+        reason: Denial,
+        audited: impl Into<AuditReason>,
+    ) {
         let audited = audited.into();
         let conn = self.conn().cloned();
         let Some(turn) = self.turn.as_mut() else {

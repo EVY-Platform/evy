@@ -7,6 +7,8 @@ use evy_host::fresh::new_id;
 use evy_host::model::check::ModelTarget;
 use evy_host::runtime::fake::FakeOpen;
 
+use crate::waiting::message;
+
 use super::*;
 use crate::turns::another_model;
 
@@ -75,8 +77,13 @@ async fn no_turn_starts_before_the_checks_session_attached() {
     let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
+    let mine = message(&new_id(), &FX.prompts.greeting);
+    host.send_message(&mine);
+    host.wait_line(&[&mine]).await;
     pi.release_check().unwrap();
-    host.wait_event(is_admission).await;
+    host.echoes_next(&mine).await;
+    // The run came due before EVY was ready, so it is offered.
+    assert_eq!(asked(&mut host).await.subject, schedule.version);
     host.shutdown().await;
 }
 
@@ -100,18 +107,16 @@ async fn the_checks_session_is_closed_when_the_agent_can_close_one() {
     }
 }
 
+/// The engine logs it once it has the agent's answer: the session's file is there before that.
+const WAITS_FOR_HOOK: &str = "waits for its hook";
+
 #[tokio::test]
 async fn an_agent_whose_hook_never_attaches_is_failed() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.skip_check_attach();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    waits::until("the check's session", TIMING.timeout(), || {
-        opened(&fixture).is_some()
-    })
-    .await;
-    host.wait_snap("Pi runs", |s| s.runtime.state == RuntimeState::Ready)
-        .await;
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, limited(PI, Opts::default()));
+    host.wait_logged(WAITS_FOR_HOOK).await;
     host.clock.advance(limit(PI));
     let snap = host
         .wait_snap("Pi failed", |s| {
@@ -145,7 +150,7 @@ async fn a_hook_has_what_the_open_left_of_the_checks_time() {
     let pi = &fixture.fakes.pi;
     pi.hold_check().unwrap();
     pi.skip_check_attach();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, limited(PI, Opts::default()));
     host.wait_snap("only Pi is checked", |s| {
         s.runtime.state == RuntimeState::Ready && waited_for(s) == [PI]
     })
@@ -153,15 +158,7 @@ async fn a_hook_has_what_the_open_left_of_the_checks_time() {
     let rest = Settings::defaults().engine().approvals.attach_wait / 2;
     host.clock.advance(limit(PI).checked_sub(rest).unwrap());
     pi.release_check().unwrap();
-    waits::until("the check's session", TIMING.timeout(), || {
-        opened(&fixture).is_some()
-    })
-    .await;
-    // The engine has the agent's answer by the time it answers these.
-    let other = json!({ "verb": WIRE["attach"]["verb"], "session_id": new_id() });
-    for _ in 0..2 {
-        assert_eq!(host.ask_hook(&other).await.0, 200);
-    }
+    host.wait_logged(WAITS_FOR_HOOK).await;
     host.clock.advance(rest);
     // The engine's clock also runs by itself, so a limit of the hook's own would end soon after.
     timeout(rest / 2, host.wait_broken(&[PI]))
@@ -226,32 +223,17 @@ async fn an_agent_is_checked_again_between_tasks_and_none_starts_meanwhile() {
     host.stop(&chat).await;
     host.wait_snap("Pi is checked", |s| waited_for(s) == [PI])
         .await;
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("getting ready"), "{why}");
+    let blocked = host.held_then_withdrawn().await;
+    assert!(
+        matches!(blocked, Blocked::GettingReady { .. }),
+        "{blocked:?}"
+    );
     pi.release_sessions().unwrap();
     let status = host.part_checked().await;
     assert_eq!((status.id, status.health), (PI, PartHealth::Ready));
     host.shutdown().await;
 }
 
-/// Its restarts are counted from the last check it passed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_passed_its_check_may_stop_as_often_again() {
-    let backoff = &FX.restart_backoff;
-    let fixture = HostFixture::new();
-    let opts = backoff.opts(Duration::ZERO);
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    for restarts in 1..=backoff.attempts + 1 {
-        host.prompt(None, &FAKE.keywords.crash).await;
-        host.wait_snap("restarted", |s| {
-            s.blocked.is_none() && s.runtime.restart_count as usize == restarts
-        })
-        .await;
-    }
-    host.shutdown().await;
-}
-
-/// Its restarts count until a check passes, so they end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_exits_in_each_check_is_not_restarted_for_ever() {
     let backoff = &FX.restart_backoff;
@@ -396,8 +378,7 @@ async fn both_agents_failed_gives_both_reasons() {
         };
         assert!(reason.contains(&format!("starting {agent}")), "{reason}");
     }
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("Pi is not working") && why.contains("Hermes is not working"));
+    assert_eq!(Some(host.held_then_withdrawn().await), snap.blocked);
 
     // Once one works, what was wrong with the other holds nothing back.
     host.send(Command::RestartRuntime);

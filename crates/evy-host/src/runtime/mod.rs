@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::ModelSettings;
+use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -191,6 +192,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// also when that failed. The engine remembers which of them EVY installed.
     fn programs(&self) -> Vec<Resolved>;
 
+    /// The tools its `prepare` does not install, whatever is missing.
+    fn install_holds(&self) -> InstallHolds;
+
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
     /// agent that `prepare` or `start` found to be none EVY can use
     /// ([`UnfitInstall`](crate::acp::UnfitInstall)), and only for one that EVY installed.
@@ -199,8 +203,12 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Runs the programs the last `prepare` found, once. Every later start looks for them again, and
     /// fails when they are others, so that the engine prepares the runtime again.
     ///
-    /// `hook` is where this launch's hook calls, with a token for this launch alone.
-    async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
+    /// `endpoints` is where this launch's hook and its tools call, with tokens for this launch alone.
+    async fn start(
+        &self,
+        log: LogSink,
+        endpoints: endpoints::LaunchEndpoints,
+    ) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
@@ -217,7 +225,7 @@ pub trait RuntimeAdapter: Send + Sync {
 
     /// End what a previous crash left running (recorded runtime processes, and what their
     /// commands left running). Called at startup; what it did goes to `log`.
-    async fn cleanup(&self, log: LogSink) -> Result<()>;
+    async fn cleanup(&self, log: LogSink) -> Result<LeftRunning>;
 }
 
 #[cfg(test)]
@@ -317,7 +325,7 @@ mod tests {
     ) -> (Result<StartedRuntime>, KillsGroup, String) {
         let (log, mut lines) = LogSink::channel();
         let hook = endpoints::HookEndpoint::fixture();
-        let result = adapter.start(log, hook).await;
+        let result = adapter.start(log, hook.into()).await;
         let logged: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok())
             .map(|line| line.message)
             .collect();

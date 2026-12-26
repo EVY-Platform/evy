@@ -3,13 +3,14 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use evy_contracts::RPC;
-use evy_host::runtime::fake::{FakeSteering, steered_path};
+use evy_host::runtime::fake::{FAKE, FakeSteering, steer_hold_path, steered_path};
 use serde_json::{Value, json};
 
-use crate::Agent;
 use crate::wire::RpcResult;
+use crate::{Agent, pause};
 
 /// Whether a session has a turn running. Its lock is held while the turn's end is written, so the
 /// client reads that after every message the turn took.
@@ -47,6 +48,18 @@ impl Agent {
         let sessions = self.sessions.lock().unwrap();
         let unknown = || (RPC.codes.resource_not_found, format!("no session {id}"));
         Ok(sessions.get(id).ok_or_else(unknown)?.running.clone())
+    }
+
+    /// Waits while a test holds the answers (`FakeAdapter::hold_steers`), and says in the file that
+    /// holds them that a message is here.
+    pub(crate) async fn hold_steer(&self) {
+        let hold = steer_hold_path(&self.args.state_dir);
+        if hold.exists() {
+            append_line(&hold, "held");
+        }
+        while hold.exists() {
+            pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
+        }
     }
 
     pub(crate) fn steer(&self, steering: FakeSteering, message: &Value) -> RpcResult {

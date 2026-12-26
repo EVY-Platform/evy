@@ -3,7 +3,7 @@
 //!
 //! The route shares the MCP listener and is no part of MCP: it is not in the tool list, it answers
 //! none of MCP's methods and the MCP credential does not open it. Only the current launch's token
-//! does ([`super::ToolServer::issue_hook`]). It only authenticates, parses, stamps ([`Stamp`]) and
+//! does ([`super::ToolServer::issue_launch`]). It only authenticates, parses, stamps ([`Stamp`]) and
 //! queues; the engine decides.
 //!
 //! Nothing here ever allows by default: a stopped engine or no answer in time is a denial

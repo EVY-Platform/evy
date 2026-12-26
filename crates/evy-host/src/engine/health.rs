@@ -207,7 +207,7 @@ impl Core {
 
     fn agent_found(&self, part: &Part) -> Found {
         match &self.runtime {
-            Runtime::Failed { error } => return Found::failed(error),
+            Runtime::Failed { error, .. } => return Found::failed(error),
             Runtime::Stopping {
                 then: AfterStop::Fail { why },
                 ..
@@ -419,11 +419,56 @@ impl Core {
             && check.running.is_none()
             && match subject {
                 Subject::Server { .. } | Subject::Claude => true,
-                Subject::Agent(_) => self.turn.is_none(),
+                Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    self.turn.is_none() && !self.health.asks_a_model()
+                    !self.agent_answers() && !self.health.asks_a_model()
                 }
             }
+    }
+
+    /// A turn has the agent. A paused one has none.
+    fn agent_answers(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| !turn.paused())
+    }
+
+    /// Has every required part checked in full.
+    pub(super) fn check_every_part(&mut self) {
+        let parts: Vec<PartId> = self.required_parts().map(|part| part.id).collect();
+        for part in parts {
+            self.request_full_check(part, Asker::Health);
+        }
+    }
+
+    /// Forgets how `part` and what needs it were, and has them checked in full.
+    pub(super) fn check_anew(&mut self, id: PartId) {
+        for (part, subject) in self.subjects() {
+            if (part.id == id || part.needs.contains(&id))
+                && let Some(check) = self.health.of_mut(&subject)
+            {
+                check.begin_again();
+            }
+        }
+    }
+
+    /// The part `id` as its checks left it. `None`: it is not required, or a check of it is due.
+    pub(super) fn settled_part(&self, id: PartId) -> Option<PartStatus> {
+        let part = self.required_parts().find(|part| part.id == id)?;
+        let due = (self.subjects().iter())
+            .filter(|(of, _)| of.id == id)
+            .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due));
+        Some(self.status_of(part)).filter(|status| !due && status.health != PartHealth::Checking)
+    }
+
+    /// The part `id` as it is now. `None`: it is not required.
+    pub(super) fn part_now(&self, id: PartId) -> Option<PartStatus> {
+        let part = self.required_parts().find(|part| part.id == id)?;
+        Some(self.status_of(part))
+    }
+
+    /// A check that was asked for has not ended.
+    pub(super) fn checks_due(&self) -> bool {
+        (self.subjects().iter())
+            .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
     fn start_check(&mut self, part: &Part, subject: &Subject) {
@@ -477,7 +522,7 @@ impl Core {
                 result,
             } => {
                 if let Some(check) = self.health.running(&subject, op) {
-                    check.end(result);
+                    check.end(&subject, result);
                 }
             }
             HealthMsg::Opened { op, launch, result } => self.on_check_opened(op, launch, *result),
@@ -491,7 +536,7 @@ impl Core {
             if matches!(subject, Subject::Agent(_)) {
                 self.agent_overdue(&subject);
             } else if let Some(check) = self.health.of_mut(&subject) {
-                check.end(Err(ModelFault::Late.into()));
+                check.end(&subject, Err(ModelFault::Late.into()));
             }
         }
         if self.health.look_at > now {

@@ -8,6 +8,9 @@ use evy_host::host_rank::Connectivity;
 
 use super::*;
 
+#[path = "schedules/blocked.rs"]
+mod blocked;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -284,7 +287,7 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
         .await
         .messages
         .remove(0);
-    assert_eq!((&four.id, four.revision), (&three.id, three.revision + 1));
+    host.replaced(&three, &four).await;
     host.send(answer(&three, "run"));
     host.wait_logged("came too late: run").await;
     assert_eq!(host.store.runs().unwrap(), []);
@@ -300,17 +303,61 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
 }
 
-/// Also before the next look at the schedules, when it is my answer that finds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_question_is_rewritten_when_the_unreached_computers_change() {
-    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
-    let peer = |name: &str, state| PeerStatus {
+impl Host {
+    /// `new` was asked instead of `old`, which stays in the chat, closed.
+    async fn replaced(&self, old: &EvyMessage, new: &EvyMessage) {
+        assert_ne!(new.id, old.id);
+        assert_eq!((&new.subject, new.revision), (&old.subject, 1));
+        let closed = EvyMessage {
+            open: false,
+            ..old.clone()
+        };
+        let kept = self.open(&old.conversation_id).await.messages;
+        assert!(kept.ends_with(&[closed, new.clone()]), "{kept:?}");
+    }
+}
+
+/// A computer on my list, as the status of the sync has it.
+fn listed(name: &str, state: PeerState) -> PeerStatus {
+    PeerStatus {
         name: Some(name.to_owned()),
         state,
         ..PeerStatus::new(name)
+    }
+}
+
+/// The status on the screen still has it as connected when EVY asks who can run schedules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_just_left_is_named_in_the_question() {
+    let (_status, read) = watch::channel(vec![listed("Desk", PeerState::Connected)]);
+    let opts = Opts {
+        hooks: EngineHooks {
+            sync_status: Some(read),
+            ..EngineHooks::default()
+        },
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.peer_startup_grace =
+                Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+        })
     };
-    let (gone, here) = (PeerState::Disconnected, PeerState::Connected);
-    let (status, read) = watch::channel(vec![peer("Attic", gone), peer("Desk", here)]);
+    let fixture = HostFixture::new();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    assert!(question.text.contains("reach Desk to"), "{}", question.text);
+    assert_eq!(host.snap().peers[0].state, PeerState::Connected);
+    host.shutdown().await;
+    // Nothing else was said before it.
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
+/// Also before the next look at the schedules, when it is my answer that finds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_replaced_question_does_nothing() {
+    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
+    let absent = |name| listed(name, PeerState::Disconnected);
+    let (status, read) = watch::channel(vec![absent("Attic")]);
     let opts = Opts {
         hooks: EngineHooks {
             sync_status: Some(read),
@@ -318,7 +365,7 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
         },
         // The schedules are looked at when the test moves the clock.
         ..Opts::tuned(|o| {
-            o.timing.scheduler.offline_gap = hour;
+            o.timing.scheduler.offline_gap = 3 * hour;
             o.timing.scheduler.tick = hour;
             o.timing.scheduler.peer_startup_grace =
                 Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
@@ -332,29 +379,43 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
     let one = asked(&mut host).await;
     assert!(one.text.contains("reach Attic to"), "{}", one.text);
 
-    status.send_replace(vec![peer("Attic", gone), peer("Desk", gone)]);
-    host.wait_snap("both are gone", |s| s.peers[1].state == gone)
+    status.send_replace(vec![absent("Attic"), absent("Desk")]);
+    host.wait_snap("both are listed", |s| s.peers.len() == 2)
         .await;
     host.clock.advance(hour);
     let both = host.wait_snap("both are named", |s| {
         s.messages[0].text.contains("reach Attic, Desk to")
     });
     let both = both.await.messages.remove(0);
-    assert_eq!((&both.id, both.revision), (&one.id, one.revision + 1));
+    host.replaced(&one, &both).await;
+    host.send(answer(&one, "run"));
+    host.wait_logged("came too late: run").await;
+    assert_eq!(host.snap().messages, std::slice::from_ref(&both));
 
-    status.send_replace(vec![peer("Attic", here), peer("Desk", here)]);
-    host.wait_snap("both are back", |s| {
-        s.peers.iter().all(|peer| peer.state == here)
-    })
-    .await;
+    status.send_replace(Vec::new());
+    host.wait_snap("none is listed", |s| s.peers.is_empty())
+        .await;
     host.send(answer(&both, "run"));
     let none = host.wait_snap("none is named", |s| {
-        s.messages[0].revision == both.revision + 1
+        s.messages.iter().any(|message| message.id != both.id)
     });
     let none = none.await.messages.remove(0);
     assert!(!none.text.contains("reach"), "{}", none.text);
+    host.replaced(&both, &none).await;
+
+    // What the first one said is true again, so it is that one I am asked.
+    status.send_replace(vec![absent("Attic")]);
+    host.wait_snap("one is listed", |s| s.peers.len() == 1)
+        .await;
+    host.send(answer(&none, "run"));
+    let again = host.wait_snap("the first question", |s| {
+        s.messages.iter().any(|message| message.id != none.id)
+    });
+    assert_eq!(again.await.messages, std::slice::from_ref(&one));
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 3, "{kept:?}");
     assert_eq!(host.store.runs().unwrap(), [], "I was not asked this");
-    host.send(answer(&none, "skip"));
+    host.send(answer(&one, "skip"));
     host.wait_snap("the question is closed", |s| s.messages.is_empty())
         .await;
     host.shutdown().await;
@@ -364,26 +425,25 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_does_not_ask_about_the_same_missed_run_twice() {
     let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let schedule = hourly_missed(&host, 1);
-    let question = asked(&mut host).await;
-    host.shutdown().await;
-    drop(host);
-
-    // This time it waits for another computer first, which can have run it: it takes the question
-    // back, and then asks it in the same place.
-    let absent = PeerStatus::new("absent");
-    let (_status, read) = watch::channel(vec![absent]);
-    let opts = Opts {
+    let (_status, read) = watch::channel(vec![PeerStatus::new("absent")]);
+    let opts = || Opts {
         hooks: EngineHooks {
-            sync_status: Some(read),
+            sync_status: Some(read.clone()),
             ..EngineHooks::default()
         },
         ..Opts::tuned(|o| {
             o.timing.scheduler.peer_startup_grace = FX.scheduling.peer_grace.grace;
         })
     };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    host.shutdown().await;
+    drop(host);
+
+    // It takes the question back while it checks its parts and waits for the other computer, and then
+    // asks it in the same place.
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
     for open in [false, true] {
         let said = host.wait_event(
             |e| matches!(e, Event::MessageChanged(said) if said.open == open && said.id == question.id),
@@ -428,10 +488,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.timing.scheduler.peer_startup_grace = g.grace;
-    })
-    .unwrap();
+    let settings = settings::unhurried(|o| o.timing.scheduler.peer_startup_grace = g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
     let mut host = Host::ready(
@@ -497,7 +554,9 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert_eq!(question.conversation_id, schedule.conversation_id);
     assert!(question.text.starts_with("Many "), "{}", question.text);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    // The switch takes it back while it goes on, and it is then the same question.
     host.switch(RuntimeKind::Hermes).await;
+    assert_eq!(asked(&mut host).await, question);
     host.send(answer(&question, "run"));
     host.send(answer(&question, "run"));
     wait_until("the catch-up run completed", || {
@@ -626,50 +685,51 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     let mut host = fixture.ready().await;
     let (tools, data) = (&FX.tools, &FX.schedule_tools);
     let statuses = &data.statuses;
-    let pi = RuntimeKind::Pi;
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
-    let time = host.call_tool(pi, &tools.time, json!({})).await.unwrap();
+    let time = host.call_tool(&tools.time, json!({})).await.unwrap();
     assert!(time["utc"].as_str().unwrap().ends_with('Z'));
     assert!(time.get("local").is_some() && time.get("time_zone").is_some());
 
     // EVY supplies the chat the schedule belongs to. The model supplies the prompt and time.
     let weekly = data.weekly.clone();
-    let created = host.call_tool(pi, &tools.create, weekly.clone()).await;
+    let created = host.call_tool(&tools.create, weekly.clone()).await;
     let created = created.unwrap();
     let id = created["schedule"]["id"].as_str().unwrap().to_owned();
     assert_eq!(created["schedule"]["conversation_id"], chat);
     assert_eq!(created["schedule"]["prompt"], data.weekly_prompt.as_str());
     assert_eq!(created["next_due_utc"], data.weekly_next_due_utc.as_str());
     // A model that repeats the call gets the first answer, not a second schedule.
-    let repeated = host.call_tool(pi, &tools.create, weekly).await;
+    let repeated = host.call_tool(&tools.create, weekly).await;
     assert_eq!(repeated.unwrap(), created);
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
     let by_id = json!({"id": id});
-    // The stopped runtime's credential cannot act in this turn.
-    let other = host
-        .call_tool(RuntimeKind::Hermes, &tools.pause, by_id.clone())
-        .await;
+    // A call of a runtime that was stopped cannot act in this turn.
+    host.observed.hook.shift_stamp(-1, 0);
+    let other = host.call_tool(&tools.pause, by_id.clone()).await;
     assert!(other.unwrap_err().contains("no longer active"));
+    let untouched = host.store.schedule(&id).unwrap().unwrap();
+    assert_eq!(json!(untouched.status), statuses.active.as_str());
+    host.observed.hook.shift_stamp(1, 0);
     let missing = host
-        .call_tool(pi, &tools.pause, json!({"id": data.missing_id}))
+        .call_tool(&tools.pause, json!({"id": data.missing_id}))
         .await;
     assert!(missing.unwrap_err().contains("does not exist"));
     let vague = data.vague.clone();
-    assert!(host.call_tool(pi, &tools.create, vague).await.is_err());
+    assert!(host.call_tool(&tools.create, vague).await.is_err());
 
     // Pausing cancels a run that is still queued behind this turn.
-    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    let queued = host.call_tool(&tools.run, by_id.clone()).await;
     assert!(queued.unwrap()["queued"]["manual_id"].is_string());
     assert_eq!(host.store.requested_runs().unwrap().len(), 1);
-    let paused = host.call_tool(pi, &tools.pause, by_id.clone()).await;
+    let paused = host.call_tool(&tools.pause, by_id.clone()).await;
     assert_eq!(paused.unwrap()["status"], statuses.paused.as_str());
     let runs = host.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].state, RunState::Skipped);
-    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    let queued = host.call_tool(&tools.run, by_id.clone()).await;
     assert!(queued.unwrap_err().contains("no longer active"));
     // Only an immediate repeat is answered from memory: each of these reaches the schedule.
     for (tool, status) in [
@@ -677,35 +737,35 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
         (&tools.pause, &statuses.paused),
         (&tools.resume, &statuses.active),
     ] {
-        let changed = host.call_tool(pi, tool, by_id.clone()).await.unwrap();
+        let changed = host.call_tool(tool, by_id.clone()).await.unwrap();
         assert_eq!(changed["status"], status.as_str());
         let saved = host.store.schedule(&id).unwrap().unwrap();
         assert_eq!(json!(saved.status), status.as_str());
     }
 
     let mut daily = data.daily.clone();
-    let missing_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    let missing_id = host.call_tool(&tools.update, daily.clone()).await;
     assert!(missing_id.unwrap_err().contains("requires an id"));
     daily["id"] = json!(data.missing_id);
-    let unknown_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    let unknown_id = host.call_tool(&tools.update, daily.clone()).await;
     assert!(unknown_id.unwrap_err().contains("does not exist"));
     daily["id"] = json!(id);
-    let create_with_id = host.call_tool(pi, &tools.create, daily.clone()).await;
+    let create_with_id = host.call_tool(&tools.create, daily.clone()).await;
     assert!(create_with_id.unwrap_err().contains("unknown field `id`"));
-    let edited = host.call_tool(pi, &tools.update, daily).await.unwrap();
+    let edited = host.call_tool(&tools.update, daily).await.unwrap();
     assert_eq!(edited["schedule"]["id"], id.as_str());
     assert_eq!(edited["schedule"]["revision"], data.edited_revision);
     assert_eq!(edited["schedule"]["conversation_id"], chat);
-    let removed = host.call_tool(pi, &tools.remove, by_id).await;
+    let removed = host.call_tool(&tools.remove, by_id).await;
     assert_eq!(removed.unwrap()["status"], statuses.removed.as_str());
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed, json!([]));
 
     // A tool's effect is saved when the tool replies. Stopping the turn keeps it, with the chat
     // it belongs to, even though this first turn is never saved.
     host.send(Command::CancelTurn);
     assert!(host.finish(&chat).await.cancelled);
-    let list = host.call_tool(pi, &tools.list, json!({})).await;
+    let list = host.call_tool(&tools.list, json!({})).await;
     assert_eq!(list.unwrap_err(), "This tool needs an active EVY turn");
     assert!(host.turn_ids(&chat).is_empty());
     assert!(host.store.conversation(&chat).unwrap().is_some());
@@ -727,8 +787,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     let chat = schedule.conversation_id.clone();
     host.wait_chunk(&chat).await;
 
-    let pi = RuntimeKind::Pi;
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed[0]["id"], schedule.id.as_str());
     let by_id = json!({"id": schedule.id});
     let another = FX.schedule_tools.another.clone();
@@ -739,7 +798,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
         (&tools.run, by_id),
         (&tools.create, another),
     ] {
-        let refused = host.call_tool(pi, tool, arguments).await.unwrap_err();
+        let refused = host.call_tool(tool, arguments).await.unwrap_err();
         assert!(
             refused.contains("scheduled turn cannot"),
             "{tool}: {refused}"

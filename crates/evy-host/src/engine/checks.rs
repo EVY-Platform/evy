@@ -147,9 +147,8 @@ impl CheckFault {
             CheckFault::Model(ModelFault::Silent { address }) => {
                 fill(&texts.silent, &[("address", address)])
             }
-            CheckFault::Model(ModelFault::Late) | CheckFault::Claude(ClaudeFault::Late) => {
-                texts.late.clone()
-            }
+            CheckFault::Model(ModelFault::Late | ModelFault::ServerLate)
+            | CheckFault::Claude(ClaudeFault::Late) => texts.late.clone(),
             CheckFault::Claude(ClaudeFault::NoProgram { program }) => {
                 fill(&texts.no_claude, &[("program", program)])
             }

@@ -21,7 +21,7 @@ use super::contract::{Chat, IntentOptions};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{ModelTiming, Settings};
 #[cfg(feature = "test-support")]
-use crate::model::TagsResponse;
+use crate::model::answers::TagsResponse;
 
 /// Whether the model can run here, without loading or pulling it.
 #[cfg(feature = "test-support")]

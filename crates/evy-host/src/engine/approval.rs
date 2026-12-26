@@ -22,7 +22,7 @@ use super::audit::{AuditReason, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidate, Failure, IntentExtractor, PageNamer};
+use super::intent::{Candidate, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
@@ -48,8 +48,8 @@ mod saved;
 mod unchecked;
 mod view;
 use native::{allow_once, answer_native, refusal};
-use reading::Intent;
 pub(super) use reading::Reading;
+use reading::{Intent, Naming};
 use unchecked::{Cause, Unmade};
 use view::{Asked, check_view, native_view};
 
@@ -83,13 +83,6 @@ impl Services {
             naming: HashMap::new(),
         }
     }
-}
-
-/// The model is asked what a site is about for the `attempt`th time, or was and failed.
-struct Naming {
-    attempt: u32,
-    /// Why it failed; asked once more when nothing else keeps the model busy.
-    failed: Option<Failure>,
 }
 
 #[derive(Default)]
@@ -615,6 +608,9 @@ impl Core {
         if !self.check_waiting(id) {
             return;
         }
+        if let Some(why) = self.done_or_skipped(id) {
+            return self.close_operation(id, why, None);
+        }
         let owner = self.owner();
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -627,7 +623,7 @@ impl Core {
             return;
         };
         let op = &entry.op;
-        let coverage = match &approvals.intent {
+        let mut coverage = match &approvals.intent {
             Intent::Ready { text, candidates } => crate::engine::intent::coverage::match_intent(
                 candidates,
                 text,
@@ -636,6 +632,9 @@ impl Core {
             ),
             _ => Coverage::none(op),
         };
+        if turn.life.again {
+            coverage.allow_nothing();
+        }
         let saved = (self.approvals.store).list(&owner, &self.host_id, self.clock.now_ms());
         let saved = match saved {
             Ok(saved) => saved,
@@ -737,7 +736,7 @@ impl Core {
         deny(entry.reply, why);
         if let OpState::Committed(permit) = &entry.state {
             // It was recorded as dispatched, and never ran.
-            self.record_outcome(permit.operation(), false);
+            self.record_outcome(permit.operation(), evy_contracts::Outcome::Failed);
         }
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
@@ -753,8 +752,11 @@ impl Core {
         if !self.check_waiting(id) {
             return;
         }
-        if let Some(blocked) = self.unmade_for_parts() {
-            return self.refuse_unchecked(blocked, Cause::Blocked);
+        if let Some(part) = self.part_in_the_way() {
+            return self.pause_turn(part, None);
+        }
+        if let Some(why) = self.done_or_skipped(id) {
+            return self.close_operation(id, why, None);
         }
         if self.page_moved_while_asked(id, authority) {
             return self.close_operation(id, Denial::Changed, None);
@@ -847,6 +849,9 @@ impl Core {
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let category = &entry.assessment.category;
+        if !self.link_step(&entry.op, &entry.tool, &entry.shown) {
+            return Err(Denial::StoreUnavailable.into());
+        }
         if let Some(gate) = &self.hooks.dispatch_gate {
             gate.pass();
         }
@@ -946,30 +951,6 @@ impl Core {
                 result: 0,
             },
         );
-    }
-
-    /// Records the outcome the hook reported for the operation `operation`: whether it was
-    /// recorded.
-    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
-        let outcome = if completed {
-            super::operations::Outcome::Completed { provider_ref: None }
-        } else {
-            super::operations::Outcome::Failed
-        };
-        let refusal =
-            match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
-                Ok(()) => return true,
-                Err(refusal) => refusal,
-            };
-        let doing = format!("recording the outcome of operation {operation}");
-        match refusal {
-            Refusal::Refused(code) => {
-                let line = format!("{doing} refused: {}", wire_name(&code));
-                self.log.warn(Component::Engine, line);
-            }
-            Refusal::Unavailable(e) => self.permissions_failed(doing, e),
-        }
-        false
     }
 
     fn drop_questions_of(&mut self, id: &str) {

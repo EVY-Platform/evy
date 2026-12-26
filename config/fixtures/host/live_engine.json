@@ -1,6 +1,6 @@
 {
   "loopback": "127.0.0.1:0",
-  "refused_prompt": "this prompt must be refused",
+  "waiting_prompt": "this prompt waits for the switch",
   "records_limit": 10,
   "recall_max_ms": 60000,
   "hermes_gateway": "gateway run",

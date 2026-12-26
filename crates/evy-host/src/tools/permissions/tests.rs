@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use axum::http::header;
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{MCP, RPC};
 use serde::de::IgnoredAny;
 
@@ -10,7 +9,7 @@ use super::*;
 use crate::config::Settings;
 use crate::config::timing::millis;
 use crate::log::LogLine;
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::tools::{ToolRequest, ToolServer};
 
 /// `config/fixtures/host/tools.json` (the sections these tests read).
@@ -112,6 +111,7 @@ struct Harness {
     engine: PermissionReceiver,
     client: reqwest::Client,
     hook: HookEndpoint,
+    mcp: ToolEndpoint,
     logs: mpsc::UnboundedReceiver<LogLine>,
 }
 
@@ -127,13 +127,14 @@ impl Harness {
         let (log, logs) = LogSink::channel();
         let (server, tool_requests, engine) =
             ToolServer::bind(settings.host().tool_bind(), tools, log).unwrap();
-        let hook = server.issue_hook(fx().launch);
+        let launch = server.issue_launch(fx().launch);
         Harness {
             server,
             tools: tool_requests,
             engine,
             client: reqwest::Client::new(),
-            hook,
+            hook: launch.hook,
+            mcp: launch.tools.unwrap(),
             logs,
         }
     }
@@ -268,7 +269,7 @@ fn the_hooks_block_with_the_contracts_texts() {
 #[tokio::test]
 async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once() {
     let mut h = Harness::start().in_turn();
-    let mcp = h.server.endpoint(RuntimeKind::Pi);
+    let mcp = &h.mcp;
     assert!(h.hook.url().ends_with(PREFLIGHT.route.as_str()));
     assert_ne!(h.hook.url(), mcp.url());
     assert_ne!(h.hook.authorization(), mcp.authorization());
@@ -277,14 +278,16 @@ async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once()
     assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
 
     let launch = fx().launch + 1;
-    let next = h.server.issue_hook(launch);
+    let issued = h.server.issue_launch(launch);
+    let (next, tools) = (issued.hook, issued.tools.unwrap());
     assert_ne!(next.authorization(), h.hook.authorization());
+    assert_ne!(tools.authorization(), h.mcp.authorization());
     let (status, _) = h.send(&fx().attach).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(h.engine.try_recv().is_err());
 
     // Revoking an older launch leaves the newer one; revoking the newer one ends it.
-    h.server.revoke_hook(fx().launch);
+    h.server.revoke_launch(fx().launch);
     let call = tokio::spawn(answer(h.post(&next.authorization(), &fx().attach)));
     let Some(HookRequest::Attach { stamp, reply, .. }) = h.engine.recv().await else {
         panic!("expected the attach");
@@ -292,7 +295,7 @@ async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once()
     assert_eq!(stamp.launch, launch);
     reply.send(AttachReply::Attached).unwrap();
     assert_eq!(call.await.unwrap(), (StatusCode::OK, json!({})));
-    h.server.revoke_hook(launch);
+    h.server.revoke_launch(launch);
     let (status, _) = answer(h.post(&next.authorization(), &fx().attach)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -305,11 +308,9 @@ async fn only_a_hook_with_its_launch_token_is_heard() {
 
     let (status, _) = answer(post()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    for kind in RuntimeKind::ALL {
-        let mcp = h.server.endpoint(kind).authorization();
-        let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
+    let mcp = h.mcp.authorization();
+    let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = answer(
         h.post(&h.hook.authorization(), &fx().attach)
             .header(header::ORIGIN, TOOLS.foreign_origin.as_str()),
@@ -322,7 +323,7 @@ async fn only_a_hook_with_its_launch_token_is_heard() {
     let wrong = refusal(StatusCode::UNAUTHORIZED, "wrong_token");
     let foreign = refusal(StatusCode::FORBIDDEN, "browser_origin");
     assert_eq!(h.logged(), [wrong.clone(), foreign]);
-    h.server.issue_hook(fx().launch + 1);
+    h.server.issue_launch(fx().launch + 1);
     for _ in 0..2 {
         assert_eq!(h.send(&fx().attach).await.0, StatusCode::UNAUTHORIZED);
     }
@@ -332,7 +333,7 @@ async fn only_a_hook_with_its_launch_token_is_heard() {
 #[tokio::test]
 async fn the_hook_token_does_not_open_mcp_and_mcp_does_not_know_the_route() {
     let mut h = Harness::start().in_turn();
-    let mcp_url = h.server.endpoint(RuntimeKind::Pi).url().to_owned();
+    let mcp_url = h.mcp.url().to_owned();
     let list = json!({
         "jsonrpc": RPC.jsonrpc,
         "method": MCP.methods.tools_list,
@@ -350,10 +351,7 @@ async fn the_hook_token_does_not_open_mcp_and_mcp_does_not_know_the_route() {
     let mcp = |body: &Value| {
         h.client
             .post(&mcp_url)
-            .header(
-                header::AUTHORIZATION,
-                h.server.endpoint(RuntimeKind::Pi).authorization(),
-            )
+            .header(header::AUTHORIZATION, h.mcp.authorization())
             .json(body)
     };
     let (_, listed) = answer(mcp(&list)).await;

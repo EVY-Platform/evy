@@ -483,11 +483,40 @@ fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
     addrs
 }
 
-/// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
+/// Two engines on loopback, with these ranks.
 pub(super) async fn synced_pair(
     tmp: &Path,
     rank_a: Option<HostRank>,
     rank_b: Option<HostRank>,
+) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
+    let ranked = |host_rank| Opts {
+        hooks: EngineHooks {
+            host_rank,
+            ..EngineHooks::default()
+        },
+        ..Opts::default()
+    };
+    Box::pin(synced_pair_of(tmp, ranked(rank_a), ranked(rank_b))).await
+}
+
+/// `opts` for B, which dials the A of `dir_a` at its `sync.addr`.
+pub(super) fn dialing(dir_a: &Path, opts: Opts) -> Opts {
+    let id_a = key_id(dir_a);
+    Opts {
+        name: &FX.hosts.b,
+        sync: SyncConfig::local_test(&FX.hosts.b),
+        runtime: Some(RuntimeKind::Hermes),
+        peers: vec![id_a.clone()],
+        peer_addrs: BTreeMap::from([(id_a, read_sync_addrs(dir_a))]),
+        ..opts
+    }
+}
+
+/// Two engines on loopback, A on Pi and B on Hermes. B has the lower ID, so B dials A.
+pub(super) async fn synced_pair_of(
+    tmp: &Path,
+    opts_a: Opts,
+    opts_b: Opts,
 ) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
     let [host_1, host_2] = &FX.layout.pair_hosts;
     let (mut dir_a, mut dir_b) = (tmp.join(host_1), tmp.join(host_2));
@@ -503,33 +532,15 @@ pub(super) async fn synced_pair(
         &dir_a,
         &fakes_a,
         Opts {
+            name: &FX.hosts.a,
+            sync: SyncConfig::local_test(&FX.hosts.a),
             runtime: Some(RuntimeKind::Pi),
             peers: vec![id_b.clone()],
-            hooks: EngineHooks {
-                host_rank: rank_a,
-                ..EngineHooks::default()
-            },
-            ..Opts::synced(&FX.hosts.a)
+            ..opts_a
         },
     )
     .await;
-    let addrs = read_sync_addrs(&dir_a);
-
-    let mut b = Host::ready(
-        &dir_b,
-        &fakes_b,
-        Opts {
-            runtime: Some(RuntimeKind::Hermes),
-            peers: vec![id_a.clone()],
-            peer_addrs: BTreeMap::from([(id_a.clone(), addrs)]),
-            hooks: EngineHooks {
-                host_rank: rank_b,
-                ..EngineHooks::default()
-            },
-            ..Opts::synced(&FX.hosts.b)
-        },
-    )
-    .await;
+    let mut b = Host::ready(&dir_b, &fakes_b, dialing(&dir_a, opts_b)).await;
     b.wait_snap("B connected to A", |s| {
         s.peers
             .iter()

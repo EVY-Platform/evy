@@ -115,13 +115,20 @@ async fn a_message_with_no_conversation_starts_a_new_local_one() {
     fixture.assert_intact();
 }
 
-/// A host whose task in the returned chat ended since the score of a step failed as `how` says.
-async fn refused_unchecked(how: NoScore) -> (HostFixture, Host, String) {
-    let opts = Opts {
-        classifier: failing_classifier(how).0,
+/// EVY can never check a step, and no part is at fault.
+pub(super) fn uncheckable() -> Opts {
+    Opts {
+        hooks: EngineHooks {
+            no_classifier_inputs: Arc::new(true.into()),
+            ..EngineHooks::default()
+        },
         ..Opts::default()
-    };
-    let (fixture, mut host) = approval_host(opts).await;
+    }
+}
+
+/// A host whose task in the returned chat ended since a step of it could not be checked.
+async fn refused_unchecked() -> (HostFixture, Host, String) {
+    let (fixture, mut host) = approval_host(uncheckable()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let reply = hook.ask("write", call("workspace_write")).await.unwrap();
     assert!(denied(&reply.unwrap(), reason("unavailable")));
@@ -130,7 +137,7 @@ async fn refused_unchecked(how: NoScore) -> (HostFixture, Host, String) {
 
 #[tokio::test]
 async fn a_step_1_refusal_shows_as_a_notice_in_its_conversation() {
-    let (fixture, mut host, chat) = refused_unchecked(NoScore::Failed).await;
+    let (fixture, mut host, chat) = refused_unchecked().await;
     let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
     let Event::TurnFailed { error, said, .. } = ended else {
         panic!("{ended:?}");
@@ -171,8 +178,7 @@ async fn a_reply_that_ended_for_another_reason_than_its_notice_says_gives_its_ow
     let kind = RuntimeKind::Hermes;
     let opts = Opts {
         runtime: Some(kind),
-        classifier: failing_classifier(NoScore::Failed).0,
-        ..Opts::default()
+        ..uncheckable()
     };
     let fixture = HostFixture::new();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
@@ -187,21 +193,19 @@ async fn a_reply_that_ended_for_another_reason_than_its_notice_says_gives_its_ow
     assert!(!said, "no message says why the reply ended");
     let notices = host.open(&chat).await.messages;
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].text, unchecked("score"));
+    assert_eq!(notices[0].text, unchecked("inputs"));
     host.shutdown().await;
 }
 
 /// Not the words of what failed, which are for the log.
 #[tokio::test]
 async fn a_reason_shown_to_me_comes_from_the_fixed_list() {
-    for how in [NoScore::Silent, NoScore::Failed, NoScore::Malformed] {
-        let (_fixture, mut host, chat) = refused_unchecked(how).await;
-        host.wait_event(|e| is_turn_end(e, &chat)).await;
-        let said = host.open(&chat).await.messages;
-        assert_eq!(said.len(), 1, "{how:?}: {said:?}");
-        assert_eq!(said[0].text, unchecked("score"), "{how:?}");
-        host.shutdown().await;
-    }
+    let (_fixture, mut host, chat) = refused_unchecked().await;
+    host.wait_event(|e| is_turn_end(e, &chat)).await;
+    let said = host.open(&chat).await.messages;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].text, unchecked("inputs"));
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -220,7 +224,7 @@ async fn a_message_that_cannot_be_saved_stops_evy() {
     assert!(failure.error.contains(faults::MESSAGE), "{failure}");
     // EVY can close before it answers the step, which the runtime takes as a refusal.
     if let Some(reply) = step.await.unwrap() {
-        assert!(denied(&reply, reason("unavailable")), "{reply}");
+        assert!(denied(&reply, reason("paused")), "{reply}");
     }
 }
 
@@ -242,8 +246,10 @@ async fn a_question_survives_a_restart_and_waits_with_no_time_limit() {
     host.shutdown().await;
     drop(host);
 
+    // It is asked again, in the same place, once EVY is ready.
     let mut host = fixture.ready().await;
-    assert_eq!(host.snap().messages[0], question);
+    let both = host.wait_snap("both questions", |s| s.messages.len() == 2);
+    assert_eq!(both.await.messages[0], question);
     host.send(answer(&question, "run"));
     wait_until("the run I asked for is saved", || {
         host.turn_ids(&schedule.conversation_id).len() == 1
@@ -331,7 +337,7 @@ async fn an_answer_to_an_older_revision_does_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_is_updated_in_place_and_stays_one_row() {
+async fn a_question_that_changes_is_asked_in_a_new_message() {
     let fixture = HostFixture::new();
     let mut host = fixture.ready().await;
     let chat = hourly_missed(&host, 1).conversation_id;
@@ -339,15 +345,19 @@ async fn a_message_is_updated_in_place_and_stays_one_row() {
     let turn = host.prompt(Some(&chat), &FX.prompts.greeting).await;
     assert!(turn.error.is_none(), "{turn:?}");
     host.pass_ms(FX.scheduling.missed.hour_ms);
-    let changed = host.wait_snap("the second missed run", |s| s.messages[0] != first);
+    let changed = host.wait_snap("the second missed run", |s| {
+        s.messages.iter().any(|message| message.id != first.id)
+    });
     let changed = changed.await.messages.remove(0);
     assert_ne!(changed.text, first.text);
-    let expected = EvyMessage {
-        revision: first.revision + 1,
-        text: changed.text.clone(),
+    // The old one stays where it was, before the turn, with nothing left to press.
+    let opened = host.open(&chat).await;
+    let closed = EvyMessage {
+        open: false,
         ..first
     };
-    assert_eq!(changed, expected, "it stays where it was");
-    assert_eq!(host.open(&chat).await.messages, [changed]);
+    let began = opened.turns[0].started_at_ms;
+    assert!(closed.created_at_ms <= began && began < changed.created_at_ms);
+    assert_eq!(opened.messages, [closed, changed]);
     host.shutdown().await;
 }

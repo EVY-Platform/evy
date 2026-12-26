@@ -1,11 +1,9 @@
 //! The engine with two fake adapters via `Engine::start_with`.
 //!
 //! Every test gets its own temp data dir and its own fake-agent state dirs (one per runtime kind),
-//! so tests run in parallel. Waits poll events and the snapshot with timeouts; the only sleeps are
-//! the few that give an unwanted action time to happen before asserting it did not.
+//! so tests run in parallel. Waits poll events and the snapshot with timeouts.
 //!
-//! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
-//! through `evy_test_support::faults`.
+//! Fault injection into the store uses a trigger installed through `evy_test_support::faults`.
 //!
 //! This file is the harness; the tests are in `engine/`, one module for each group.
 
@@ -73,6 +71,8 @@ mod approval_models;
 mod approval_records;
 #[path = "engine/approval_unknown_tools.rs"]
 mod approval_unknown_tools;
+#[path = "engine/fixes.rs"]
+mod fixes;
 #[path = "engine/history.rs"]
 mod history;
 #[path = "engine/hook_calls.rs"]
@@ -85,12 +85,16 @@ mod lifecycle;
 mod messages;
 #[path = "engine/parts.rs"]
 mod parts;
+#[path = "engine/pausing.rs"]
+mod pausing;
 #[path = "engine/peers.rs"]
 mod peers;
 #[path = "engine/schedules.rs"]
 mod schedules;
 #[path = "engine/scripts.rs"]
 mod scripts;
+#[path = "engine/settings.rs"]
+mod settings;
 #[path = "engine/start.rs"]
 mod start;
 #[path = "engine/steer.rs"]
@@ -530,7 +534,7 @@ struct Opts {
     /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
-    /// Resolved configuration (packaged defaults when `None`).
+    /// Resolved configuration ([`settings::unhurried`] when `None`).
     settings: Option<evy_host::config::Settings>,
     /// Answers intent extraction: [`neutral_intent`] unless a test brings its own.
     intent: IntentScript,
@@ -553,10 +557,10 @@ impl Opts {
         }
     }
 
-    /// The packaged settings as `adjust` changes them.
+    /// The settings of a test host as `adjust` changes them.
     fn tuned(adjust: impl FnOnce(&mut Operational)) -> Opts {
         Opts {
-            settings: Some(evy_host::config::Settings::defaults_with(adjust).unwrap()),
+            settings: Some(settings::unhurried(adjust)),
             ..Opts::default()
         }
     }
@@ -608,10 +612,8 @@ impl Host {
     }
 
     fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> Result<Host, StartFailure> {
-        let mut config = HostConfig::new(opts.name, dir, idle_target(dir));
-        if let Some(settings) = opts.settings {
-            config = config.with_settings(settings);
-        }
+        let settings = opts.settings.unwrap_or_else(|| settings::unhurried(|_| {}));
+        let mut config = HostConfig::new(opts.name, dir, idle_target(dir)).with_settings(settings);
         config.runtime = opts.runtime;
         config.peers = opts.peers;
         config.peer_addrs = opts.peer_addrs;
@@ -818,23 +820,6 @@ impl Host {
             .conversation_id
     }
 
-    /// Sends a message EVY refuses: it comes back whole. Returns the reason the log gives.
-    async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
-        self.send_prompt(conversation_id, text);
-        match self.wait_event(is_admission).await {
-            Event::PromptRefused { text: back, .. } => assert_eq!(back, text),
-            other => panic!("prompt was admitted: {other:?}"),
-        }
-        let why = "prompt refused: ";
-        let log = self
-            .wait_event(|e| matches!(e, Event::Log(l) if l.message.starts_with(why)))
-            .await;
-        let Event::Log(line) = log else {
-            unreachable!()
-        };
-        line.message.trim_start_matches(why).to_owned()
-    }
-
     async fn wait_chunk(&mut self, conversation_id: &str) {
         self.wait_event(|e| is_message_chunk(e, conversation_id))
             .await;
@@ -947,15 +932,10 @@ impl Host {
             .collect()
     }
 
-    /// Calls an EVY tool over MCP with `runtime`'s credential, as the runtime does. Returns
+    /// Calls an EVY tool over MCP with the running launch's credential, as the runtime does. Returns
     /// the tool's JSON result, or the error text the model would read.
-    async fn call_tool(
-        &self,
-        runtime: RuntimeKind,
-        name: &str,
-        arguments: Value,
-    ) -> Result<Value, String> {
-        let (url, authorization) = &self.observed.tool_endpoints[&runtime];
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let endpoint = (self.observed.hook.tools()).expect("a launch holds a token");
         let call = json!({
             "jsonrpc": RPC.jsonrpc,
             "id": FX.tool_request_id,
@@ -963,8 +943,8 @@ impl Host {
             "params": {"name": name, "arguments": arguments},
         });
         let response = reqwest::Client::new()
-            .post(url)
-            .header(reqwest::header::AUTHORIZATION, authorization)
+            .post(endpoint.url())
+            .header(reqwest::header::AUTHORIZATION, endpoint.authorization())
             .json(&call)
             .send()
             .await

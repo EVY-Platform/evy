@@ -402,7 +402,10 @@ wire_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Outcome {
         Completed => "completed",
+        /// The tool itself returned an error.
         Failed => "failed",
+        /// A timeout, an abort or an end the hook cannot tell from those: it may have happened.
+        Unknown => "unknown",
     }
 }
 
@@ -438,6 +441,12 @@ wire_enum! {
         /// A path the runtime and the file system resolve to different files.
         AmbiguousPath => "ambiguous_path",
         StoreUnavailable => "store_unavailable",
+        /// The task paused before the step ran.
+        Paused => "paused",
+        /// The task did it before it paused.
+        AlreadyDone => "already_done",
+        /// It may have happened before the pause, and is not to be repeated.
+        Skipped => "skipped",
     }
 }
 

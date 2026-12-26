@@ -1,5 +1,5 @@
-//! Runtime hot-swap. One switch at a time; a second request during a switch is refused with a log
-//! line; a request for the already selected runtime is a no-op.
+//! Runtime hot-swap. One switch at a time; a second request during a switch is refused, for
+//! the reason the snapshot has; a request for the already selected runtime is a no-op.
 //!
 //! The steps are `SwitchStep`: Prepare (`request_switch`), Drain (`on_switch_prepared`), Start
 //! (`continue_switch`), Commit (`on_switch_started`) and, if one of the last two fails, `RollBack`
@@ -9,10 +9,13 @@
 //! has ended, rollback included, and stays there until the next switch starts.
 
 use anyhow::Result;
+use evy_contracts::fill;
+use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
 
 use super::supervise::{prepare, unfit_install};
 use super::switch_state::{Held, Switch};
+use super::turn::Turn;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
@@ -24,18 +27,7 @@ impl Core {
     /// Prepare: checks the target's settings and prepares it in a task, while the current runtime
     /// keeps answering. A failure changes nothing.
     pub(super) fn request_switch(&mut self, to: RuntimeKind) {
-        if self.closing.is_some() {
-            self.log.info(
-                Component::Engine,
-                format!("switch to {to} refused: closing"),
-            );
-            return;
-        }
-        let held = self.held_by().map(|held| match held {
-            Held::Switch(s) => format!("a switch to {} is already running", s.to),
-            Held::Update(tool) => format!("EVY is updating {tool}"),
-        });
-        if let Some(why) = held {
+        if let Some(why) = self.no_switch(self.blocked().as_ref()) {
             let line = format!("switch to {to} refused: {why}");
             self.log.warn(Component::Engine, line);
             return;
@@ -44,16 +36,6 @@ impl Core {
             self.log.info(
                 Component::Engine,
                 format!("{to} is already selected; nothing to switch"),
-            );
-            return;
-        }
-        if matches!(self.runtime, Runtime::Starting { .. }) {
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "switch to {to} refused: {} is still starting; try again when it is ready",
-                    self.kind
-                ),
             );
             return;
         }
@@ -71,6 +53,32 @@ impl Core {
             prepare_op,
             error: None,
         });
+    }
+
+    /// Why no switch begins now, in the words I read. `blocked` is what holds the work back. A part that
+    /// failed is no reason: it can be the agent I switch from.
+    pub(super) fn no_switch(&self, blocked: Option<&Blocked>) -> Option<String> {
+        let texts = &REPAIR_TEXT.no_switch;
+        let agent = |text, kind: RuntimeKind| fill(text, &[("agent", kind.display_name())]);
+        match blocked {
+            Some(Blocked::Closing) => return Some(texts.closing.clone()),
+            Some(Blocked::SwitchingBack { to }) => return Some(agent(&texts.switching_back, *to)),
+            _ => {}
+        }
+        // It holds no message back while it only prepares.
+        if let Some(Held::Switch(s)) = self.held_by() {
+            return Some(agent(&texts.switching, s.to));
+        }
+        if self.turn.as_ref().is_some_and(Turn::paused) {
+            return Some(texts.paused.clone());
+        }
+        match blocked {
+            Some(Blocked::Updating { tool }) => Some(fill(&texts.updating, &[("tool", tool)])),
+            Some(Blocked::GettingReady { .. }) => Some(texts.getting_ready.clone()),
+            // Next to another part that failed, the agent can still be starting.
+            _ => matches!(self.runtime, Runtime::Starting { .. })
+                .then(|| texts.getting_ready.clone()),
+        }
     }
 
     /// Does what `preparation` says for `to` in a task, and returns its operation.
@@ -95,8 +103,8 @@ impl Core {
         op
     }
 
-    /// Drain: new prompts are refused with a clear message, and the active turn runs to its end. The
-    /// user can still cancel it. A target whose agent EVY cannot use is reinstalled once first.
+    /// Drain: new prompts wait, and the active turn runs to its end. The user can still cancel it. A
+    /// target whose agent EVY cannot use is reinstalled once first.
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -251,9 +259,7 @@ impl Core {
             Err(e) => {
                 self.log
                     .error(Component::Engine, format!("going back failed too: {e:#}"));
-                self.runtime = Runtime::Failed {
-                    error: format!("{e:#}"),
-                };
+                self.set_failed(format!("{e:#}"));
             }
         }
     }
