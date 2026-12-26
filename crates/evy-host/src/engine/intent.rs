@@ -151,8 +151,9 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Proposes what the owner asked for. Runs once per authenticated interactive owner turn, at
-/// its first native step, off the engine loop; neither runtime can supply or change its result.
+/// Proposes what the owner asked for. Runs off the engine loop for each reading of an authenticated
+/// interactive owner turn: at its first native step, once more after a failure, and when a message
+/// joins the turn. Neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
     /// `message` is authenticated owner text: never runtime summaries, web content, synced history

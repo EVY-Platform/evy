@@ -503,12 +503,13 @@ async fn completion(
     )
 }
 
-/// EVY's own call: answered from the script, as Ollama's native chat answers.
 /// A valid reading of any message that finds nothing in it: no request and no prohibition.
 pub(crate) fn finds_nothing() -> String {
     SERVER.reading.nothing.to_string()
 }
 
+/// EVY's own call: answered from the script, as Ollama's native chat answers. A reading the script
+/// does not answer finds nothing.
 async fn native_chat(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
