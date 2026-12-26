@@ -289,8 +289,8 @@ pub enum Event {
         conversation_id: String,
         error: String,
         cancelled: bool,
-        /// All I asked for in it, when what EVY read of it could not be used: nothing is wrong with
-        /// EVY, so another wording may do.
+        /// All I asked for in it, when EVY could not read it or nothing is wrong with EVY: I can send it
+        /// again, or word it another way.
         returned: Option<String>,
     },
     /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
