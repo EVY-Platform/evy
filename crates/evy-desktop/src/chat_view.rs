@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use evy_contracts::messages::{EvyMessage, SettingsPage};
+use evy_contracts::messages::{EvyMessage, MessageKind, SettingsPage};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
@@ -706,8 +706,14 @@ impl ChatView {
         let disabled = self.disabled_reason();
         let closed = disabled.is_some();
         // The message of a paused task, just above the box, says what does not work.
+        // So does the message of a fix, which also has what I can do.
         let told = self.is_paused() && self.visible_active().is_some();
-        let trouble = || Some(notices::trouble(&self.snapshot, settings, told)?.into());
+        let fix_here = |m: &EvyMessage| m.open && m.kind == MessageKind::Fix;
+        let fix_told = self.messages.iter().any(fix_here);
+        let trouble = || {
+            let trouble = notices::trouble(&self.snapshot, settings, told);
+            trouble.filter(|_| !fix_told).map(SharedString::from)
+        };
         let reason = disabled.or_else(trouble);
         let stop = self.stop_available();
         let background = self.background_chat().map(|(_, asking)| asking);

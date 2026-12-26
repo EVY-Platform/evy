@@ -92,7 +92,8 @@ pub(super) fn message_card(
         .children(buttons)
 }
 
-/// The buttons of an open `message`, the first of which is the one it proposes.
+/// The buttons of an open `message`. The first is the one it proposes, unless EVY is at work: then it
+/// ends that.
 fn buttons(
     t: &ThemeSettings,
     message: &EvyMessage,
@@ -100,10 +101,11 @@ fn buttons(
     view: &WeakEntity<ChatView>,
 ) -> impl IntoElement + use<> {
     let id = |choice: &str| SharedString::from(format!("message-{}-{choice}", message.id));
+    let at_work = message.progress.is_some();
     let chosen = message.buttons.iter().enumerate().map(|(n, shown)| {
         let button = (Button::new(id(&shown.choice)).small())
             .label(shown.label.clone())
-            .when(n == 0, ButtonVariants::primary);
+            .when(n == 0 && !at_work, ButtonVariants::primary);
         let view = view.clone();
         if let Some(page) = shown.opens {
             return button.on_click(move |_, _, cx| {

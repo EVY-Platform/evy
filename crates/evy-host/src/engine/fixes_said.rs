@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 
 use evy_contracts::fill;
 use evy_contracts::installs::ToolAction;
-use evy_contracts::messages::{HoldReason, MessageButton, MessageKind};
+use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX};
 use evy_contracts::parts::REPAIR_TEXT;
 
 use super::Core;
-use super::fixes_state::{AfterHand, By, End, Fix, FixHandler, Mend, STOP, State, Target};
+use super::fixes_state::{AfterHand, By, End, Fix, FixHandler, Mend, State, Target};
 use super::messages_state::Saying;
 use super::turn::Turn;
 use crate::api::StoreName;
@@ -20,7 +20,7 @@ impl Core {
         let Some(fix) = self.fixes.open.iter().find(|fix| fix.subject == subject) else {
             return;
         };
-        let stops = choice == STOP;
+        let stops = choice == STOP_FIX;
         let asked = |mend: &&Mend| {
             if stops {
                 mend.goes_on() && !matches!(mend.state, State::Stopping { .. })
@@ -163,7 +163,7 @@ impl Core {
         let mut buttons = Vec::new();
         if !stopping {
             if !going.is_empty() {
-                buttons.push(MessageButton::answer(STOP, &texts.stop));
+                buttons.push(MessageButton::answer(STOP_FIX, &texts.stop));
             }
             let mut offered = BTreeSet::new();
             for (choice, label) in fix.mends.iter().filter_map(Mend::go_on) {

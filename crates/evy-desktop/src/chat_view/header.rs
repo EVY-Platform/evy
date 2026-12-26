@@ -1,5 +1,6 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
+use evy_contracts::messages::{EvyMessage, STOP_FIX};
 use evy_contracts::parts::{Blocked, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
@@ -9,8 +10,9 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 
 use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
@@ -43,6 +45,9 @@ impl ChatView {
             };
             return text.into();
         }
+        if let Some((_, doing)) = self.fix_in_hand() {
+            return doing.lines().collect::<Vec<_>>().join(" · ").into();
+        }
         match &s.blocked {
             Some(Blocked::Failed { parts }) => return troubles(parts).into(),
             Some(Blocked::GettingReady { .. }) => return progress(&s.parts).into(),
@@ -55,6 +60,28 @@ impl ChatView {
             return format!("Couldn't switch to {to}: {error}. Still on {from}").into();
         }
         self.working_line().into()
+    }
+
+    /// The message of the fix that EVY is at, in whichever chat, and what it does.
+    fn fix_in_hand(&self) -> Option<(&EvyMessage, &str)> {
+        let mut messages = self.snapshot.messages.iter();
+        messages.find_map(|m| Some((m, m.fixing()?)))
+    }
+
+    /// Ends the fix that the status line names.
+    fn stop_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (message, _) = self.fix_in_hand()?;
+        let stop = message.buttons.iter().find(|b| b.choice == STOP_FIX)?;
+        let answer = Command::AnswerMessage {
+            message: message.id.clone(),
+            revision: message.revision,
+            choice: stop.choice.clone(),
+        };
+        let button = (Button::new("stop-fix").xsmall())
+            .label(stop.label.clone())
+            .disabled(self.engine != EngineLink::Open)
+            .on_click(cx.listener(move |this, _, _, _| this.commands.tell(answer.clone())));
+        Some(button)
     }
 
     /// The status line while no part holds the work back.
@@ -95,6 +122,9 @@ impl ChatView {
         }
         // The status line says "Preparing/Switching to …": not ready, whatever the old runtime's state.
         if s.switch.as_ref().is_some_and(|sw| sw.error.is_none()) {
+            return t.palette.yellow;
+        }
+        if self.fix_in_hand().is_some() {
             return t.palette.yellow;
         }
         match &s.blocked {
@@ -222,30 +252,35 @@ impl ChatView {
                     )
                     .child(
                         h_flex()
-                            .id("status-line")
-                            .block_mouse_except_scroll()
                             .self_start()
                             .max_w_full()
                             .gap(t.spacing.md)
-                            .min_w_0()
-                            .cursor_pointer()
-                            .aria_label(self.status_line())
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_parts(cx)))
                             .child(
-                                div()
-                                    .flex_none()
-                                    .size(t.status_dot)
-                                    .rounded_full()
-                                    .bg(self.status_color()),
+                                h_flex()
+                                    .id("status-line")
+                                    .block_mouse_except_scroll()
+                                    .gap(t.spacing.md)
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .aria_label(self.status_line())
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_parts(cx)))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(t.status_dot)
+                                            .rounded_full()
+                                            .bg(self.status_color()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(t.text.small)
+                                            .text_color(t.palette.muted_foreground)
+                                            .child(self.status_line()),
+                                    )
+                                    .test_support(),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(t.text.small)
-                                    .text_color(t.palette.muted_foreground)
-                                    .child(self.status_line()),
-                            )
-                            .test_support(),
+                            .children(self.stop_button(cx)),
                     ),
             )
             .child(self.render_switcher(cx))

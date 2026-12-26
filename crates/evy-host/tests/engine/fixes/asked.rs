@@ -145,7 +145,7 @@ async fn stop_on_the_fix_ends_its_task_and_keeps_my_waiting_messages() {
     let shown = host.offers(&[STOP]).await;
     host.press(&shown, STOP);
     let ended = host.finish(&chat).await;
-    let held = "I stopped the install of Chrome. EVY can’t use it until then.";
+    let held = "I stopped the install of Chrome. EVY can’t use it until it is installed.";
     assert_eq!(ended.error.as_deref(), Some(held));
     assert!(run.end.is_closed());
     host.echoes_next(&next).await;

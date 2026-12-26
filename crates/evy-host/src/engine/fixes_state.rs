@@ -722,9 +722,7 @@ impl Mend {
     }
 }
 
-/// The answers to a message about a fix.
-pub(super) const STOP: &str = "stop";
-/// After a Stop.
+/// The answer to a message about a fix that I stopped.
 const GO_ON: &str = "go_on";
 /// After I closed the password prompt.
 const ASK_AGAIN: &str = "ask_again";

@@ -2,8 +2,10 @@
 
 use anyhow::Result;
 use evy_contracts::fill;
-use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
-use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles};
+use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX};
+use evy_contracts::parts::{
+    Blocked, FixKind, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles,
+};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::settings::desktop;
 use evy_host::api::{Event, RuntimeState, TurnStage};
@@ -153,6 +155,29 @@ pub(super) fn scene_repeat_or_skip(scene: &mut Scene) -> Result<()> {
     ];
     let text = fill(&texts.unsure, &[("step", step)]);
     say(scene, said("unsure", text, buttons))
+}
+
+/// EVY installs Pi again under a paused task, and I can stop it from the message and the header.
+pub(super) fn scene_fixing(scene: &mut Scene) -> Result<()> {
+    let texts = &REPAIR_TEXT.fix;
+    let failed = broken(5, "it started and then stopped");
+    let trouble = troubles(std::slice::from_ref(&failed));
+    let paused = fill(&REPAIR_TEXT.paused.paused, &[("why", &trouble)]);
+    let doing = fill(
+        &texts.of(FixKind::Reinstall).doing,
+        &[("name", &failed.name)],
+    );
+    paused_for(scene, failed, paused)?;
+    let text = fill(&texts.working, &[("trouble", &trouble)]);
+    let stop = MessageButton::answer(STOP_FIX, &texts.stop);
+    let fix = EvyMessage {
+        kind: MessageKind::Fix,
+        progress: Some(fill(&texts.going_on, &[("doing", &doing)])),
+        details: Some(trouble),
+        ..said("reinstall", text, vec![stop])
+    };
+    scene.set_snapshot(|s| s.messages = vec![fix.clone()]);
+    say(scene, fix)
 }
 
 fn say(scene: &mut Scene, message: EvyMessage) -> Result<()> {
