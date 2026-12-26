@@ -130,6 +130,7 @@ jobs:
         with:
           shared-key: Linux-tests-host
           save: "false"
+          desktop: "false"
 
       # The next step checks what it restores against the locks. versions.env has the Python version.
       - name: Cache the training environment
@@ -217,6 +218,7 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           shared-key: Linux-tests-${{ matrix.part }}
+          desktop: ${{ matrix.part == 'desktop' }}
           tools: nextest
 
       # One step for each part: rule B2 reads the check's name from the command, so it is written out.
@@ -275,6 +277,7 @@ jobs:
         with:
           shared-key: Linux-tests-host
           save: "false"
+          desktop: "false"
           tools: nextest
 
       - name: Install the runtimes
@@ -328,7 +331,15 @@ jobs:
         with:
           shared-key: Linux-tests-host
           save: "false"
+          desktop: "false"
           tools: nextest
+
+      # The build and the restore below take about as long, and neither needs the other. This build's result
+      # is not read here: the last step waits for it, then builds what it did not, and fails if that fails.
+      - name: Start building the live tests
+        run: |
+          nohup cargo test --no-run --locked -p evy-host --test live_approvals --test live_browser \
+            > "$RUNNER_TEMP/live-smoke-build.log" 2>&1 &
 
       # After "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs

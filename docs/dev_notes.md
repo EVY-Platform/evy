@@ -177,13 +177,20 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 - **EVY Live smoke** then runs three live tests that need no Ollama (see the live tests below).
 - **EVY CI** passes when every job of `ci.yml` passed or was skipped. It is the one a pull request has to require of them.
 
-Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin.
+Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin. The jobs that build only the host install no Linux packages. **EVY Live smoke** builds its tests while it restores the runtimes.
 
 **The macOS build** is never checked in CI, only on the owner's Mac. `scripts/check.sh` and the pre-push hook build for the computer they run on, so on a Mac they run Clippy, the tests, the doctests and the screenshots (on Metal) for macOS. To run just those:
 
 ```sh
 scripts/check.sh --only clippy tests-host tests-desktop doctests screenshots
 ```
+
+A run that has both `tests-host` and `tests-desktop` builds the whole workspace once for all its tests. With only one of
+them, as in CI, it builds only the crates that one needs.
+
+**Debug information.** The development build has the line numbers of EVY's own code, and nothing of its dependencies: backtraces
+stay readable and `target/` takes about half the space. To inspect variables in a debugger, build with
+`CARGO_PROFILE_DEV_DEBUG=2`.
 
 This command generates the screenshots locally.
 

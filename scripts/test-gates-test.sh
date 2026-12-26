@@ -256,6 +256,12 @@ ignored "an entry a job runs" 'a CI job or the pre-push hook runs "a::live real"
 echo '{"a cost": "It needs a machine that nobody else uses."}' >scripts/manual-tests.json
 job "$run --lib"
 ignored "a command that leaves the test's binary out" 'crates/a/tests/live.rs:1  T2: neither a CI job nor the pre-push hook runs the ignored test "a::live real"'
+job "$run --test live"
+ignored "a command that names the test's binary" ""
+job "$run --lib --test live"
+ignored "a command that names it beside another" ""
+job "$run --test other"
+ignored "a command that names another binary" 'crates/a/tests/live.rs:1  T2: neither a CI job nor the pre-push hook runs the ignored test "a::live real"'
 job "$run -E 'test(real)'"
 ignored "a filter on the command line" "check.sh:1  T2: this runs ignored tests in a way scripts/ignored-tests.sh cannot read (-E 'test(real)')
 neither a CI job nor the pre-push hook runs the ignored test \"a::live real\""

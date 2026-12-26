@@ -70,7 +70,7 @@ while IFS= read -r command; do
     command=${command#*$'\t'}
     name=${command%%$'\t'*}
     command=${command#*$'\t'}
-    profile="" package="" lib=0 unknown=""
+    profile="" package="" targets="" unknown=""
     if [ -n "$name" ]; then
         # A check that neither runs counts for nothing: its tests are reported below.
         grep -qxF -- "$name" "$TMP/checks" || continue
@@ -88,7 +88,8 @@ while IFS= read -r command; do
                 i=$((i + 1))
                 [ "${words[i]:-}" = only ] || unknown="$unknown --run-ignored without only"
                 ;;
-            --lib) lib=1 ;;
+            --lib) targets="$targets lib" ;;
+            --test) i=$((i + 1)) && targets="$targets test/${words[i]:-}" ;;
             --release | --locked | --workspace) ;;
             *) unknown="$unknown ${words[i]}" ;;
         esac
@@ -100,8 +101,10 @@ while IFS= read -r command; do
         continue
     fi
     list "$TMP/profile.json" "$profile"
-    jq -r --arg package "$package" --argjson lib "$lib" '."rust-suites"[]
-        | select(($package == "" or ."package-name" == $package) and ($lib == 0 or .kind == "lib"))
+    jq -r --arg package "$package" --arg targets "$targets" '($targets | split(" ") | map(select(. != ""))) as $targets
+        | ."rust-suites"[]
+        | select($package == "" or ."package-name" == $package)
+        | select($targets == [] or ((if .kind == "lib" then "lib" else .kind + "/" + ."binary-name" end) | IN($targets[])))
         | ."binary-id" as $id | .testcases | to_entries[]
         | select(.value.ignored and .value."filter-match".status == "matches") | $id + " " + .key' \
         "$TMP/profile.json" | sort >"$TMP/selected"
