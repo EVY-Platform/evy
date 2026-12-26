@@ -263,6 +263,14 @@ async fn an_update_i_refused_waits_for_the_shared_hold_to_be_cleared() {
     host.first_check();
     host.failed("node").await;
     host.wait_ready(RuntimeKind::Pi).await;
+    let snap = host.checked(Host::next_check).await;
+    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
+    assert_eq!(node.updates(), 1);
+    // Only my own click shows the prompt again, and I close it again.
+    host.change_tool("node", ToolAction::Update);
+    waits::until("the prompt", TIMING.timeout(), || node.updates() == 2).await;
+    host.failed("node").await;
+    host.wait_ready(RuntimeKind::Pi).await;
     let held = start::local_file(&computer.host)["holds"].clone();
     assert_eq!(
         held,
@@ -276,7 +284,7 @@ async fn an_update_i_refused_waits_for_the_shared_hold_to_be_cleared() {
     let mut host = computer.start().await;
     let snap = host.checked(Host::first_check).await;
     assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
-    assert_eq!(node.updates(), 1);
+    assert_eq!(node.updates(), 2);
     let message = &snap.messages[0];
     assert_eq!(message.subject, "update:node");
     host.send(Command::AnswerMessage {

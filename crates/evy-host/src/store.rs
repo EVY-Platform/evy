@@ -53,7 +53,6 @@ use message_rows::{message_only_in, messages_in};
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
     use evy_contracts::STORAGE;
-    use evy_contracts::runtime_names::RuntimeKind;
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -61,12 +60,6 @@ pub mod settings_keys {
 
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
-    }
-
-    /// The install EVY rebuilt because its agent did not fit, until that agent runs.
-    pub fn reinstalled(kind: RuntimeKind) -> String {
-        let prefix = &STORAGE.settings_keys.reinstalled_prefix;
-        format!("{prefix}{}", kind.as_str())
     }
 }
 

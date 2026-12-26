@@ -11,6 +11,7 @@
 //! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
 mod admission;
+mod agent_fixes;
 mod approval;
 pub(crate) mod audit;
 mod check_session;
@@ -562,7 +563,7 @@ impl Core {
             Command::RestartRuntime => self.restart_by_me(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
-            Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
+            Command::ChangeTool { tool, action } => self.ask_change(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::AnswerMessage {

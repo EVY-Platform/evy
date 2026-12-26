@@ -80,6 +80,7 @@
       "interrupted": "EVY closed in the middle of it",
       "needs": "what it needs stopped working",
       "fits": "its install is not at fault",
+      "not_evys": "EVY did not install {program}",
       "no_update": "no update of it waits for its check",
       "repeated": "it broke again soon after EVY fixed it"
     }

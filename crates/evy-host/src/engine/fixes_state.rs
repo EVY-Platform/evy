@@ -28,7 +28,7 @@ use crate::deps::progress::ProgressSink;
 pub enum FixHandler {
     /// Nothing: the list ends.
     TellMe,
-    /// Installs the agent in use again, whose install does not fit.
+    /// Installs the agent in use again, which this EVY installed.
     Reinstall,
     /// Puts back what the agent in use ran from before an update that is not judged yet.
     PutBack,
@@ -299,6 +299,8 @@ pub(super) enum By {
     Tool(String),
     /// The launch of the runtime.
     Launch,
+    /// The preparation of a switch's target, as the operation of this number.
+    Switch(u64),
 }
 
 pub(super) enum State {
@@ -490,11 +492,17 @@ impl Fixes {
     }
 
     /// `told` is what the fix that put `tool` back did.
-    pub(super) fn note_did(&mut self, tool: &str, told: String) {
-        let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
-        if let Some(mend) = self.find(|mend| mend.works_by(its)) {
-            mend.did = Some(told);
+    pub(super) fn note_did(&mut self, tool: &str, told: &str) {
+        for mend in self.works_with(tool) {
+            mend.did = Some(told.to_owned());
         }
+    }
+
+    /// Those that the change of `tool` is for: several parts can run from it.
+    pub(super) fn works_with(&mut self, tool: &str) -> impl Iterator<Item = &mut Mend> {
+        let its = move |by: &By| matches!(by, By::Tool(name) if name == tool);
+        let mends = self.open.iter_mut().flat_map(|fix| &mut fix.mends);
+        mends.filter(move |mend| mend.works_by(its))
     }
 
     /// A fix made `part` work.

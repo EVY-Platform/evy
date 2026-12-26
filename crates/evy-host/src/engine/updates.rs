@@ -59,7 +59,7 @@ impl Core {
     }
 
     /// The programs of the launch in use, once its hook attached.
-    fn proved(&self) -> Option<&[Resolved]> {
+    pub(super) fn proved(&self) -> Option<&[Resolved]> {
         let launched = self.launched.as_ref()?;
         let check = self.health.of(&Subject::Agent(launched.number))?;
         matches!(check.last, Some(Ok(()))).then_some(&launched.programs)
@@ -76,13 +76,13 @@ impl Core {
         })
     }
 
-    /// The tool the agent in use runs from whose pending update can be put back: its own ones first.
-    pub(super) fn to_put_back(&self) -> Option<usize> {
+    /// The tool the agent `kind` runs from whose pending update can be put back: its own ones first.
+    pub(super) fn to_put_back(&self, kind: RuntimeKind) -> Option<usize> {
         let its = |tool: &usize| {
             let managed = &self.tools.all()[*tool];
-            managed.runtimes.contains(&self.kind) && self.tools.entry(*tool).pending().is_some()
+            managed.runtimes.contains(&kind) && self.tools.entry(*tool).pending().is_some()
         };
-        let own = |tool: &usize| self.tools.all()[*tool].judges.contains(&self.kind);
+        let own = |tool: &usize| self.tools.all()[*tool].judges.contains(&kind);
         (0..self.tools.all().len())
             .filter(its)
             .max_by_key(|tool| (own(tool), *tool))
@@ -191,7 +191,7 @@ impl Core {
         }
         if fixes {
             if let Some(told) = told {
-                self.fixes.note_did(&name, told);
+                self.fixes.note_did(&name, &told);
             }
             self.on_tool_installed(&name, result);
         } else if let Some(told) = told {

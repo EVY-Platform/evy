@@ -45,8 +45,14 @@ impl Core {
             Some(State::Working(hand)) => Some(hand.by.clone()),
             _ => self.launch_of(target).then_some(By::Launch),
         };
+        let agent = match target {
+            Target::Part(part) => part.as_agent(),
+            Target::Tool(_) | Target::Update(_) => None,
+        };
         let tool = match by {
-            Some(By::Launch) => self.kind.features_program().to_owned(),
+            Some(By::Launch | By::Switch(_)) => {
+                (agent.unwrap_or(self.kind).features_program()).to_owned()
+            }
             Some(By::Tool(tool)) => tool,
             Some(By::Work { .. }) | None => target.subject(),
         };

@@ -12,7 +12,7 @@ use super::start::store_file;
 use super::waiting::message;
 use super::*;
 
-const OLD: &str = "1.0.0";
+pub(super) const OLD: &str = "1.0.0";
 pub(super) const NEW: &str = "2.0.0";
 
 /// Both runtimes, a model server and every tool, each of the latest version unless a test says so.
@@ -290,44 +290,6 @@ async fn a_failed_update_is_shown_and_only_i_have_it_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_closed_password_prompt_is_not_shown_again_until_i_ask() {
-    let computer = Computer::new();
-    let node = computer.tool("node");
-    node.publish(NEW);
-    node.fail_updates(Some(FakeFailure::Closed));
-    let mut host = computer.start().await;
-    host.first_check();
-    host.failed("node").await;
-    host.wait_ready(RuntimeKind::Pi).await;
-    let snap = host.checked(Host::next_check).await;
-    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
-    assert_eq!(node.updates(), 1);
-    host.change_tool("node", ToolAction::Update);
-    waits::until("the prompt", TIMING.timeout(), || node.updates() == 2).await;
-    host.failed("node").await;
-    host.wait_ready(RuntimeKind::Pi).await;
-    host.shutdown().await;
-
-    // Nor when EVY starts again. The button of its message asks for it too.
-    let mut host = computer.start().await;
-    let snap = host.checked(Host::first_check).await;
-    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
-    assert_eq!(node.updates(), 2);
-    let message = &snap.messages[0];
-    assert_eq!(message.subject, "update:node");
-    node.fail_updates(None);
-    host.send(Command::AnswerMessage {
-        message: message.id.clone(),
-        revision: message.revision,
-        choice: "ask_again".to_owned(),
-    });
-    host.updated("node").await;
-    assert_eq!(node.updates(), 3);
-    host.wait_ready(RuntimeKind::Pi).await;
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     let official = [ModelStep::Pause, ModelStep::EndServers, ModelStep::Resume];
     for (way, before) in [
@@ -550,4 +512,4 @@ async fn what_the_preparation_of_a_switch_installs_is_shown() {
 }
 
 #[path = "tools/pending.rs"]
-mod pending;
+pub(super) mod pending;

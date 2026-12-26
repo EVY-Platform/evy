@@ -29,7 +29,7 @@ const MODEL: PartId = PartId::LocalModel;
 const PI: PartId = PartId::Pi;
 /// The model that a test takes away.
 const GONE: &str = "gone:1b";
-const STOP: &str = "stop";
+pub(super) const STOP: &str = "stop";
 
 /// Checks that find what a test says of the server and of EVY's model.
 #[derive(Default)]
@@ -298,11 +298,11 @@ impl Bench {
     }
 }
 
-fn texts() -> &'static evy_contracts::parts::FixTexts {
+pub(super) fn texts() -> &'static evy_contracts::parts::FixTexts {
     &REPAIR_TEXT.fix
 }
 
-fn named(text: &str, name: &str) -> String {
+pub(super) fn named(text: &str, name: &str) -> String {
     fill(text, &[("name", name)])
 }
 
@@ -311,16 +311,16 @@ fn of_kind(kind: FixKind) -> &'static KindText {
 }
 
 /// What EVY says once `did` made the part `name` work.
-fn fixed(kind: FixKind, name: &str) -> String {
+pub(super) fn fixed(kind: FixKind, name: &str) -> String {
     let did = named(&of_kind(kind).did, name);
     fill(&texts().fixed, &[("did", &did), ("name", name)])
 }
 
-fn choices(message: &EvyMessage) -> Vec<&str> {
+pub(super) fn choices(message: &EvyMessage) -> Vec<&str> {
     message.buttons.iter().map(|b| b.choice.as_str()).collect()
 }
 
-fn fixes_in(snap: &HostSnapshot) -> Vec<EvyMessage> {
+pub(super) fn fixes_in(snap: &HostSnapshot) -> Vec<EvyMessage> {
     let messages = snap.messages.iter();
     let fixes = messages.filter(|message| message.kind == MessageKind::Fix);
     fixes.cloned().collect()
@@ -335,13 +335,13 @@ impl Host {
     }
 
     /// The open message of a fix that is as `is` says.
-    async fn fix(&mut self, what: &str, is: impl Fn(&EvyMessage) -> bool) -> EvyMessage {
+    pub(super) async fn fix(&mut self, what: &str, is: impl Fn(&EvyMessage) -> bool) -> EvyMessage {
         let snap = self.wait_snap(what, |s| fixes_in(s).iter().any(&is)).await;
         fixes_in(&snap).into_iter().find(is).unwrap()
     }
 
     /// The message of a fix that offers exactly `wanted`.
-    async fn offers(&mut self, wanted: &[&str]) -> EvyMessage {
+    pub(super) async fn offers(&mut self, wanted: &[&str]) -> EvyMessage {
         self.fix(&format!("a fix that offers {wanted:?}"), |m| {
             choices(m) == wanted
         })
@@ -349,7 +349,7 @@ impl Host {
     }
 
     /// The next message of a fix that is over: the part works.
-    async fn fixed(&mut self) -> EvyMessage {
+    pub(super) async fn fixed(&mut self) -> EvyMessage {
         let over = |e: &Event| matches!(e, Event::MessageChanged(m) if m.kind == MessageKind::Fix && !m.open);
         let Event::MessageChanged(message) = self.wait_event(over).await else {
             unreachable!()
@@ -357,7 +357,7 @@ impl Host {
         message
     }
 
-    fn press(&self, message: &EvyMessage, choice: &str) {
+    pub(super) fn press(&self, message: &EvyMessage, choice: &str) {
         self.send(Command::AnswerMessage {
             message: message.id.clone(),
             revision: message.revision,
@@ -367,17 +367,17 @@ impl Host {
 }
 
 /// The lines of the details of `message` that tell of its fixes.
-fn record(message: &EvyMessage) -> Vec<String> {
+pub(super) fn record(message: &EvyMessage) -> Vec<String> {
     let details = message.details.as_deref().unwrap();
     details.lines().skip(1).map(str::to_owned).collect()
 }
 
-fn line(kind: FixKind, how: &str) -> String {
+pub(super) fn line(kind: FixKind, how: &str) -> String {
     let values = [("kind", kind.as_str()), ("how", how)];
     fill(&texts().record.line, &values)
 }
 
-fn failed(reason: &str) -> String {
+pub(super) fn failed(reason: &str) -> String {
     fill(&texts().record.failed, &[("reason", reason)])
 }
 

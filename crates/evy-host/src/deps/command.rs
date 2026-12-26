@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::config::InstallSettings;
 use crate::process_group::{
-    Killing, Signalled, end_group_now, gone_within, group_alive, new_session, signal_group,
+    Killing, Signalled, end_group_now, gone_within, group_alive, new_session,
 };
 
 tokio::task_local! {
@@ -94,18 +95,24 @@ pub(crate) async fn output(
         kept,
     );
     let ended = {
-        let child = &mut running.child;
-        let ended = async { tokio::try_join!(child.wait(), stdout, stderr) };
+        let (child, killing) = (&mut running.child, &mut running.killing);
+        // What it started can hold its output open after it ended.
+        let waited_for = AtomicBool::new(false);
+        let status = async {
+            let status = child.wait().await;
+            waited_for.store(true, Ordering::Relaxed);
+            status
+        };
+        let ended = async { tokio::try_join!(status, stdout, stderr) };
         tokio::pin!(ended);
-        match timeout(limit, &mut ended).await {
-            Ok(ended) => Some(ended),
-            Err(_)
-                if signal_group(running.group, rustix::process::Signal::KILL)
-                    == Signalled::Refused =>
-            {
-                Some(ended.await)
+        if let Ok(ended) = timeout(limit, &mut ended).await {
+            Some(ended)
+        } else {
+            if waited_for.load(Ordering::Relaxed) {
+                killing.leader_waited_for();
             }
-            Err(_) => None,
+            let refused = killing.look() == Signalled::Refused;
+            if refused { Some(ended.await) } else { None }
         }
     };
     let Some(ended) = ended else {
@@ -257,6 +264,9 @@ impl Running {
     fn kill(&mut self) -> Signalled {
         // An ended process counts until it is waited for.
         let waited_for = matches!(self.child.try_wait(), Ok(Some(_)));
+        if waited_for {
+            self.killing.leader_waited_for();
+        }
         match self.killing.look() {
             Signalled::Gone if !waited_for => Signalled::Sent,
             left => left,

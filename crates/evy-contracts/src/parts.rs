@@ -146,6 +146,8 @@ pub struct FixRecordTexts {
     pub interrupted: String,
     pub needs: String,
     pub fits: String,
+    /// This EVY did not install the program.
+    pub not_evys: String,
     /// There is no pending update to go back from.
     pub no_update: String,
     pub repeated: String,

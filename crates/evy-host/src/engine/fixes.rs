@@ -20,11 +20,9 @@ use super::fixes_state::{
     Mend, State, Stopper, Target, silent,
 };
 use super::parts::EngineHooks;
-use super::supervise::StartReason;
 use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
-use crate::acp::UnfitInstall;
 use crate::api::ModelState;
 use crate::channel;
 use crate::config::{Component, parts};
@@ -274,8 +272,8 @@ impl Core {
     fn applies_by_now(&self, target: &Target) -> Option<FixKind> {
         self.fixes.mend(target)?.passed_over().find(|kind| {
             match self.fixes.handlers.of(target, *kind) {
-                Some(FixHandler::Reinstall) => self.may_reinstall().is_ok(),
-                Some(FixHandler::PutBack) => self.to_put_back().is_some(),
+                Some(FixHandler::Reinstall) => self.may_reinstall(self.kind).is_ok(),
+                Some(FixHandler::PutBack) => self.to_put_back(self.kind).is_some(),
                 Some(FixHandler::Work(work)) => matches!(work.applies(), Applies::Yes),
                 Some(FixHandler::Tool(_) | FixHandler::TellMe) | None => false,
             }
@@ -366,14 +364,14 @@ impl Core {
                 self.set_state(target, told(None));
                 return false;
             }
-            Some(FixHandler::Reinstall) => match self.may_reinstall() {
-                Ok((unfit, why)) => {
-                    self.repair(&unfit, why);
+            Some(FixHandler::Reinstall) => match self.may_reinstall(self.kind) {
+                Ok(()) => {
+                    self.reinstall();
                     Ok(By::Launch)
                 }
                 Err(reason) => Err(How::Skipped(reason)),
             },
-            Some(FixHandler::PutBack) => match self.to_put_back() {
+            Some(FixHandler::PutBack) => match self.to_put_back(self.kind) {
                 Some(tool) => {
                     self.tools.settle(tool, Some(ChangeBy::Fix));
                     Ok(By::Tool(self.tools.all()[tool].name.clone()))
@@ -440,26 +438,6 @@ impl Core {
                 })))
             },
         );
-    }
-
-    /// The agent in use when its reinstall can help, with the start that found it. The error says why
-    /// not.
-    fn may_reinstall(&self) -> Result<(UnfitInstall, StartReason), String> {
-        // The same release again proves nothing.
-        if self.to_put_back().is_some() {
-            return Err(MESSAGES.unjudged.clone());
-        }
-        let Runtime::Failed {
-            unfit: Some((unfit, why)),
-            ..
-        } = &self.runtime
-        else {
-            return Err(REPAIR_TEXT.fix.record.fits.clone());
-        };
-        match self.beyond_repair(self.kind, unfit) {
-            None => Ok((unfit.clone(), *why)),
-            Some(reason) => Err(format!("{reason:#}")),
-        }
     }
 
     /// The launch of the runtime has not ended.
@@ -542,12 +520,16 @@ impl Core {
         };
         let mut left = None;
         let stopper = match &by {
-            By::Work { .. } => {
+            By::Work { .. } | By::Switch(_) => {
                 stopper.stop(why);
                 stopper
             }
             By::Tool(tool) => self.tools.end_for_fix(tool, why).unwrap_or_else(|| {
                 left = Some((Vec::new(), self.clock.now()));
+                // Another part that waited for the same install asks again, or is held too.
+                for mend in self.fixes.works_with(tool) {
+                    mend.state = State::Waiting;
+                }
                 stopper
             }),
             By::Launch => {
@@ -791,7 +773,7 @@ impl Core {
     }
 
     /// The work in hand for `target` ended with `result`. `key` names what it leaves held.
-    fn hand_ended(
+    pub(super) fn hand_ended(
         &mut self,
         target: &Target,
         key: &str,
@@ -838,6 +820,11 @@ impl Core {
         self.heard(|by| matches!(by, By::Launch), None);
     }
 
+    /// The preparation `op` of a switch's target did.
+    pub(super) fn hear_switch(&mut self, op: u64, step: String) {
+        self.heard(|by| matches!(by, By::Switch(its) if *its == op), Some(step));
+    }
+
     pub(super) fn hear_tool(&mut self, tool: &str, step: String) {
         let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
         self.heard(its, Some(step));
@@ -845,11 +832,11 @@ impl Core {
 
     /// The manager installed `tool` for a fix or put it back, or did not.
     pub(super) fn on_tool_installed(&mut self, tool: &str, result: Result<(), FailedChange>) {
-        let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
-        let mend = self.fixes.find(|mend| mend.works_by(its));
-        if let Some(target) = mend.map(|mend| mend.target.clone()) {
-            let result = result.map_err(|failed| (format!("{:#}", failed.error), failed.held));
-            self.hand_ended(&target, tool, result);
+        let result = result.map_err(|failed| (format!("{:#}", failed.error), failed.held));
+        let waiting = self.fixes.works_with(tool);
+        let targets: Vec<Target> = waiting.map(|mend| mend.target.clone()).collect();
+        for target in targets {
+            self.hand_ended(&target, tool, result.clone());
         }
     }
 

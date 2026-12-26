@@ -37,7 +37,7 @@ pub(crate) struct Messages {
     /// `{variable}` and the `{program}` it names, which is not the tool.
     pub(super) named: String,
     /// `{tool}`, which is in none of its places.
-    pub(super) missing: String,
+    pub(crate) missing: String,
     /// `{tool}` at `{program}` is of `{version}`, below the `{needed}` its runtime cannot do without.
     pub(crate) too_old: String,
     /// Why the agent is `{unfit}`, and its `{program}`, which EVY did not install.

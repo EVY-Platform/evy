@@ -136,6 +136,7 @@ async fn other_agent_is_judged_by_the_agent_in_use_and_the_failed_one_keeps_its_
 async fn a_runtime_that_does_not_fit_is_reinstalled_by_the_runner() {
     let bench = Bench::new(&[]);
     let pi = &bench.fixture.fakes.pi;
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let mut host = bench.ready().await;
     assert_eq!([pi.condemns(), pi.prepares(), pi.starts()], [1, 2, 2]);
@@ -151,6 +152,7 @@ async fn a_runtime_that_does_not_fit_is_reinstalled_by_the_runner() {
 async fn a_part_that_breaks_during_its_own_fix_fails_that_step() {
     let bench = Bench::new(&[]);
     let pi = &bench.fixture.fakes.pi;
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let first = pi.hold_next_prepare();
     let mut host = bench.start();
@@ -285,5 +287,58 @@ async fn my_install_waits_for_a_stopped_one_that_still_runs() {
     host.look_now();
     wait_until("my install", || hermes.installs() == 1).await;
     host.offers(&["go_on"]).await;
+    bench.end(host).await;
+}
+
+/// Pages need the tool too, and it is installed once.
+#[tokio::test]
+async fn an_install_that_two_fixes_wait_for_tells_both_how_it_ended() {
+    let mut bench = Bench::new(&[]);
+    let install = FixHandler::Tool("ollama".to_owned());
+    bench.handlers = vec![(OLLAMA, FixKind::Install, install.clone())];
+    let (ollama, mut opts) = managed(&bench);
+    let chrome = Arc::new(Chrome::default());
+    opts.hooks.needs = vec![Need {
+        handler: install,
+        ..needs_chrome(&bench, &chrome)
+    }];
+    bench.fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = bench.ready_with(opts).await;
+    let gate = ollama.hold_next_install();
+    ollama.fail_next_install("the disk is full");
+    let chat = paused_for_the_fix(&mut host).await;
+    wait_until("the install", || ollama.installs() == 1).await;
+    bench.break_part(&host, OLLAMA);
+    let both = |s: &HostSnapshot| fixes_in(s).iter().filter(|m| choices(m) == [STOP]).count() == 2;
+    host.wait_snap("both wait for it", both).await;
+    gate.notify_one();
+    let snap = host
+        .wait_snap("both ended", |s| {
+            let told = fixes_in(s);
+            told.len() == 2 && told.iter().all(|m| choices(m) == ["try_again"])
+        })
+        .await;
+    for message in fixes_in(&snap) {
+        let how = record(&message)[0].clone();
+        assert!(how.contains("the disk is full"), "{how}");
+    }
+    assert_eq!(ollama.installs(), 1);
+    host.stop(&chat).await;
+    bench.end(host).await;
+}
+
+/// My click in the Tools panel is my consent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_i_ask_for_myself_ends_the_hold_of_what_i_stopped() {
+    let bench = Bench::new(&[]);
+    let hermes = FakeTool::new("hermes");
+    hermes.publish("1.0.0");
+    bench.stopped_before("hermes");
+    let mut host = bench.ready_with(with_tools(&bench, &[&hermes])).await;
+    host.offers(&["go_on"]).await;
+    host.send(install_hermes());
+    host.fixed().await;
+    assert_eq!((hermes.installs(), bench.holds()), (1, json!([])));
+    host.switch(RuntimeKind::Hermes).await;
     bench.end(host).await;
 }

@@ -281,7 +281,7 @@ impl FakeAdapter {
             tool: self.kind.features_program().to_owned(),
             program: defaults.programs[&self.kind].clone(),
             version: Some(defaults.releases[&self.kind].clone()),
-            source: Source::InstalledByEvy,
+            source: Source::Found,
         })
     }
 
@@ -312,6 +312,15 @@ impl FakeAdapter {
         self.run_from(agent);
     }
 
+    /// EVY installed the agent, from the next `prepare` on.
+    pub fn installed_by_evy(&self) {
+        let agent = Resolved {
+            source: Source::InstalledByEvy,
+            ..self.agent()
+        };
+        self.run_from(agent);
+    }
+
     /// An install brings `version` from now on.
     pub fn release(&self, version: &str) {
         self.knobs().release = Some(version.to_owned());
@@ -325,9 +334,11 @@ impl FakeAdapter {
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
         let release = release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone());
-        match self.agent_tool() {
-            Some(tool) => tool.put(&release, Source::InstalledByEvy),
-            None => self.run_version(&release),
+        if let Some(tool) = self.agent_tool() {
+            tool.put(&release, Source::InstalledByEvy);
+        } else {
+            self.run_version(&release);
+            self.installed_by_evy();
         }
         self.condemned.store(false, Ordering::SeqCst);
     }

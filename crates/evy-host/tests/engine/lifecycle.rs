@@ -138,11 +138,9 @@ fn runs(fake: &FakeAdapter) -> [usize; 3] {
     [fake.condemns(), fake.prepares(), fake.starts()]
 }
 
-/// Whether the runtime failed for good: Pi's agent did not fit because it `did`, before and after
-/// EVY reinstalled Pi.
+/// Whether the runtime failed for good: Pi's agent, which EVY installed, did not fit because it `did`.
 fn unfit(snap: &HostSnapshot, did: &str) -> bool {
-    let says = format!("{did}. EVY reinstalled Pi and it still does not fit.");
-    matches!(&snap.runtime.state, RuntimeState::Failed { error } if *error == says)
+    matches!(&snap.runtime.state, RuntimeState::Failed { error } if error.ends_with(did))
 }
 
 /// What an agent of the fake Pi that speaks another protocol did.
@@ -153,8 +151,8 @@ fn other_protocol() -> String {
     format!("{agent} speaks ACP protocol version {speaks}, EVY needs {needs}")
 }
 
-/// An unfit agent is reinstalled once, at every kind of start. Starting or building the same
-/// install again would not help, so nothing is rebuilt after that until the agent has run.
+/// An unfit agent that EVY installed is installed again once, at every kind of start. Starting or
+/// building the same install again would not help, so nothing more is done until I say so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_runtime_that_does_not_fit_is_reinstalled_once_then_fails() {
     let fixture = HostFixture::new();
@@ -162,55 +160,41 @@ async fn a_runtime_that_does_not_fit_is_reinstalled_once_then_fails() {
     let failed = |s: &HostSnapshot| unfit(s, &other_protocol());
     let backoff = &FX.restart_backoff;
 
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let opts = backoff.opts(backoff.delay);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     assert_eq!(runs(pi), [1, 2, 2]);
 
     // After a crash: one supervised restart, one reinstall, no further attempt.
-    pi.speak_other_protocol_on_next_starts(4);
+    pi.speak_other_protocol_on_next_starts(2);
     kill(pi.agent_pid().unwrap());
+    host.offers(&["try_again"]).await;
     let snap = host.wait_snap("failed after a crash", failed).await;
     assert_eq!(snap.runtime.restart_count, 1);
     assert_eq!(runs(pi), [2, 3, 4]);
 
-    // The owner's restart and a new host each start it once, and rebuild nothing.
-    host.send(Command::RestartRuntime);
-    wait_until("the restart", || runs(pi) == [2, 4, 5]).await;
-    host.wait_snap("failed after a restart", failed).await;
-    host.shutdown().await;
-    let opts = backoff.opts(backoff.delay);
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
-    host.wait_snap("failed in a new host", failed).await;
-    assert_eq!(runs(pi), [2, 5, 6]);
-
-    // Once it ran, it can be reinstalled again.
     host.send(Command::RestartRuntime);
     host.wait_ready(RuntimeKind::Pi).await;
-    host.prompt(None, &FX.prompts.greeting).await.ok();
-    pi.speak_other_protocol_on_next_starts(1);
-    host.send(Command::RestartRuntime);
-    wait_until("the reinstall", || runs(pi) == [3, 8, 9]).await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(runs(pi), [2, 4, 5]);
     host.shutdown().await;
     fixture.assert_intact();
 }
 
-/// EVY saves that it reinstalls, and forgets it once the runtime runs. Without the record it would
-/// reinstall again and again, or never.
+/// EVY writes down that it reinstalls before it does. Without the record it would reinstall again and
+/// again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reinstall_that_cannot_be_saved_stops_evy() {
-    for write in [Write::Insert, Write::Delete] {
-        let fixture = HostFixture::new();
-        let mut host = fixture.ready().await;
-        let db = store_file(&fixture, StartPart::ChatStore);
-        let _fault = WriteFault::on(&db, "settings", &[write]);
-        fixture.fakes.pi.speak_other_protocol_on_next_starts(1);
-        host.send(Command::RestartRuntime);
-        let failure = host.failure().await;
-        assert_eq!(failure.part, StartPart::ChatStore, "{write:?}: {failure}");
-        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
-    }
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.installed_by_evy();
+    let mut host = fixture.ready().await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let _fault = WriteFault::on(&db, "evy_fixes", &[Write::Insert]);
+    fixture.fakes.pi.speak_other_protocol_on_next_starts(1);
+    host.send(Command::RestartRuntime);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
 }
 
 /// A pi-acp from before `session/load`, and what EVY says of it.
@@ -223,6 +207,7 @@ const TOO_OLD: &str = "Pi's ACP adapter at /evy/bin/pi-acp is version 0.0.8, and
 async fn evys_own_copy_that_is_too_old_is_installed_again_once() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
+    pi.installed_by_evy();
     pi.run_version(OLD);
     let mut host = fixture.ready().await;
     assert_eq!(runs(pi), [1, 2, 1]);
@@ -230,6 +215,7 @@ async fn evys_own_copy_that_is_too_old_is_installed_again_once() {
     pi.run_version(OLD);
     pi.release(OLD);
     host.send(Command::RestartRuntime);
+    host.offers(&["try_again"]).await;
     host.wait_snap("too old again", |s| unfit(s, TOO_OLD)).await;
     assert_eq!(runs(pi), [2, 4, 1]);
     assert!(!host.snap().has(RuntimeKind::Pi, Feature::SessionLoad));
@@ -244,14 +230,14 @@ async fn a_switch_to_a_copy_that_is_too_old_installs_it_again_once() {
     let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
     let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
 
+    pi.installed_by_evy();
     pi.run_version(OLD);
     pi.release(OLD);
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
     let failed = |s: &HostSnapshot| s.switch.as_ref().is_some_and(|w| w.error.is_some());
     let snap = host.wait_snap("the switch failed", failed).await;
     let error = snap.switch.unwrap().error.unwrap();
-    assert!(error.contains(TOO_OLD), "{error}");
-    assert!(error.ends_with("it still does not fit."), "{error}");
+    assert!(error.ends_with(TOO_OLD), "{error}");
     assert_eq!(runs(pi), [1, 2, 0]);
     assert_eq!(runs(hermes), [0, 1, 1], "Hermes ran on");
 
@@ -316,30 +302,7 @@ async fn the_snapshot_has_the_features_of_each_version_found() {
     fixture.assert_intact();
 }
 
-/// A reinstall that failed is tried again by the next supervised restart, which prepares.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reinstall_that_failed_is_tried_again() {
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    let backoff = &FX.restart_backoff;
-    let opts = backoff.opts(backoff.delay);
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-
-    pi.speak_other_protocol_on_next_starts(1);
-    pi.fail_next_prepare();
-    host.prompt(None, &FAKE.keywords.crash).await;
-    host.wait_snap("restarted twice", |s| {
-        s.runtime.state == RuntimeState::Ready
-            && s.blocked.is_none()
-            && s.runtime.restart_count == 2
-    })
-    .await;
-    assert_eq!(runs(pi), [1, 3, 3]);
-    host.shutdown().await;
-}
-
-/// Any supervised launch that failed before it was prepared prepares again: here one that could not
-/// mark the install, so no reinstall is saved, then one that only prepared.
+/// Any supervised launch that failed before it was prepared prepares again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_supervised_restart_prepares_until_preparing_succeeds() {
     let fixture = HostFixture::new();
@@ -348,17 +311,16 @@ async fn a_supervised_restart_prepares_until_preparing_succeeds() {
     let opts = backoff.opts(backoff.delay);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
 
-    pi.speak_other_protocol_on_next_starts(1);
-    pi.fail_next_condemn();
+    pi.change_program();
     pi.fail_next_prepare();
     host.prompt(None, &FAKE.keywords.crash).await;
-    host.wait_snap("restarted three times", |s| {
+    host.wait_snap("restarted twice", |s| {
         s.runtime.state == RuntimeState::Ready
             && s.blocked.is_none()
-            && s.runtime.restart_count == 3
+            && s.runtime.restart_count == 2
     })
     .await;
-    assert_eq!(runs(pi), [1, 3, 3]);
+    assert_eq!(runs(pi), [0, 3, 3]);
     host.shutdown().await;
 }
 
@@ -378,25 +340,6 @@ async fn a_supervised_restart_prepares_again_when_a_program_changed() {
     .await;
     assert_eq!(runs(pi), [0, 2, 3]);
     host.shutdown().await;
-}
-
-/// The saved reinstall is of one version: I may have updated the agent since.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_version_allows_another_reinstall() {
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.speak_other_protocol_on_next_starts(3);
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    host.wait_snap("failed", |s| unfit(s, &other_protocol()))
-        .await;
-    assert_eq!(runs(pi), [1, 2, 2]);
-
-    pi.run_version("0.0.99");
-    host.send(Command::RestartRuntime);
-    wait_until("the reinstall", || runs(pi) == [2, 4, 4]).await;
-    host.wait_ready(RuntimeKind::Pi).await;
-    host.shutdown().await;
-    fixture.assert_intact();
 }
 
 /// pi-acp in the owner's home, as one look at this computer reports it.
@@ -438,15 +381,13 @@ async fn a_copy_evy_installed_is_saved_and_reinstalled_once_and_the_owners_in_it
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.run_from(pi_acp(Source::InstalledByEvy));
-    // What a failed preparation installed is saved too.
+    // What a failed preparation installed is saved too: that is why EVY may install it again.
     pi.fail_next_prepare();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
     let installed = pi_acp(Source::InstalledByEvy);
     let saved = |host: &Host| host.store.installed_program("pi-acp").unwrap();
-    host.wait_snap("failed", |s| {
-        matches!(s.runtime.state, RuntimeState::Failed { .. })
-    })
-    .await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(runs(pi), [1, 2, 1]);
     assert_eq!(saved(&host).as_ref(), Some(&installed));
     host.shutdown().await;
 
@@ -481,6 +422,7 @@ async fn a_switch_to_a_runtime_that_does_not_fit_reinstalls_it_once_then_goes_ba
     let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
     let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
 
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(2);
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
     let snap = host
@@ -492,7 +434,7 @@ async fn a_switch_to_a_runtime_that_does_not_fit_reinstalls_it_once_then_goes_ba
         })
         .await;
     let error = snap.switch.unwrap().error.unwrap();
-    assert!(error.ends_with("it still does not fit."), "{error}");
+    assert!(error.ends_with(&other_protocol()), "{error}");
     assert_eq!(runs(pi), [1, 2, 2]);
     assert_eq!(runs(hermes), [0, 1, 2]);
 

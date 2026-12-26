@@ -13,11 +13,11 @@ use evy_contracts::fill;
 use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
 
-use super::supervise::{prepare, unfit_install};
+use super::fixes_state::Stopper;
+use super::supervise::{LaunchEnded, prepare, unfit_install};
 use super::switch_state::{Held, Switch};
 use super::turn::Turn;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
-use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
@@ -44,7 +44,7 @@ impl Core {
             Component::Engine,
             format!("switching from {from} to {to}: preparing {to}"),
         );
-        let prepare_op = self.prepare_switch(to, Preparation::Ensure);
+        let prepare_op = self.prepare_switch(to, Preparation::Ensure, Stopper::default());
         self.switch = Some(Switch {
             from,
             to,
@@ -81,18 +81,24 @@ impl Core {
         }
     }
 
-    /// Does what `preparation` says for `to` in a task, and returns its operation.
-    fn prepare_switch(&mut self, to: RuntimeKind, preparation: Preparation) -> u64 {
+    /// Does what `preparation` says for `to` in a task that `stopper` ends, and returns its operation.
+    pub(super) fn prepare_switch(
+        &mut self,
+        to: RuntimeKind,
+        preparation: Preparation,
+        stopper: Stopper,
+    ) -> u64 {
         let op = self.next_op();
         let adapter = self.adapter(to);
         let tx = self.tasks_tx.clone();
         let store = self.store.clone();
         let work = async move {
             // Before the current runtime is stopped for one that would refuse to start.
-            let result = match adapter.check_settings() {
-                Ok(()) => prepare(&*adapter, preparation, &store, &tx, op).await,
-                Err(e) => Err(e),
-            };
+            let prepared = stopper.run(async {
+                adapter.check_settings()?;
+                prepare(&*adapter, preparation, &store, &tx, op).await
+            });
+            let result = (prepared.await).unwrap_or_else(|| Err(LaunchEnded(stopper.why()).into()));
             TaskMsg::SwitchPrepared { op, result }
         };
         self.spawn_task(work, move |panic| TaskMsg::SwitchPrepared {
@@ -103,7 +109,7 @@ impl Core {
     }
 
     /// Drain: new prompts wait, and the active turn runs to its end. The user can still cancel it. A
-    /// target whose agent EVY cannot use is reinstalled once first.
+    /// target whose agent EVY cannot use is installed again first ([`Core::reinstalls_target`]).
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -112,12 +118,11 @@ impl Core {
             return;
         }
         let to = s.to;
+        self.end_reinstall_of_target(op, &result);
         let result = match unfit_install(&result) {
             None => result,
-            Some(unfit) => match self.beyond_repair(to, &unfit) {
-                None => return self.repair_target(to, &unfit),
-                Some(e) => Err(e),
-            },
+            Some(unfit) if self.reinstalls_target(&unfit) => return,
+            Some(unfit) => Err(self.does_not_fit(to, &unfit)),
         };
         match result {
             Ok(()) => {
@@ -137,16 +142,6 @@ impl Core {
             Err(e) => {
                 self.fail_switch(format!("preparing {to}: {e:#}"));
             }
-        }
-    }
-
-    /// Prepares the switch's target `to` again, with another install of its `unfit` agent.
-    fn repair_target(&mut self, to: RuntimeKind, unfit: &UnfitInstall) {
-        self.log
-            .warn(Component::Engine, format!("{unfit}; reinstalling {to}"));
-        let op = self.prepare_switch(to, Preparation::Reinstall);
-        if let Some(s) = self.switch.as_mut() {
-            s.prepare_op = op;
         }
     }
 
@@ -242,6 +237,7 @@ impl Core {
         );
         s.step = SwitchStep::RollBack;
         s.error = Some(error.clone());
+        self.end_start_of_target(to, &error);
         self.agent_failed(to, error);
         let start = AfterStop::Start {
             kind: from,

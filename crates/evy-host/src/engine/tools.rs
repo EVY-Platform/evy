@@ -492,6 +492,9 @@ impl Core {
             self.on_checker_installed(&name, result.as_ref().copied());
             return self.on_tool_installed(&name, result);
         }
+        if change.action == ToolAction::Install && result.is_ok() {
+            self.look_at_held(&name);
+        }
         if change.action != ToolAction::Update {
             return;
         }

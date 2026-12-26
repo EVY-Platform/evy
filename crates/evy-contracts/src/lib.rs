@@ -599,8 +599,6 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     pub selected_runtime: String,
     pub name: String,
-    /// The runtime's name follows it.
-    pub reinstalled_prefix: String,
 }
 
 #[derive(Debug)]
