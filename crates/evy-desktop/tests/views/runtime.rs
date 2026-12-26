@@ -4,13 +4,16 @@
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::app_view::AppView;
-use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
+use evy_host::api::{
+    Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep, TurnStage,
+};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 
 use crate::fixture::FX;
 use crate::harness::{
-    Harness, click, composer_text, disabled, has, label, open_app, ready_snapshot,
+    Harness, busy_in, click, composer_text, disabled, has, label, open_app, open_ferry_plans,
+    ready_snapshot,
 };
 
 #[gpui::test]
@@ -233,6 +236,33 @@ fn a_failed_part_is_named_with_its_reason(cx: &mut TestAppContext) {
     have_parts(&fx, cx, vec![model(PartHealth::Checking)]);
     let hint = label(cx, "composer-hint").unwrap();
     assert!(hint.starts_with("Enter to send"), "{hint}");
+}
+
+/// The message of a paused task says what does not work, so the box of its chat says it no more.
+#[gpui::test]
+fn the_box_of_a_paused_task_says_only_what_i_can_do(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.start_user_turn("c1", "t2", "book it", RuntimeKind::Pi);
+    fx.set_snapshot(busy_in("c1"));
+    let model = part(PartId::LocalModel, "the model", failed("it is gone"));
+    have_parts(&fx, cx, vec![model]);
+    let whole = label(cx, "composer-hint").unwrap();
+    let to_do = "Have it checked again from the debug panel";
+    assert!(
+        whole.starts_with(&format!("The model is not working: it is gone. {to_do}")),
+        "{whole}"
+    );
+
+    fx.set_snapshot(|s| s.active_turn.as_mut().unwrap().stage = TurnStage::Paused);
+    cx.run_until_parked();
+    let short = label(cx, "composer-hint").unwrap();
+    assert!(short.starts_with(to_do), "{short}");
+    assert!(whole.ends_with(&short), "{whole} / {short}");
+
+    // Another chat has no such message.
+    click(cx, "new-chat");
+    assert_eq!(label(cx, "composer-hint"), Some(whole));
 }
 
 #[gpui::test]

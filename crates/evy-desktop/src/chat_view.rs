@@ -273,7 +273,8 @@ impl ChatView {
         self.visible_active().is_some()
     }
 
-    /// Whether the task in progress waits for a part. It goes on by itself, and Stop still ends it.
+    /// Whether the task in progress is paused: it waits for a part, or for my answer about a step of
+    /// it. Stop still ends it.
     pub(crate) fn is_paused(&self) -> bool {
         (self.snapshot.active_turn.as_ref()).is_some_and(|turn| turn.stage == TurnStage::Paused)
     }
@@ -335,14 +336,15 @@ impl ChatView {
             .peers
             .iter()
             .map(peer_name));
-        let line_changed = snapshot.waiting != self.snapshot.waiting
-            || snapshot.active_turn != self.snapshot.active_turn
-            || snapshot.blocked != self.snapshot.blocked;
-        if line_changed {
+        let moved = snapshot.waiting != self.snapshot.waiting
+            || snapshot.active_turn != self.snapshot.active_turn;
+        if moved {
             for prompt in &snapshot.waiting {
                 cx.emit(ChatEvent::Answered(prompt.message_id.clone()));
             }
         }
+        // What blocks is named under each waiting message, and changes at every step of a check.
+        let line_changed = moved || snapshot.blocked != self.snapshot.blocked;
         self.follow_line(snapshot);
         if host_changed || names_changed {
             self.rebuild_rows(cx);
@@ -703,7 +705,10 @@ impl ChatView {
         let t = &settings.theme;
         let disabled = self.disabled_reason();
         let closed = disabled.is_some();
-        let reason = disabled.or_else(|| Some(notices::trouble(&self.snapshot, settings)?.into()));
+        // The message of a paused task, just above the box, says what does not work.
+        let told = self.is_paused() && self.visible_active().is_some();
+        let trouble = || Some(notices::trouble(&self.snapshot, settings, told)?.into());
+        let reason = disabled.or_else(trouble);
         let stop = self.stop_available();
         let background = self.background_chat().map(|(_, asking)| asking);
         let empty = self.composer.read(cx).value().trim().is_empty();

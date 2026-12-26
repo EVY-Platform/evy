@@ -132,10 +132,11 @@ impl AppView {
                     this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
                     this.list_drafts(cx);
                 }
-                // The window's root keeps the drafts.
+                // A chat may have nothing but a draft now, or no draft any more.
                 ChatEvent::BoxKept { .. } | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {
                     this.list_drafts(cx);
                 }
+                // The window's root keeps the drafts.
                 ChatEvent::BoxChanged => {}
                 ChatEvent::OpenSettings(SettingsPage::Tools) => {
                     this.show_side_panel(Some(SidePanel::Tools), cx);

@@ -20,27 +20,36 @@ pub(super) fn refusal(reason: PromptRefusal) -> String {
     }
 }
 
-/// What does not work and what I can do about it, while that holds my messages back.
-pub(super) fn trouble(snapshot: &HostSnapshot, settings: &DesktopSettings) -> Option<String> {
+/// What does not work and what I can do about it, while that holds my messages back. `told`: the chat
+/// on screen says the first already, so only the second is left to say, if anything.
+pub(super) fn trouble(
+    snapshot: &HostSnapshot,
+    settings: &DesktopSettings,
+    told: bool,
+) -> Option<String> {
     let Some(Blocked::Failed { parts }) = &snapshot.blocked else {
         return None;
     };
     let hint = debug_hint(settings);
     // The agent has its own words.
     let other = parts.iter().find(|part| part.id.as_agent().is_none());
-    Some(
-        match other.and_then(|part| Some((part.id, part.trouble()?))) {
-            // Its reason ends with what I can do.
-            Some((PartId::Classifier, trouble)) => format!("{trouble}."),
-            Some((_, trouble)) => {
-                format!("{trouble}. Have it checked again from the debug panel ({hint}).")
-            }
-            None => {
-                let runtime = snapshot.runtime.kind;
-                format!("{runtime} stopped working. Restart it from the debug panel ({hint}).")
-            }
-        },
-    )
+    let (what, to_do) = match other.and_then(|part| Some((part.id, part.trouble()?))) {
+        // Its reason ends with what I can do.
+        Some((PartId::Classifier, trouble)) => (trouble, None),
+        Some((_, trouble)) => (trouble, Some("Have it checked again")),
+        None => {
+            let runtime = snapshot.runtime.kind;
+            (format!("{runtime} stopped working"), Some("Restart it"))
+        }
+    };
+    let to_do = to_do.map(|to_do| format!("{to_do} from the debug panel ({hint})."));
+    if told {
+        return to_do;
+    }
+    Some(match to_do {
+        Some(to_do) => format!("{what}. {to_do}"),
+        None => format!("{what}."),
+    })
 }
 
 pub(super) fn not_sent(why: &str) -> String {
