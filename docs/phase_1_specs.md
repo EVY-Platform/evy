@@ -513,7 +513,7 @@ Ordinary work requires both components to be ready. Defer extraction to the firs
 
 Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
-The [current host](architecture.html#classifier) refuses a step whose score or page name fails twice, and ends its task. It still applies the ordinary checks when it could not read my message. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. Keep independent protected-origin checks active.
+The [current host](architecture.html#classifier) refuses a step whose score, page name or reading of my message fails twice, and ends its task. After a failed reading it gives my message back. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. Keep independent protected-origin checks active.
 
 Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 

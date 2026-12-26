@@ -12,9 +12,8 @@ use crate::config::Environment;
 use crate::config::defaults::EnvTarget;
 use crate::config::environment::name;
 use crate::config::timing::millis;
-use crate::engine::intent::Unavailable;
 use crate::engine::intent::steer::SteerAbout;
-use crate::engine::scripts::SteerScript;
+use crate::engine::scripts::{SteerScript, Unanswered};
 
 /// `config/fixtures/host/intent.json`.
 #[derive(Deserialize)]
@@ -711,7 +710,7 @@ async fn steer_a_remote_origin_receives_nothing() {
 async fn steer_readers_without_a_model_answer_as_the_real_one_does() {
     let question = steer_question();
     assert_eq!(
-        Unavailable.read(question.clone()).await,
+        Unanswered.read(question.clone()).await,
         unsure(Failure::Unreachable)
     );
     // The new message is the scripted answer, and an empty one is no answer.

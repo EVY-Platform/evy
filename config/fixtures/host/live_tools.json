@@ -25,6 +25,10 @@
       "owned_by": "fixture",
       "created": 0
     },
+    "reading": {
+      "schema": "/format/properties/requests",
+      "nothing": {"withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []}
+    },
     "completion": {
       "id": "chatcmpl-fixture",
       "tool_call_id": "call_{tool}",

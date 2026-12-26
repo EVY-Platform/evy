@@ -40,48 +40,194 @@ async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step
     host.shutdown().await;
 }
 
-/// A failed extraction (no answer, evidence that is not the owner's words, a
-/// timeout) supplies nothing: the tax page asks as it would without any extraction, and the
-/// owner's prohibition is not inferred.
-#[tokio::test]
-async fn approval_a_failed_extraction_leaves_ordinary_policy() {
-    let case = &FX.approvals.intents["prohibited_taxes"];
+impl Host {
+    /// What EVY gave back of my text with the task it ended.
+    fn returned(&self) -> Option<&str> {
+        self.seen.iter().find_map(|e| match e {
+            Event::TurnFailed { returned, .. } => returned.as_deref(),
+            _ => None,
+        })
+    }
+}
+
+/// How a reading of my request fails, and the sentence the chat then says.
+fn failed_readings() -> [(&'static str, IntentScript, &'static str); 4] {
+    let answers = |json: Option<String>| -> IntentScript {
+        Arc::new(move |_text| Box::pin(std::future::ready(json.clone())))
+    };
     // Another request's candidates: their evidence is not in this message.
     let foreign = FX.approvals.intents["bank"].candidates.to_string();
-    let failures: [(&str, IntentScript); 3] = [
-        ("missing", Arc::new(|_| Box::pin(std::future::ready(None)))),
+    [
+        ("unreachable", answers(None), "request_unanswered"),
         (
-            "not the owner's words",
-            Arc::new(move |_| Box::pin(std::future::ready(Some(foreign.clone())))),
+            "timeout",
+            Arc::new(|_text| Box::pin(std::future::pending())),
+            "request_unanswered",
         ),
-        ("timeout", Arc::new(|_| Box::pin(std::future::pending()))),
-    ];
-    for (why, script) in failures {
+        ("invalid_reply", answers(Some("{}".to_owned())), "request"),
+        ("invalid_evidence", answers(Some(foreign)), "request"),
+    ]
+}
+
+/// The prohibition in the message is lost with its reading, so no step may run without one.
+#[tokio::test]
+async fn an_unread_request_is_retried_then_stops_the_task_and_returns_my_text() {
+    let case = &FX.approvals.intents["prohibited_taxes"];
+    for (how, answer, says) in failed_readings() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let intent: IntentScript = Arc::new(move |text| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            answer(text)
+        });
         let opts = Opts {
-            intent: script,
+            intent,
             ..short_approvals()
         };
-        let (_fixture, mut host) = approval_host(opts).await;
+        let (fixture, mut host) = approval_host(opts).await;
         let (chat, hook) = host.streaming_request(case).await;
-        let waiting = hook.ask("open", call("taxly_page"));
-        let question = host.questions(1).await;
-        assert_eq!(
-            (question.kind, question.risk),
-            (ApprovalKind::Access, ApprovalRisk::Medium),
-            "{why}"
-        );
-        host.answer(&question, OwnerDecision::Decline);
-        assert!(
-            denied(&waiting.await.unwrap().unwrap(), reason("declined")),
-            "{why}"
-        );
-        assert!(
-            allowed(&hook.check("write", call("workspace_write")).await),
-            "{why}"
-        );
-        assert!(host.stop(&chat).await.cancelled);
+        let next = host.queue_next().await;
+        let held = hook.ask("open", call("taxly_page"));
+        host.ended_unchecked(&fixture, &chat, says, vec![held], next)
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{how}");
+        assert_eq!(host.returned(), Some(case.text.as_str()), "{how}");
         host.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn an_unreachable_model_and_an_invalid_reading_give_different_causes() {
+    for (how, intent, says) in failed_readings() {
+        let opts = Opts {
+            intent,
+            ..short_approvals()
+        };
+        let (fixture, mut host) = approval_host(opts).await;
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        let next = host.queue_next().await;
+        let held = hook.ask("write", call("workspace_write"));
+        host.ended_unchecked(&fixture, &chat, says, vec![held], next)
+            .await;
+        host.wait_logged(&format!(
+            "could not read what was asked in this turn ({how})"
+        ))
+        .await;
+        host.wait_logged(match says {
+            "request" => "(Request): what the check needs cannot be used",
+            _ => "(Request): the model did not answer",
+        })
+        .await;
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_second_reading_that_succeeds_shows_no_failure() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let case = &FX.approvals.intents["taxes"];
+    let (chat, hook) = host.streaming_request(case).await;
+    let waiting = hook.ask("open", call("taxly_page"));
+    drop(next_call(&mut readings).await);
+    next_call(&mut readings)
+        .await
+        .send(case.candidates.to_string())
+        .unwrap();
+    // My request covers the page, so nothing is asked.
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(allowed(&reply), "{reply}");
+    assert!(allowed(&hook.check("write", call("workspace_write")).await));
+    let snap = host.snap();
+    assert!(snap.active_turn.is_some() && snap.pending_approvals.is_empty());
+    assert!(readings.try_recv().is_err(), "read again");
+    assert!(host.stop(&chat).await.cancelled);
+    assert_eq!(host.returned(), None);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_answer_to_the_first_reading_cannot_stand_for_the_second() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        ..short_approvals()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let case = &FX.approvals.intents["prohibited_taxes"];
+    let (chat, hook) = host.streaming_request(case).await;
+    let waiting = hook.ask("open", call("taxly_page"));
+    let first = next_call(&mut readings).await;
+    let second = next_call(&mut readings).await;
+    // The first ran out of time: a reading that finds nothing would let me be asked.
+    let nothing = neutral_intent()(&case.text).await.unwrap();
+    first.send(nothing).unwrap_err();
+    second.send(case.candidates.to_string()).unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    let deny = WIRE["replies"]["deny"]["reason"].as_str().unwrap();
+    assert!(denied(&reply, deny), "{reply}");
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_second_reading_that_cannot_end_in_time_is_not_started() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("write", call("workspace_write"));
+    let first = next_call(&mut readings).await;
+    // Less time is left than one reading may take.
+    let left = FX.approvals.short.intent_timeout_ms;
+    host.clock
+        .advance(approval_timeout().checked_sub(left).unwrap());
+    drop(first);
+    host.ended_unchecked(&fixture, &chat, "request_unanswered", vec![held], next)
+        .await;
+    assert!(readings.try_recv().is_err(), "read again");
+    assert_eq!(host.returned(), Some(FX.approvals.prompt.as_str()));
+    host.shutdown().await;
+}
+
+/// The step that waited is gone, so nothing needs the reading until the next one, which has it made
+/// afresh.
+#[tokio::test]
+async fn a_failed_reading_no_step_waits_for_does_not_stop_the_task() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("write", call("workspace_write"));
+    let first = next_call(&mut readings).await;
+    // The runtime gives the call up.
+    waiting.abort();
+    let left = async { while host.permissions().await.is_empty() {} };
+    timeout(TIMING.timeout(), left)
+        .await
+        .expect("the step left");
+    drop(first);
+    host.wait_logged("could not read what was asked in this turn")
+        .await;
+    let waiting = hook.ask("again", call("workspace_write"));
+    drop(next_call(&mut readings).await);
+    let nothing = neutral_intent()(&FX.approvals.prompt).await.unwrap();
+    next_call(&mut readings).await.send(nothing).unwrap();
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
 }
 
 #[tokio::test]
@@ -644,10 +790,6 @@ async fn a_request_that_cannot_be_built_stops_the_task_and_returns_my_text() {
     host.ended_unchecked(&fixture, &chat, "request", held.into(), next)
         .await;
     assert!(readings.try_recv().is_err(), "read again");
-    let returned = host.seen.iter().find_map(|e| match e {
-        Event::TurnFailed { returned, .. } => returned.clone(),
-        _ => None,
-    });
-    assert_eq!(returned.as_ref(), Some(&FX.approvals.prompt));
+    assert_eq!(host.returned(), Some(FX.approvals.prompt.as_str()));
     host.shutdown().await;
 }

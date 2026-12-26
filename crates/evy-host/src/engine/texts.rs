@@ -113,8 +113,10 @@ pub(super) struct Unchecked {
     pub inputs: String,
     pub page: String,
     pub page_in_time: String,
-    /// With the message given back.
+    /// With the message given back, as is the next.
     pub request: String,
+    /// The model itself did not answer.
+    pub request_unanswered: String,
     /// Why no step can be checked any more, with `{reason}`.
     pub failed_twice: String,
 }

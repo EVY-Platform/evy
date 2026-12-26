@@ -66,22 +66,49 @@ impl EngineParts {
     /// page's address (without query or fragment) and title in, a subject word out (`None`: the
     /// naming fails).
     #[must_use]
-    pub fn with_page_script(self, script: PageScript) -> Self {
-        self.with_page_namer(Arc::new(ScriptedPages(script)))
+    pub fn with_page_script(mut self, script: PageScript) -> Self {
+        self.pages = Arc::new(ScriptedPages(script));
+        self
     }
 
     /// Answer intent extraction from a script instead of a model, for tests: the owner's text
-    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    /// in, the extractor's JSON out (`None`: extraction fails).
     #[must_use]
-    pub fn with_intent_script(self, script: IntentScript) -> Self {
-        self.with_intent(Arc::new(Scripted(script)))
+    pub fn with_intent_script(mut self, script: IntentScript) -> Self {
+        self.intent = Arc::new(Scripted(script));
+        self
     }
 
     /// Answer whether a message sent during a task is about it from a script instead of a model,
     /// for tests.
     #[must_use]
-    pub fn with_steer_script(self, script: SteerScript) -> Self {
-        self.with_steer_reader(Arc::new(script))
+    pub fn with_steer_script(mut self, script: SteerScript) -> Self {
+        self.steer = Arc::new(script);
+        self
+    }
+}
+
+/// A local model that does not answer.
+pub(crate) struct Unanswered;
+
+#[async_trait]
+impl IntentExtractor for Unanswered {
+    async fn extract(&self, _message: String) -> Result<Candidates, Failure> {
+        Err(Failure::Unreachable)
+    }
+}
+
+#[async_trait]
+impl PageNamer for Unanswered {
+    async fn name(&self, _page: PageQuestion) -> Result<String, Failure> {
+        Err(Failure::Unreachable)
+    }
+}
+
+#[async_trait]
+impl SteerReader for Unanswered {
+    async fn read(&self, _question: SteerQuestion) -> SteerReading {
+        Err(Failure::Unreachable).into()
     }
 }
 

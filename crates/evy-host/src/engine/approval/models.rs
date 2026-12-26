@@ -5,13 +5,14 @@
 
 use std::sync::Arc;
 
+use super::reading::{Intent, Reading};
 use super::unchecked::{CLASSIFIER, Unmade};
-use super::{Classified, Intent, Naming, OpState, Score};
+use super::{Approvals, Classified, Naming, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
 use crate::engine::facts::{self, PageQuery};
-use crate::engine::intent::{Candidates, Failure, coverage};
+use crate::engine::intent::{Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
 use crate::engine::texts::TEXT;
@@ -19,6 +20,16 @@ use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
 use tokio::time::Instant;
+
+impl Approvals {
+    /// When the first of the steps not decided yet runs out of time. `None`: no step waits.
+    fn held_until(&self) -> Option<Instant> {
+        (self.ops.iter())
+            .filter(|entry| matches!(entry.state, OpState::Held))
+            .map(|entry| entry.deadline)
+            .min()
+    }
+}
 
 impl Core {
     /// Keep what the owner wrote in the interactive turn, to read when its first native step
@@ -44,13 +55,12 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        approvals.extraction = None;
         let consumed = std::mem::take(&mut approvals.consumed);
         if let Intent::Ready { candidates, .. } = &approvals.intent {
             let spent = (consumed.iter()).filter_map(|at| candidates.requests.get(*at));
             approvals.spent.extend(spent.cloned());
         }
-        let steps_wait = (approvals.ops.iter()).any(|op| matches!(op.state, OpState::Held));
+        let steps_wait = approvals.held_until().is_some();
         self.defer_intent(text);
         if steps_wait {
             self.begin_intent();
@@ -58,89 +68,96 @@ impl Core {
         }
     }
 
-    /// Start extracting what the owner asked for, off the loop, at the turn's first native step. Later
-    /// steps find it started.
-    ///
-    /// The turn's steps wait until extraction answers or its timeout passes. A verified match
-    /// may cover a requested step once and a matched prohibition denies it. A request that cannot be
-    /// built stops the task ([`Core::refuse_unchecked`]); any other failure leaves ordinary policy in
-    /// force. The call is cancelled when the turn is retired, and a result
-    /// that arrives afterwards is ignored.
+    /// Start extracting what the owner asked for at the turn's first native step. Later steps find it
+    /// started.
     pub(super) fn begin_intent(&mut self) {
+        if let Some(turn) = self.turn.as_ref()
+            && let Intent::Deferred(text) = &turn.approvals.intent
+        {
+            self.start_reading(text.clone(), 1);
+        }
+    }
+
+    /// Extract what the owner asked for in `text`, off the loop, for the `attempt`th time.
+    ///
+    /// The turn's steps wait until extraction answers or its timeout passes. A verified match may
+    /// cover a requested step once and a matched prohibition denies it.
+    fn start_reading(&mut self, text: String, attempt: u32) {
         let conn_id = self.conn().map(|conn| conn.id());
         let timeout = self.config.settings.engine().intent.timeout;
         let extractor = self.approvals.intent.clone();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Intent::Deferred(text) = &turn.approvals.intent else {
-            return;
-        };
-        let text = text.clone();
+        turn.approvals.readings += 1;
+        let number = turn.approvals.readings;
         let generation = turn.generation;
-        let message = move |result| TaskMsg::Intent {
-            generation,
-            conn_id,
-            result,
+        let answer = move |result| {
+            TaskMsg::Intent(Reading {
+                generation,
+                conn_id,
+                number,
+                result,
+            })
         };
+        let asked = text.clone();
         let task = self.spawn_task(
             async move {
-                let result =
-                    match tokio::time::timeout(timeout, extractor.extract(text.clone())).await {
-                        Ok(Ok(candidates)) => Ok((text, candidates)),
-                        Ok(Err(failure)) => Err(failure),
-                        Err(_) => Err(Failure::Timeout),
-                    };
-                message(result)
+                let read = tokio::time::timeout(timeout, extractor.extract(asked)).await;
+                answer(read.unwrap_or(Err(Failure::Timeout)))
             },
-            move |_| message(Err(Failure::Unreachable)),
+            move |_| answer(Err(Failure::Unreachable)),
         );
-        let turn = self
-            .turn
-            .as_mut()
-            .expect("intent starts with an admitted turn");
-        turn.approvals.extraction = Some(AbortOnDrop(task));
-        turn.approvals.intent = Intent::Pending;
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.intent = Intent::Pending {
+                text,
+                attempt,
+                number,
+                _extraction: AbortOnDrop(task),
+            };
+        }
     }
 
-    pub(in crate::engine) fn on_intent(
-        &mut self,
-        generation: u64,
-        conn_id: Option<u64>,
-        result: Result<(String, Candidates), Failure>,
-    ) {
-        let log = self.log.clone();
-        let Some(turn) = self.turn_of(generation, conn_id) else {
+    /// The local model answered what the owner asked for. An answer for another turn or an earlier
+    /// reading is dropped. After a failure the message is read once more, if that can end before the
+    /// deadline of every step that waits; otherwise no step runs unread ([`Core::refuse_unchecked`]). A
+    /// request that cannot be built would fail again, so it is not tried again.
+    pub(in crate::engine) fn on_intent(&mut self, answer: Reading) {
+        let retry_ends = self.clock.now() + self.config.settings.engine().intent.timeout;
+        let Some(turn) = self.turn_of(answer.generation, answer.conn_id) else {
             return;
         };
-        if turn.approvals.extraction.take().is_none() {
+        let approvals = &mut turn.approvals;
+        let Some((text, attempt)) = approvals.intent.answered(answer.number) else {
             return;
-        }
-        let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
-            Ok(()) => Ok((text, candidates)),
-            Err(_) => Err(Failure::InvalidEvidence),
+        };
+        let checked = answer.result.and_then(|candidates| {
+            (candidates.validate(&text))
+                .map(|()| candidates)
+                .map_err(|_invalid| Failure::InvalidEvidence)
         });
-        turn.approvals.intent = match checked {
-            Ok((text, candidates)) => {
-                turn.approvals.consumed = coverage::spent_in(&candidates, &turn.approvals.spent);
-                Intent::Ready { text, candidates }
+        let failure = match checked {
+            Ok(candidates) => {
+                approvals.consumed = coverage::spent_in(&candidates, &approvals.spent);
+                approvals.intent = Intent::Ready { text, candidates };
+                return self.decide_waiting();
             }
-            Err(failure @ Failure::OversizedRequest) => {
-                return self.refuse_unchecked(Unmade::Request, failure.into());
-            }
-            Err(reason) => {
-                // Only the reason code: never the owner's text or the model's reply.
-                log.info(
-                    Component::Engine,
-                    format!(
-                        "could not read what was asked in this turn ({reason}); ordinary \
-                         permission checks apply"
-                    ),
-                );
-                Intent::None
-            }
+            Err(failure) => failure,
         };
-        self.decide_waiting();
+        let held_until = approvals.held_until();
+        // Only the reason code: never the owner's text or the model's reply.
+        self.log.info(
+            Component::Engine,
+            format!("could not read what was asked in this turn ({failure})"),
+        );
+        // With no step left waiting, the next one has the message read.
+        let Some(deadline) = held_until else {
+            return;
+        };
+        if attempt > 1 || failure == Failure::OversizedRequest || retry_ends > deadline {
+            return self.refuse_unchecked(Unmade::Request, failure.into());
+        }
+        self.start_reading(text, attempt + 1);
     }
 
     /// Decides every step that waits for nothing more.
@@ -165,7 +182,7 @@ impl Core {
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        if matches!(turn.approvals.intent, Intent::Pending) {
+        if matches!(turn.approvals.intent, Intent::Pending { .. }) {
             return;
         }
         let wanted: Vec<(PageQuery, Instant)> = (turn.approvals.ops.iter())

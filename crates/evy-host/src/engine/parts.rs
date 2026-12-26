@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 
 use super::clock::Clock;
 use super::history::Gate;
+use super::intent::ollama::OllamaExtractor;
 use super::intent::steer::SteerReader;
-use super::intent::{self, IntentExtractor, PageNamer};
+use super::intent::{IntentExtractor, PageNamer};
 use crate::config::HostConfig;
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
@@ -67,10 +68,23 @@ pub(super) enum ClassifierSource {
 }
 
 impl EngineParts {
+    /// Parts whose local models answer nothing, for tests: a test scripts the answers it needs.
+    #[cfg(feature = "test-support")]
     pub fn new(
         adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
+    ) -> Self {
+        let local = Arc::new(super::scripts::Unanswered);
+        Self::with_local_model(adapters, model, sync, local)
+    }
+
+    /// `local` reads what I ask for, names web pages and reads the messages sent during a task.
+    fn with_local_model<M: IntentExtractor + PageNamer + SteerReader + 'static>(
+        adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+        model: Arc<dyn ModelManager>,
+        sync: SyncConfig,
+        local: Arc<M>,
     ) -> Self {
         EngineParts {
             adapters,
@@ -79,9 +93,9 @@ impl EngineParts {
             tools: None,
             hooks: EngineHooks::default(),
             clock: Clock::system(),
-            intent: Arc::new(intent::Unavailable),
-            pages: Arc::new(intent::Unavailable),
-            steer: Arc::new(intent::Unavailable),
+            intent: local.clone(),
+            pages: local.clone(),
+            steer: local,
             classifier: ClassifierSource::Packaged,
         }
     }
@@ -131,30 +145,15 @@ impl EngineParts {
         // The one place the intent extractor, the page namer and the steer reader are chosen: the
         // agent's model on the Ollama on this machine only. Extraction runs once per interactive
         // turn that uses a native tool, and again after each message that joins the turn; naming
-        // once per site a browser step opens; the steer reader once per message sent during a task.
-        let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        Ok(EngineParts::new(adapters, Arc::new(model), sync).with_local_model(local))
-    }
-
-    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
-        self.pages = pages;
-        self
-    }
-
-    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
-        self.with_intent(local.clone())
-            .with_page_namer(local.clone())
-            .with_steer_reader(local)
-    }
-
-    pub(crate) fn with_steer_reader(mut self, steer: Arc<dyn SteerReader>) -> Self {
-        self.steer = steer;
-        self
-    }
-
-    pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
-        self.intent = intent;
-        self
+        // once per site a browser step opens; both once more after a failure. The steer reader runs
+        // once per message sent during a task.
+        let local = Arc::new(OllamaExtractor::new(&config.settings));
+        Ok(Self::with_local_model(
+            adapters,
+            Arc::new(model),
+            sync,
+            local,
+        ))
     }
 }
 

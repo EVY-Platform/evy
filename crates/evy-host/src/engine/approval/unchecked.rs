@@ -18,13 +18,13 @@ pub(super) enum Unmade {
     Page,
     /// Its page's subject, before the step's deadline.
     PageInTime,
-    /// The reading of my request.
+    /// The reading of my request, after a second try or before the step's deadline.
     Request,
 }
 
 impl Unmade {
     /// What the chat says of the task that ended.
-    pub(super) fn told(self) -> &'static str {
+    pub(super) fn told(self, cause: Cause) -> &'static str {
         let texts = &TEXT.unchecked;
         match self {
             Unmade::Score => &texts.score,
@@ -33,7 +33,10 @@ impl Unmade {
             Unmade::Inputs => &texts.inputs,
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
-            Unmade::Request => &texts.request,
+            Unmade::Request => match cause {
+                Cause::Prerequisite(_) => &texts.request_unanswered,
+                Cause::Unusable => &texts.request,
+            },
         }
     }
 }

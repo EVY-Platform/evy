@@ -124,6 +124,7 @@
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
+    "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box.",
     "failed_twice": "the step checker failed twice ({reason}). Start EVY again."
   },
   "own_stops": {

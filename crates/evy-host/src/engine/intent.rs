@@ -7,9 +7,8 @@
 //! candidates are parsed strictly (no extra fields, no unsupported kinds) and every quoted piece
 //! of evidence must occur in the owner's own text, outside anything the owner merely quoted.
 //!
-//! A missing, failed or late extraction supplies no candidates, and so no coverage: the ordinary
-//! permission rules then decide ([`Unavailable`] is that case as an extractor). The real
-//! extractor is [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama per turn.
+//! A step whose turn could not be read does not run. The extractor is
+//! [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama for each reading.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
@@ -155,17 +154,6 @@ pub(crate) trait IntentExtractor: Send + Sync {
     async fn extract(&self, message: String) -> Result<Candidates, Failure>;
 }
 
-/// No local extractor: every turn gets no candidates, so nothing is covered by inference.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Unavailable;
-
-#[async_trait]
-impl IntentExtractor for Unavailable {
-    async fn extract(&self, _message: String) -> Result<Candidates, Failure> {
-        Ok(Candidates::default())
-    }
-}
-
 /// A web page whose subject EVY asks the local model for: its address (without query or
 /// fragment) and, when EVY knows it, its title. Neither is ever logged.
 #[derive(Clone, PartialEq, Eq)]
@@ -187,13 +175,6 @@ impl std::fmt::Debug for PageQuestion {
 #[async_trait]
 pub(crate) trait PageNamer: Send + Sync {
     async fn name(&self, page: PageQuestion) -> Result<String, Failure>;
-}
-
-#[async_trait]
-impl PageNamer for Unavailable {
-    async fn name(&self, _page: PageQuestion) -> Result<String, Failure> {
-        Err(Failure::Unreachable)
-    }
 }
 
 /// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
