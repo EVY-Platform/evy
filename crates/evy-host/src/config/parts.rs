@@ -30,7 +30,7 @@ pub struct Part {
     pub required: Required,
     /// The parts whose checks have to pass before its own starts.
     pub needs: Vec<PartId>,
-    /// `None` only for a part that opens as EVY starts.
+    /// `None` only for a part of EVY itself, which says how it is.
     #[serde(default)]
     pub quick: Option<Quick>,
     pub full: Full,
@@ -50,13 +50,10 @@ wire_enum! {
     }
 }
 
-/// A look that only reads.
+/// The look that goes with the full check: it only reads.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quick {
-    pub look: Look,
-    /// Empty when nothing is waited for.
-    #[serde(default)]
     pub limit: Vec<Limit>,
 }
 
@@ -71,21 +68,7 @@ pub struct Full {
 }
 
 wire_enum! {
-    /// The quick looks the host has.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Look {
-        /// Its program is where it was found, and the server answers.
-        OllamaAnswers => "ollama_answers",
-        /// The server lists the model.
-        ModelListed => "model_listed",
-        ClassifierState => "classifier_state",
-        /// Its program is where it was found, and it runs.
-        AgentProgram => "agent_program",
-    }
-}
-
-wire_enum! {
-    /// The full checks the host has.
+    /// The full checks the host has. Each but EVY's own has a quick look.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Check {
         /// EVY started: a part that does not open stops the start.
@@ -111,6 +94,13 @@ wire_enum! {
         /// A server that sends nothing for this long is stalled.
         ServerStalls => "model.pull_idle_timeout_ms",
         ModelAnswers => "page_subject.timeout_ms",
+    }
+}
+
+impl Check {
+    /// It is of a part of EVY itself, which says how it is at any time.
+    fn is_evys_own(self) -> bool {
+        matches!(self, Check::Start | Check::Classifier)
     }
 }
 
@@ -152,7 +142,7 @@ pub fn parse(text: &str) -> Result<Vec<Part>> {
             FixKind::TellMe.as_str()
         );
         ensure!(
-            part.quick.is_some() || part.full.check == Check::Start,
+            part.quick.is_some() || part.full.check.is_evys_own(),
             "{id} has no quick look"
         );
     }
@@ -230,12 +220,16 @@ mod tests {
     fn every_packaged_part_has_a_check() {
         let settings = Settings::defaults();
         for part in packaged() {
-            let own = part.full.check != Check::Start;
-            assert_eq!(part.quick.is_some(), own, "{:?}", part.id);
-            // The classifier's load is the one check that runs in EVY itself.
-            let waits = own && part.full.check != Check::Classifier;
-            let limit = Limit::total(&part.full.limit, &settings);
-            assert_eq!(!limit.is_zero(), waits, "{:?}", part.id);
+            let waits = !part.full.check.is_evys_own();
+            assert_eq!(part.quick.is_some(), waits, "{:?}", part.id);
+            let limits = [
+                Some(&part.full.limit),
+                part.quick.as_ref().map(|q| &q.limit),
+            ];
+            for limit in limits.into_iter().flatten() {
+                let limit = Limit::total(limit, &settings);
+                assert_eq!(!limit.is_zero(), waits, "{:?}", part.id);
+            }
         }
         assert_refused("has no quick look");
         assert_refused("unknown variant");

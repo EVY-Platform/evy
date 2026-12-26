@@ -189,26 +189,6 @@
       ]
     },
     {
-      "why": "unknown variant `guess`",
-      "list": [
-        {
-          "id": "sync",
-          "name": "sync",
-          "required": "always",
-          "needs": [],
-          "full": {
-            "check": "start"
-          },
-          "fixes": [
-            "tell_me"
-          ],
-          "quick": {
-            "look": "guess"
-          }
-        }
-      ]
-    },
-    {
       "why": "unknown variant `guess_ms`",
       "list": [
         {
@@ -223,7 +203,6 @@
             "tell_me"
           ],
           "quick": {
-            "look": "model_listed",
             "limit": [
               "guess_ms"
             ]

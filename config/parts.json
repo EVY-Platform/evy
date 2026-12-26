@@ -65,7 +65,6 @@
     "required": "model_on_this_computer",
     "needs": [],
     "quick": {
-      "look": "ollama_answers",
       "limit": [
         "model.request_timeout_ms"
       ]
@@ -92,7 +91,6 @@
       "ollama"
     ],
     "quick": {
-      "look": "model_listed",
       "limit": [
         "model.request_timeout_ms"
       ]
@@ -116,9 +114,6 @@
     "name": "the part that checks each step",
     "required": "always",
     "needs": [],
-    "quick": {
-      "look": "classifier_state"
-    },
     "full": {
       "check": "classifier"
     },
@@ -134,7 +129,6 @@
     "required": "agent_in_use",
     "needs": [],
     "quick": {
-      "look": "agent_program",
       "limit": [
         "install.check_timeout_ms"
       ]
@@ -160,7 +154,6 @@
     "required": "agent_in_use",
     "needs": [],
     "quick": {
-      "look": "agent_program",
       "limit": [
         "install.check_timeout_ms"
       ]
