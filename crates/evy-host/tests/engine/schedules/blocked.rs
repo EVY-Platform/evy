@@ -4,7 +4,7 @@
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::log::LogSink;
 use evy_host::model::NoopModelManager;
-use evy_host::sync::SyncService;
+use evy_host::sync::{SchedulerOffer, SyncService};
 
 use super::*;
 use crate::pausing::Model;
@@ -192,8 +192,9 @@ async fn a_blocked_host_shows_no_missed_run() {
     host.shutdown().await;
 }
 
+/// A look at the runs that read nothing must not find that nothing ran.
 #[tokio::test]
-async fn a_failed_schedule_read_blocks_and_offers_nothing() {
+async fn a_failed_schedule_read_stops_evy_and_offers_nothing() {
     let (fixture, model, mut host) = alone().await;
     host.blocked_by(&model).await;
     comes_due(&host);
@@ -422,6 +423,12 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
     wait_until("A has B's turn", || pair.a.turn_ids(chat).len() == 1).await;
     pair.a.stands(2).await;
     assert_eq!(pair.a.snap().messages, []);
+    // Nothing was asked in its place while B's run was on its way.
+    let closed = EvyMessage {
+        open: false,
+        ..question
+    };
+    assert_eq!(pair.a.store.messages_of(chat).unwrap(), [closed]);
     assert_eq!(pair.a.store.turn_rows(chat).unwrap()[0].origin, id_b);
     pair.a.shutdown().await;
     assert!(!pair.a.started_a_run());
@@ -434,21 +441,83 @@ async fn restart(pair: &Pair, opts: Opts) -> Host {
     Host::ready(&pair.dir_b, &pair.fakes_b, opts).await
 }
 
-/// It can have run it, and has not said so yet.
+/// The offer that A, able to run schedules, made after the one of `last`, once `b` has it.
+async fn offered(b: &SyncService, last: &str) -> (String, SchedulerOffer) {
+    let offer = || {
+        let mut offers = b.scheduler_peers().into_iter();
+        offers.find_map(|(a, offer)| Some((a, offer?)))
+    };
+    let new =
+        |(_, offer): &(String, SchedulerOffer)| offer.rank.is_some() && offer.generation != last;
+    wait_until("A's offer is with B", || offer().as_ref().is_some_and(new)).await;
+    offer().unwrap()
+}
+
+/// `b`, which only connected, says that it has `offer` of `a`: what it ran is with `a` by then.
+fn answers(b: &SyncService, (a, offer): &(String, SchedulerOffer)) {
+    b.advertise_scheduler(SchedulerOffer {
+        generation: new_id(),
+        seen: BTreeMap::from([(a.clone(), offer.generation.clone())]),
+        ..SchedulerOffer::default()
+    });
+}
+
+/// What a computer said before the fix tells nothing of what it ran since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_answer_waits_for_a_computer_that_connected_since_the_question() {
-    let mut pair = pair_with(looked_at_by_hand).await;
+async fn a_question_waits_for_an_answer_made_since_the_fix() {
+    let waits = |s: &HostSnapshot| s.schedule_rank == ScheduleRank::WaitingForPeers;
+    let mut pair = pair().await;
     pair.lose_b().await;
-    let first = now_ms() - FX.scheduling.missed.extra_ms;
-    schedule_for(&pair.a, Frequency::Once, first, first);
-    pair.a.clock.advance(an_hour());
-    let question = asked(&mut pair.a).await;
+    pair.a.stands(1).await;
     let b = pair.b_only_connects().await;
-    pair.a.send(answer(&question, "run"));
-    pair.a
-        .wait_snap("the question is closed", |s| s.messages.is_empty())
-        .await;
-    assert_eq!(pair.a.store.runs().unwrap(), []);
+    pair.a.wait_snap("A waits for B", waits).await;
+    let before = offered(&b, "").await;
+    answers(&b, &before);
+    pair.a.stands(1).await;
+
+    pair.a.blocked_by(&pair.model_a).await;
+    let schedule = comes_due(&pair.a);
+    pair.a.fixed_by(&pair.model_a).await;
+    // A looked at the schedules, and B has answered only the offer from before.
+    let waiting = pair.a.wait_snap("A waits for B again", waits).await;
+    assert_eq!(waiting.messages, []);
+    answers(&b, &offered(&b, &before.1.generation).await);
+    let question = asked(&mut pair.a).await;
+    assert_eq!(question.subject, schedule.version);
+    let none_ran = &REPAIR_TEXT.missed_run.none_ran.one;
+    assert!(question.text.ends_with(none_ran), "{}", question.text);
     b.shutdown().await;
     pair.a.shutdown().await;
+}
+
+/// It can have run it, and has not said so yet: EVY takes the question back when it next looks at the
+/// schedules, or when I answer before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_waits_for_a_computer_that_connected_since_it_was_asked() {
+    for answered in [false, true] {
+        let mut pair = pair_with(looked_at_by_hand).await;
+        pair.lose_b().await;
+        let first = now_ms() - FX.scheduling.missed.extra_ms;
+        let chat = schedule_for(&pair.a, Frequency::Once, first, first).conversation_id;
+        pair.a.clock.advance(an_hour());
+        let question = asked(&mut pair.a).await;
+        let b = pair.b_only_connects().await;
+        if answered {
+            pair.a.send(answer(&question, "run"));
+        } else {
+            pair.a.clock.advance(an_hour());
+        }
+        pair.a
+            .wait_snap("the question is closed", |s| s.messages.is_empty())
+            .await;
+        assert_eq!(pair.a.store.runs().unwrap(), []);
+        // Nothing was said meanwhile of what that computer ran.
+        let closed = EvyMessage {
+            open: false,
+            ..question
+        };
+        assert_eq!(pair.a.store.messages_of(&chat).unwrap(), [closed]);
+        b.shutdown().await;
+        pair.a.shutdown().await;
+    }
 }
