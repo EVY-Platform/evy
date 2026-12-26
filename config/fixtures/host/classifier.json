@@ -2,6 +2,8 @@
   "settings": {
     "valid": {
       "library": "native",
+      "program": "program",
+      "start_timeout_ms": 50,
       "timeout_ms": 50,
       "queue": 1
     },
@@ -10,6 +12,18 @@
         "why": "an empty library path",
         "set": {
           "library": ""
+        }
+      },
+      {
+        "why": "no program",
+        "set": {
+          "program": ""
+        }
+      },
+      {
+        "why": "no time to start",
+        "set": {
+          "start_timeout_ms": 0
         }
       },
       {

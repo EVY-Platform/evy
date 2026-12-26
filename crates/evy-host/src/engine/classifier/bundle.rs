@@ -340,7 +340,7 @@ pub(super) struct VerifiedBundle {
     /// One per head, in [`Head::ALL`] order.
     pub policies: Vec<HeadPolicy>,
     pub golden: Vec<Golden>,
-    /// Checked model bytes, one per head. Taken by the worker once loaded.
+    /// Checked model bytes, one per head. Dropped once they are loaded.
     pub models: Vec<Vec<u8>>,
 }
 

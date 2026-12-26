@@ -68,8 +68,9 @@ pub struct EngineParts {
 }
 
 pub(super) enum ClassifierSource {
-    /// The packaged bundle and the pinned native library, loaded off the loop at startup. The library
-    /// comes from `HostConfig::classifier_library`, else the data directory.
+    /// The program `evy-classifier` with the pinned native library, started off the loop. The program
+    /// comes from `HostConfig::classifier_program`, else from beside EVY's own, and the library from
+    /// `HostConfig::classifier_library`, else the data directory.
     Packaged,
     #[cfg(feature = "test-support")]
     Ready(Arc<dyn super::classifier::Score>),

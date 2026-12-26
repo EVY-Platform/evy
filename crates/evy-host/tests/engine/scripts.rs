@@ -31,7 +31,7 @@ pub(super) fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
 pub(super) enum TestClassifier {
     Scripted(ClassifierScript),
     Starting(ClassifierStart),
-    /// The packaged one, with the native library from this folder.
+    /// The program EVY starts, with the native library from this folder.
     Packaged(PathBuf),
 }
 
@@ -42,6 +42,7 @@ impl TestClassifier {
             TestClassifier::Starting(start) => parts.with_classifier_start(start),
             TestClassifier::Packaged(library) => {
                 config.classifier_library = Some(library);
+                config.classifier_program = Some(env!("CARGO_BIN_EXE_evy-classifier").into());
                 parts
             }
         }

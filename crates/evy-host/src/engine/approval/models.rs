@@ -11,6 +11,7 @@ use super::{Approvals, Classified, Naming, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
+use crate::engine::classifier::Classifier;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};
@@ -368,22 +369,22 @@ impl Core {
                 let settings = self.config.settings.classifier().clone();
                 let library_dir = (self.config.classifier_library.clone())
                     .unwrap_or_else(|| settings.library_dir(&self.config.data_dir));
+                let program = (self.config.classifier_program.clone())
+                    .map_or_else(|| settings.beside_evy(), Ok);
                 self.snap.classifier = ClassifierStatus::Starting;
                 self.spawn_task(
                     async move {
-                        let loaded = tokio::task::spawn_blocking(move || {
-                            classifier::start(&settings, &library_dir)
-                        })
-                        .await;
-                        let result = match loaded {
-                            Ok(Ok(classifier)) => {
-                                let description = classifier.describe();
-                                let scorer: Arc<dyn classifier::Score> = Arc::new(classifier);
-                                Ok((scorer, description))
-                            }
-                            Ok(Err(e)) => Err(e.to_string()),
-                            Err(e) => Err(format!("loading stopped: {e}")),
+                        let started = async {
+                            let program = program.map_err(|e| format!("{e:#}"))?;
+                            Classifier::start(&settings, program, &library_dir)
+                                .await
+                                .map_err(|e| e.to_string())
                         };
+                        let result = started.await.map(|classifier| {
+                            let description = classifier.describe();
+                            let scorer: Arc<dyn classifier::Score> = Arc::new(classifier);
+                            (scorer, description)
+                        });
                         TaskMsg::ClassifierStarted { result }
                     },
                     |panic| TaskMsg::ClassifierStarted {
@@ -465,7 +466,7 @@ impl Core {
             .expect("a step is held only while the classifier works");
         let generation = turn.generation;
         let inputs = entry.inputs.clone();
-        let timeout = self.config.settings.classifier().timeout;
+        let timeout = scorer.limit(self.config.settings.classifier());
         let operation = id.to_owned();
         let answer = move |result| {
             TaskMsg::Classified(Classified {
@@ -505,7 +506,10 @@ impl Core {
             attempt,
             result,
         } = answer;
-        let retry_ends = self.clock.now() + self.config.settings.classifier().timeout;
+        let settings = self.config.settings.classifier();
+        let limit = (self.approvals.classifier.as_ref())
+            .map_or(settings.timeout, |scorer| scorer.limit(settings));
+        let retry_ends = self.clock.now() + limit;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };

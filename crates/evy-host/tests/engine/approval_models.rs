@@ -4,6 +4,9 @@ use evy_contracts::parts::{PartHealth, REPAIR_TEXT};
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
+#[path = "approval_models/program.rs"]
+mod program;
+
 use super::pausing::breakable;
 use super::steer::reader;
 use super::waiting::message;
@@ -908,11 +911,16 @@ async fn time_spent_queued_counts_against_the_call() {
     host.shutdown().await;
 }
 
+/// Where `scripts/fetch-classifier.sh` put the native library.
+fn real_library() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir)
+}
+
 /// The packaged bundle and the pinned library load at startup, off the engine loop.
 #[tokio::test]
 async fn classifier_packaged_loads_and_scores_ordinary_work() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let library = fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir);
+    let library = real_library();
     let opts = Opts {
         classifier: TestClassifier::Packaged(library.clone()),
         ..Opts::default()

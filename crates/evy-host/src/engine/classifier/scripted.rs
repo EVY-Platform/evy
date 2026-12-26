@@ -1,0 +1,142 @@
+//! A program `evy-classifier` that misbehaves as a test's script says. The script stands where the native
+//! library should be, and names the real one, which scores whatever the script leaves alone.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use rustix::process::test_kill_process;
+use serde::{Deserialize, Serialize};
+
+use super::bundle::{self, CONTRACT};
+use super::heads::{Head, LoadError, Scorer};
+use super::{Loaded, native};
+use crate::process_group::raw_pid;
+
+/// How one start of the program goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Works,
+    /// It never says that it is ready.
+    HangsStarting,
+    /// It is ready, and never answers.
+    HangsScoring,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Script {
+    library: PathBuf,
+    /// One for each start, the last for all that follow.
+    starts: Vec<Start>,
+}
+
+/// One start of the program, as it noted it itself.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Started {
+    pub pid: u32,
+    /// The programs started before it that were not over yet.
+    pub beside: Vec<u32>,
+}
+
+impl Script {
+    /// Puts a script into `folder`, where the classifier looks for its library. `real` holds the real one.
+    pub fn install(folder: &Path, real: &Path, starts: &[Start]) -> io::Result<()> {
+        let file = &CONTRACT.this_library().map_err(io::Error::other)?.file;
+        let script = Script {
+            library: real.join(file),
+            starts: starts.to_vec(),
+        };
+        std::fs::write(folder.join(file), serde_json::to_vec(&script)?)
+    }
+
+    /// Every start of the program with the script in `folder`, in order.
+    pub fn started(folder: &Path) -> io::Result<Vec<Started>> {
+        let file = &CONTRACT.this_library().map_err(io::Error::other)?.file;
+        notes(&folder.join(file))
+    }
+
+    /// The script at `path`. `None`: there is a real library there, or nothing.
+    pub(super) fn read(path: &Path) -> io::Result<Option<Script>> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut first = [0];
+        if file.read(&mut first)? == 0 || first != *b"{" {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&std::fs::read(path)?)?))
+    }
+
+    /// Notes this start beside the script at `path`, and goes as the script says.
+    pub(super) fn load(self, path: &Path) -> io::Result<Result<Loaded<impl Scorer>, LoadError>> {
+        let before = notes(path)?;
+        let start = (self.starts.get(before.len()).or(self.starts.last()))
+            .copied()
+            .ok_or_else(|| io::Error::other("a script without a start"))?;
+        let alive = |pid: &u32| raw_pid(*pid).is_some_and(|pid| test_kill_process(pid).is_ok());
+        let started = Started {
+            pid: std::process::id(),
+            beside: before.iter().map(|b| b.pid).filter(alive).collect(),
+        };
+        let mut note = serde_json::to_vec(&started)?;
+        note.push(b'\n');
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(notes_of(path))?;
+        log.write_all(&note)?;
+        if start == Start::HangsStarting {
+            hang();
+        }
+        Ok(bundle::embedded().and_then(|bundle| {
+            Loaded::new(bundle, |bundle| {
+                Ok(Scripted {
+                    models: native::Models::load(&self.library, bundle)?,
+                    hangs: start == Start::HangsScoring,
+                })
+            })
+        }))
+    }
+}
+
+fn notes_of(script: &Path) -> PathBuf {
+    script.with_extension("started")
+}
+
+fn notes(script: &Path) -> io::Result<Vec<Started>> {
+    let text = match std::fs::read_to_string(notes_of(script)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    (text.lines())
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
+/// As a native call that never returns: only a signal ends it.
+fn hang() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+struct Scripted {
+    models: native::Models,
+    hangs: bool,
+}
+
+impl Scorer for Scripted {
+    fn raw(&mut self, head: Head, batch: &[Vec<String>]) -> Result<Vec<f64>, String> {
+        // The golden vectors come in one batch, a step alone.
+        if self.hangs && batch.len() == 1 {
+            hang();
+        }
+        self.models.raw(head, batch)
+    }
+}

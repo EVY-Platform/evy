@@ -4,7 +4,7 @@
 //!
 //! The file's digest must be one the classifier contract pins before it is opened. Only the
 //! handful of calls the classifier needs are resolved. Every handle is created, used and deleted
-//! on the classifier worker: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
+//! on one thread of the classifier's program: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
 //! and the compiler keeps it on that thread. The library stays loaded for the life of the
 //! process (the function pointers must never outlive it).
 
@@ -167,7 +167,7 @@ struct Calcer {
     classes: usize,
 }
 
-/// Every head's model, owned by the worker thread.
+/// Every head's model, owned by the thread that loaded them.
 pub(super) struct Models {
     api: Api,
     calcers: Vec<Calcer>,
@@ -326,10 +326,11 @@ impl Scorer for Models {
 mod tests {
     use serde_json::Value;
 
+    use super::Models;
     use crate::digest::sha256_hex;
     use crate::engine::classifier::bundle::tests::{edit_manifest, synthetic};
     use crate::engine::classifier::bundle::{self, Files, model_file};
-    use crate::engine::classifier::tests::{read_bundle, real_bundle, real_library, settings};
+    use crate::engine::classifier::tests::{read_bundle, real_bundle, real_library};
     use crate::engine::classifier::*;
 
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
@@ -345,10 +346,10 @@ mod tests {
     }
 
     /// The bundle under test, after `edit` changes its files, on the real library.
-    fn load(edit: impl FnOnce(&mut Files<Vec<u8>>)) -> Result<Classifier, LoadError> {
+    fn load(edit: impl FnOnce(&mut Files<Vec<u8>>)) -> Result<Loaded<Models>, LoadError> {
         let mut files = read_bundle(&real_bundle());
         edit(&mut files);
-        Classifier::load(&settings(), bundle::verify(&files)?, &real_library())
+        Loaded::native(bundle::verify(&files)?, &real_library())
     }
 
     /// Loading already checked every golden vector's scores and decisions against the export
@@ -356,23 +357,26 @@ mod tests {
     #[test]
     fn classifier_golden_vectors_match_python() {
         let classifier = load(|_| {}).unwrap();
-        println!("{}", classifier.describe());
+        println!("{}", classifier.parity.describe());
         let verified = bundle::verify(&read_bundle(&real_bundle())).unwrap();
         assert!(!verified.golden.is_empty());
-        assert_eq!(classifier.parity().vectors, verified.golden.len());
+        assert_eq!(classifier.parity.vectors, verified.golden.len());
     }
 
     #[test]
     fn classifier_refuses_swapped_model_files() {
-        let result = load(|files| swap_models(files, Head::Access, Head::Action));
-        assert!(matches!(result, Err(LoadError::SwappedHeads)), "{result:?}");
+        let result = load(|files| swap_models(files, Head::Access, Head::Action)).err();
+        assert!(
+            matches!(result, Some(LoadError::SwappedHeads)),
+            "{result:?}"
+        );
     }
 
     #[test]
     fn classifier_refuses_a_model_of_another_dimension() {
-        let result = load(|files| swap_models(files, Head::Action, Head::Category));
+        let result = load(|files| swap_models(files, Head::Action, Head::Category)).err();
         assert!(
-            matches!(result, Err(LoadError::ModelDimension { .. })),
+            matches!(result, Some(LoadError::ModelDimension { .. })),
             "{result:?}"
         );
     }
@@ -380,17 +384,14 @@ mod tests {
     /// The synthetic bundle needs no artifact.
     #[test]
     fn classifier_reports_a_missing_or_unpinned_library() {
-        let settings = settings();
         let tmp = tempfile::tempdir().unwrap();
         let bundle = || bundle::verify(&synthetic(|_| {})).unwrap();
-        let library =
-            (settings.library_dir(tmp.path())).join(&CONTRACT.this_library().unwrap().file);
-        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        let library = tmp.path().join(&CONTRACT.this_library().unwrap().file);
         std::fs::write(&library, b"not the pinned library").unwrap();
-        let result = Classifier::load(&settings, bundle(), &library);
-        assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
+        let result = Loaded::native(bundle(), &library).err();
+        assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");
         std::fs::remove_file(&library).unwrap();
-        let result = Classifier::load(&settings, bundle(), &library);
-        assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
+        let result = Loaded::native(bundle(), &library).err();
+        assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");
     }
 }

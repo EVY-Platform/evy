@@ -69,6 +69,10 @@ pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
 pub use classifier::reference as permission_reference;
+#[cfg(feature = "test-support")]
+pub use classifier::scripted as classifier_script;
+/// What `evy-classifier` does.
+pub use classifier::serve_program as classifier_program;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;

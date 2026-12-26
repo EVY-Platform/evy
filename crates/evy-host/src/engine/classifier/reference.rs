@@ -78,7 +78,7 @@ pub fn answer(request: &Value) -> Result<Value> {
     }
 }
 
-/// One head resolved as the worker resolves it: the winning class and its lead over the
+/// One head resolved as the classifier resolves it: the winning class and its lead over the
 /// runner-up, the label kept, and why the head abstains when it does.
 fn resolve_head(
     head: Head,

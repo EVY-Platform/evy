@@ -1,7 +1,6 @@
 //! The four heads, what scores them, and why they may not load.
 
 use std::fmt;
-use std::path::PathBuf;
 
 evy_contracts::wire_enum! {
     /// The four heads, in bundle order.
@@ -33,7 +32,20 @@ pub(crate) enum Contract {
     Policy,
 }
 
-/// Why the classifier did not start. The app shows it after "EVY can't check steps".
+evy_contracts::wire_enum! {
+    /// Which part of the classifier did not pass its checks.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        /// The native library is missing, is not the pinned build or does not open.
+        Library => "library",
+        /// The packaged models do not verify, or the library refuses them.
+        Bundle => "bundle",
+        /// The golden vectors do not score as they were exported.
+        Vectors => "vectors",
+    }
+}
+
+/// Why the models did not load. The app shows it after "EVY can't check steps".
 #[derive(Debug)]
 pub(crate) enum LoadError {
     /// The bundle has no file of this name.
@@ -62,11 +74,6 @@ pub(crate) enum LoadError {
     UnknownValue(String),
     /// The native library is not the pinned build, cannot be read or lacks a symbol.
     Library(String),
-    /// There is no native library; `script` downloads it into `folder`.
-    NoLibrary {
-        script: String,
-        folder: PathBuf,
-    },
     /// The native library refused a model.
     Native(Head, String),
     /// Native probabilities drifted beyond the contract's tolerance from the exported ones.
@@ -79,7 +86,27 @@ pub(crate) enum LoadError {
         head: Head,
         id: String,
     },
-    Worker(String),
+}
+
+impl LoadError {
+    pub(super) fn fault(&self) -> Fault {
+        match self {
+            LoadError::Library(_) => Fault::Library,
+            LoadError::Parity { .. } | LoadError::Decision { .. } => Fault::Vectors,
+            LoadError::Missing(_)
+            | LoadError::Malformed(_)
+            | LoadError::SwappedHeads
+            | LoadError::StaleContract(_)
+            | LoadError::FeatureDimension { .. }
+            | LoadError::FeatureOrder(_)
+            | LoadError::ClassOrder(_)
+            | LoadError::ModelDimension { .. }
+            | LoadError::Policy(..)
+            | LoadError::Checksum(_)
+            | LoadError::UnknownValue(_)
+            | LoadError::Native(..) => Fault::Bundle,
+        }
+    }
 }
 
 impl fmt::Display for LoadError {
@@ -117,11 +144,6 @@ impl fmt::Display for LoadError {
                 write!(f, "{field} has a value outside its vocabulary")
             }
             LoadError::Library(e) => write!(f, "native classifier library: {e}"),
-            LoadError::NoLibrary { script, folder } => write!(
-                f,
-                "the step checker’s library is missing. Run `{script} \"{}\"`.",
-                folder.display()
-            ),
             LoadError::Native(head, e) => write!(f, "the {head} model did not load: {e}"),
             LoadError::Parity { head, drift } => {
                 write!(
@@ -135,14 +157,13 @@ impl fmt::Display for LoadError {
                     "the {head} head decides {id} differently from the exported scores"
                 )
             }
-            LoadError::Worker(e) => write!(f, "classifier worker: {e}"),
         }
     }
 }
 
 impl std::error::Error for LoadError {}
 
-/// Raw scores for a batch of checked vectors. Lives on the worker thread only.
+/// Raw scores for a batch of checked vectors. Lives on the thread that made it.
 pub(super) trait Scorer {
     /// Row-major raw scores, one row of the head's class count per vector.
     fn raw(&mut self, head: Head, batch: &[Vec<String>]) -> Result<Vec<f64>, String>;
