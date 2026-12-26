@@ -2,15 +2,14 @@
 //! endpoint: what the owner asked for in a turn, what a web page is about, and whether a message
 //! sent during a task is about that task.
 //!
-//! All use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
-//! or loaded twice. The model manager pulls it, this never does: with the model missing a call
+//! All use the model EVY calls (`settings.model().id()`), on this computer or on the one I named, so
+//! nothing is downloaded or loaded twice. The model manager pulls it, this never does: with the model missing a call
 //! fails as [`Failure::MissingWeights`].
 //!
 //! Every call is a new conversation with a versioned prompt and reply schema
 //! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
 //! `config/contracts/steer.json`), at temperature zero.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -19,11 +18,10 @@ use evy_contracts::{OLLAMA, fill};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::Host;
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::SteerSettings;
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::config::endpoints::OllamaOrigin;
 use crate::config::limits::IntentLimits;
 use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
@@ -166,17 +164,6 @@ impl OllamaExtractor {
         }
     }
 
-    /// Only an origin EVY manages, whose host is a loopback address, is ever contacted.
-    /// The owner's text never leaves the machine.
-    fn verified_loopback(&self) -> bool {
-        let loopback = match self.origin.url().host() {
-            Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
-            Some(Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
-            _ => false,
-        };
-        loopback && self.origin.management() == OllamaManagement::Local
-    }
-
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin.base())
     }
@@ -190,10 +177,6 @@ impl OllamaExtractor {
             version: None,
             digest: None,
         };
-        if !self.verified_loopback() {
-            probe.failure = Some(Failure::NotLoopback);
-            return probe;
-        }
         let paths = &OLLAMA.paths;
         let Ok(version) = self.get::<VersionReply>(paths.version).await else {
             probe.failure = Some(Failure::Unreachable);
@@ -297,17 +280,13 @@ impl OllamaExtractor {
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
     /// when it is over `max_bytes` or, with room for the reply, the model's context (a token is never
-    /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
-    /// own loopback.
+    /// shorter than a byte): nothing is sent.
     fn request<'a>(
         &'a self,
         chat: &Chat<'a>,
         user: String,
         max_bytes: usize,
     ) -> Result<ChatRequest<'a>, Failure> {
-        if !self.verified_loopback() {
-            return Err(Failure::NotLoopback);
-        }
         let request = ChatRequest {
             model: &self.model,
             messages: [

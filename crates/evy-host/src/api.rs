@@ -794,8 +794,8 @@ pub struct ModelStatus {
     pub runner: Option<String>,
     /// Served context length reported by `/api/ps`.
     pub context_length: Option<u64>,
-    /// The origin is the Ollama on this machine that EVY manages. Only there does EVY read what
-    /// I ask for in each message; my words never go anywhere else for that.
+    /// The server is on this computer: EVY installs it, starts it and downloads into it. It changes
+    /// nothing on another computer.
     pub local: bool,
 }
 

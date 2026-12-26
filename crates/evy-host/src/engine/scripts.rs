@@ -20,7 +20,7 @@ use crate::config::Settings;
 use crate::config::defaults::ClassifierSettings;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
-/// `oversized_request`: its request cannot be built; `not_loopback`: its model is not on this computer).
+/// `oversized_request`: its request cannot be built).
 pub type IntentScript = Arc<dyn Fn(&str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
@@ -173,10 +173,9 @@ struct Scripted(IntentScript);
 impl IntentExtractor for Scripted {
     async fn extract(&self, message: String) -> Result<Candidates, Failure> {
         let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
-        for unsent in [Failure::OversizedRequest, Failure::NotLoopback] {
-            if json == wire_name(&unsent) {
-                return Err(unsent);
-            }
+        let unsent = Failure::OversizedRequest;
+        if json == wire_name(&unsent) {
+            return Err(unsent);
         }
         Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }

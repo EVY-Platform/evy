@@ -958,7 +958,7 @@ async fn a_model_that_was_not_asked_what_i_allowed_is_not_checked_again() {
     fixture.fakes.pi.hold_turns().unwrap();
     let (script, _asks) = Script::holding(&[]);
     let opts = Opts {
-        intent: Arc::new(|_| Box::pin(std::future::ready(Some("not_loopback".to_owned())))),
+        intent: Arc::new(|_| Box::pin(std::future::ready(Some("oversized_request".to_owned())))),
         ..checked_by(&script)
     };
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
@@ -966,7 +966,7 @@ async fn a_model_that_was_not_asked_what_i_allowed_is_not_checked_again() {
     let reply = hook.check("write", call("workspace_write")).await;
     assert!(denied(&reply, reason("unavailable")), "{reply}");
     let ended = host.finish(&chat).await.error;
-    assert_eq!(ended.as_deref(), Some(unchecked("request_not_asked")));
+    assert_eq!(ended.as_deref(), Some(unchecked("request")));
     waits::never("a check", || script.checks(Of::Model) > 1).await;
     host.shutdown().await;
 }

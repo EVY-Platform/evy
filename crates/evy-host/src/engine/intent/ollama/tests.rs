@@ -48,9 +48,6 @@ struct FakeSettings {
     bind: String,
     /// `{addr}` is the bound address.
     endpoint: String,
-    /// The same address as an agent origin EVY does not manage (`EVY_OLLAMA_URL` over
-    /// https), as a remote one is.
-    remote_endpoint: String,
     version: String,
     requires: String,
     /// A least version no Ollama has yet.
@@ -302,25 +299,6 @@ async fn page_subject_is_bounded_in_size_and_time() {
 }
 
 #[tokio::test]
-async fn page_subject_a_remote_origin_receives_nothing() {
-    let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
-    let endpoint = serve(fake.clone()).await;
-    let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
-    let settings = settings(&endpoint, None);
-    let extractor = OllamaExtractor::with(
-        remote,
-        (settings.model().id(), settings.model().ollama_context()),
-        settings.engine(),
-        settings.model().timing(),
-    );
-    assert_eq!(
-        extractor.name_page(&page()).await,
-        Err(Failure::NotLoopback)
-    );
-    assert_eq!(fake.hits(), 0);
-}
-
-#[tokio::test]
 async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     let reply = FX.replies.valid.to_string();
     let fake = Fake::new(Reply::Content(reply.clone()));
@@ -464,26 +442,38 @@ async fn intent_a_reply_that_filled_the_context_gives_nothing() {
     assert_eq!(result, Err(Failure::Truncated));
 }
 
+/// What the model on another computer is asked is what the one here would be.
 #[tokio::test]
-async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
-    let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let remote = fill(&FX.fake.remote_endpoint, &[("addr", &addr)]);
-    let settings = settings(&remote, None);
-    assert_eq!(
-        settings.model().ollama().management(),
-        OllamaManagement::External
-    );
-    let extractor = OllamaExtractor::new(&settings);
-    assert_eq!(
-        extractor.run(&FX.input.text).await,
-        Err(Failure::NotLoopback)
-    );
-    assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
-    assert!(
-        futures::FutureExt::now_or_never(listener.accept()).is_none(),
-        "nothing connected to the agent's origin"
-    );
+async fn a_remote_pair_reads_my_requests_and_names_pages() {
+    let ask = async |remote: bool, reply: Reply| {
+        let fake = Fake::new(reply);
+        let endpoint = serve(fake.clone()).await;
+        let settings = settings(&endpoint, None);
+        let origin = if remote {
+            OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap())
+        } else {
+            settings.model().ollama().clone()
+        };
+        let extractor = OllamaExtractor::with(
+            origin,
+            (settings.model().id(), settings.model().ollama_context()),
+            settings.engine(),
+            settings.model().timing(),
+        );
+        (extractor, fake)
+    };
+    let mut asked = Vec::new();
+    for remote in [false, true] {
+        let (reader, request) = ask(remote, Reply::Content(FX.replies.valid.to_string())).await;
+        reader.run(&FX.input.text).await.unwrap();
+        let (namer, name) = ask(remote, Reply::Content(FX.page.replies.valid.clone())).await;
+        namer.name_page(&page()).await.unwrap();
+        let (steerer, steer) = ask(remote, says_now()).await;
+        let read = steerer.read(steer_question()).await;
+        assert_eq!(read, Ok(SteerAbout::Now).into());
+        asked.push([request, name, steer].map(|fake| fake.chats.lock().unwrap().clone()));
+    }
+    assert_eq!(asked[0], asked[1]);
 }
 
 /// My text is counted as I wrote it, and the request with its prompt, schema and escapes. The same
@@ -718,24 +708,6 @@ async fn steer_an_oversized_message_is_unsure_and_never_sent() {
         assert_eq!(reading, unsure(Failure::OversizedRequest));
         assert_eq!(fake.hits(), 0);
     }
-}
-
-#[tokio::test]
-async fn steer_a_remote_origin_receives_nothing() {
-    let fake = Fake::new(says_now());
-    let endpoint = serve(fake.clone()).await;
-    let settings = settings(&endpoint, None);
-    let extractor = OllamaExtractor::with(
-        OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap()),
-        (settings.model().id(), settings.model().ollama_context()),
-        settings.engine(),
-        settings.model().timing(),
-    );
-    assert_eq!(
-        extractor.read(steer_question()).await,
-        unsure(Failure::NotLoopback)
-    );
-    assert_eq!(fake.hits(), 0);
 }
 
 #[tokio::test]

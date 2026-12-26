@@ -200,7 +200,7 @@ impl Core {
         let Some(deadline) = held_until else {
             return;
         };
-        let unsent = matches!(failure, Failure::OversizedRequest | Failure::NotLoopback);
+        let unsent = failure == Failure::OversizedRequest;
         if attempt > 1 || unsent || retry_ends > deadline {
             return self.refuse_unchecked(Unmade::Request, failure.into());
         }

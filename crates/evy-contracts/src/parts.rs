@@ -198,8 +198,6 @@ pub struct Unchecked {
     pub request: String,
     /// The model itself did not answer.
     pub request_unanswered: String,
-    /// The model's address is not this computer's, so it was not asked.
-    pub request_not_asked: String,
 }
 
 /// What EVY says of a task that pauses, and asks before it goes on.
