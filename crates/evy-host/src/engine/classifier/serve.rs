@@ -1,9 +1,11 @@
 //! What the program `evy-classifier` does: it loads the models, says whether they passed their checks,
 //! and then answers one question after the other. Everything is one line of JSON.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
+use rustix::process::{Signal, getpid, kill_process};
 use serde::{Deserialize, Serialize};
 
 use super::heads::{Fault, LoadError, Scorer};
@@ -36,9 +38,19 @@ pub(super) struct Reply {
     pub answer: Result<Prediction, String>,
 }
 
-/// Loads the packaged models with the native `library`, then answers `input` on `output` until it closes.
+/// Loads the packaged models with the native `library`, then answers this process's input on its output
+/// for as long as the input is open.
+pub fn run_program(library: &Path) -> io::Result<()> {
+    run(library, Input::watched(), io::stdout().lock())
+}
+
+/// Loads the packaged models with the native `library`, then answers each line of `input` on `output`.
 /// One that cannot load says why and ends.
-pub fn run(library: &Path, input: impl BufRead, output: impl Write) -> io::Result<()> {
+fn run(
+    library: &Path,
+    input: impl Iterator<Item = io::Result<String>>,
+    output: impl Write,
+) -> io::Result<()> {
     #[cfg(feature = "test-support")]
     if let Some(script) = super::scripted::Script::read(library)? {
         return serve(script.load(library)?, input, output);
@@ -47,9 +59,71 @@ pub fn run(library: &Path, input: impl BufRead, output: impl Write) -> io::Resul
     serve(loaded, input, output)
 }
 
+/// What the program does while its input is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    /// It loads or scores, in a native call that may never return.
+    Works,
+    WaitsForLine,
+    /// The input closed: it does nothing more.
+    Ends,
+}
+
+/// The lines of this process's input. A thread of their own reads them, and so sees the input close
+/// whatever the program does: EVY is gone then, also when it was killed.
+struct Input {
+    lines: mpsc::Receiver<io::Result<String>>,
+    doing: Arc<Mutex<Doing>>,
+}
+
+fn lock(doing: &Mutex<Doing>) -> MutexGuard<'_, Doing> {
+    doing.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Input {
+    fn watched() -> Input {
+        let (sender, lines) = mpsc::channel();
+        let doing = Arc::new(Mutex::new(Doing::Works));
+        let seen = Arc::clone(&doing);
+        std::thread::spawn(move || {
+            for line in io::stdin().lines() {
+                let unreadable = line.is_err();
+                // The program ends by itself in both cases.
+                if sender.send(line).is_err() || unreadable {
+                    return;
+                }
+            }
+            let mut doing = lock(&seen);
+            if *doing == Doing::Works {
+                // An exit has the library clean up, which can wait for the native call.
+                kill_process(getpid(), Signal::KILL).unwrap_or_else(|_| std::process::abort());
+            }
+            *doing = Doing::Ends;
+        });
+        Input { lines, doing }
+    }
+
+    /// `None`: the input closed.
+    fn now(&self, does: Doing) -> Option<()> {
+        let mut doing = lock(&self.doing);
+        (*doing != Doing::Ends).then(|| *doing = does)
+    }
+}
+
+impl Iterator for Input {
+    type Item = io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.now(Doing::WaitsForLine)?;
+        let line = self.lines.recv().ok()?;
+        self.now(Doing::Works)?;
+        Some(line)
+    }
+}
+
 fn serve<S: Scorer>(
     loaded: Result<Loaded<S>, LoadError>,
-    input: impl BufRead,
+    input: impl Iterator<Item = io::Result<String>>,
     mut output: impl Write,
 ) -> io::Result<()> {
     let mut loaded = match loaded {
@@ -63,7 +137,7 @@ fn serve<S: Scorer>(
         }
     };
     say(&mut output, &Hello::Ready(loaded.parity.clone()))?;
-    for line in input.lines() {
+    for line in input {
         // A line that is no question has no number to answer to, and ends the program.
         let Question { number, vector } = serde_json::from_str(&line?)?;
         let answer = loaded.score(vector).map(|scored| scored.prediction());
@@ -81,6 +155,9 @@ fn say(output: &mut impl Write, line: &impl Serialize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufRead as _;
+    use std::iter::empty;
+
     use super::*;
     use crate::engine::classifier::tests::{FX, FakeScorer, start};
 
@@ -112,7 +189,7 @@ mod tests {
         ];
         let mut output = Vec::new();
         let loaded = start(FakeScorer::new());
-        serve(loaded, asked.join("\n").as_bytes(), &mut output).unwrap_err();
+        serve(loaded, asked.join("\n").as_bytes().lines(), &mut output).unwrap_err();
         let said = lines(&output);
         assert_eq!(said.len(), 3, "{said:?}");
         assert!(
@@ -131,7 +208,7 @@ mod tests {
     fn a_program_that_cannot_load_says_which_part_is_to_blame() {
         let folder = tempfile::tempdir().unwrap();
         let mut output = Vec::new();
-        run(&folder.path().join("absent"), &b""[..], &mut output).unwrap();
+        run(&folder.path().join("absent"), empty(), &mut output).unwrap();
         let said = lines(&output);
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(said[0]["failed"]["fault"], "library");
@@ -139,7 +216,7 @@ mod tests {
         let mut reversed = FakeScorer::new();
         reversed.reverse();
         let mut output = Vec::new();
-        serve(start(reversed), &b""[..], &mut output).unwrap();
+        serve(start(reversed), empty(), &mut output).unwrap();
         assert_eq!(lines(&output)[0]["failed"]["fault"], "vectors");
     }
 }

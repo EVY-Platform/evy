@@ -77,7 +77,7 @@ pub use classifier::reference as permission_reference;
 #[cfg(feature = "test-support")]
 pub use classifier::scripted as classifier_script;
 /// What `evy-classifier` does.
-pub use classifier::serve::run as classifier_program;
+pub use classifier::serve::run_program as classifier_program;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;

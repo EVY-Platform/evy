@@ -69,6 +69,11 @@ impl Script {
         notes(&folder.join(Script::library_file()?))
     }
 
+    /// Whether a program with the script in `folder` began to hang.
+    pub fn hangs(folder: &Path) -> io::Result<bool> {
+        Ok(hangs(&folder.join(Script::library_file()?)).exists())
+    }
+
     /// The script at `path`. `None`: there is a real library there, or nothing.
     pub(super) fn read(path: &Path) -> io::Result<Option<Script>> {
         let mut file = match File::open(path) {
@@ -102,7 +107,7 @@ impl Script {
             .open(notes_of(path))?;
         log.write_all(&note)?;
         let answers = match start {
-            Start::HangsStarting => hang(),
+            Start::HangsStarting => return Err(hang(path)),
             Start::Damaged => return Ok(Err(LoadError::Malformed("scripted".to_owned()))),
             Start::Unopened => return Ok(Err(LoadError::Opening("scripted".to_owned()))),
             Start::HangsScoring => Some(0),
@@ -112,7 +117,11 @@ impl Script {
         Ok(bundle::embedded().and_then(|bundle| {
             Loaded::new(bundle, |bundle| {
                 let models = native::Models::load(&self.library, bundle)?;
-                Ok(Scripted { models, answers })
+                Ok(Scripted {
+                    models,
+                    answers,
+                    script: path.to_owned(),
+                })
             })
         }))
     }
@@ -133,8 +142,16 @@ fn notes(script: &Path) -> io::Result<Vec<Started>> {
         .collect()
 }
 
-/// As a native call that never returns: only a signal ends it.
-fn hang() -> ! {
+fn hangs(script: &Path) -> PathBuf {
+    script.with_extension("hangs")
+}
+
+/// As a native call that never returns: only a signal ends it. Marks beside `script` that it began, and
+/// returns only why it could not.
+fn hang(script: &Path) -> io::Error {
+    if let Err(e) = File::create(hangs(script)) {
+        return e;
+    }
     loop {
         std::thread::park();
     }
@@ -144,6 +161,7 @@ struct Scripted {
     models: native::Models,
     /// How many vectors it scores before it hangs. `None`: it does not.
     answers: Option<usize>,
+    script: PathBuf,
 }
 
 impl Scorer for Scripted {
@@ -151,7 +169,7 @@ impl Scorer for Scripted {
         // The golden vectors come in one batch, a step alone, to one head after the other.
         if batch.len() == 1 && head == Head::ALL[0] {
             match &mut self.answers {
-                Some(0) => hang(),
+                Some(0) => return Err(hang(&self.script).to_string()),
                 Some(left) => *left -= 1,
                 None => {}
             }
