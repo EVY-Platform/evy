@@ -287,7 +287,7 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
         .await
         .messages
         .remove(0);
-    assert_eq!((&four.id, four.revision), (&three.id, three.revision + 1));
+    host.replaced(&three, &four).await;
     host.send(answer(&three, "run"));
     host.wait_logged("came too late: run").await;
     assert_eq!(host.store.runs().unwrap(), []);
@@ -303,9 +303,23 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
 }
 
+impl Host {
+    /// `new` was asked instead of `old`, which stays in the chat, closed.
+    async fn replaced(&self, old: &EvyMessage, new: &EvyMessage) {
+        assert_ne!(new.id, old.id);
+        assert_eq!((&new.subject, new.revision), (&old.subject, 1));
+        let closed = EvyMessage {
+            open: false,
+            ..old.clone()
+        };
+        let kept = self.open(&old.conversation_id).await.messages;
+        assert!(kept.ends_with(&[closed, new.clone()]), "{kept:?}");
+    }
+}
+
 /// Also before the next look at the schedules, when it is my answer that finds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_question_is_rewritten_when_the_unreached_computers_change() {
+async fn an_answer_to_a_replaced_question_does_nothing() {
     let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
     let peer = |name: &str, state| PeerStatus {
         name: Some(name.to_owned()),
@@ -343,7 +357,10 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
         s.messages[0].text.contains("reach Attic, Desk to")
     });
     let both = both.await.messages.remove(0);
-    assert_eq!((&both.id, both.revision), (&one.id, one.revision + 1));
+    host.replaced(&one, &both).await;
+    host.send(answer(&one, "run"));
+    host.wait_logged("came too late: run").await;
+    assert_eq!(host.snap().messages, std::slice::from_ref(&both));
 
     status.send_replace(vec![peer("Attic", here), peer("Desk", here)]);
     host.wait_snap("both are back", |s| {
@@ -352,10 +369,11 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
     .await;
     host.send(answer(&both, "run"));
     let none = host.wait_snap("none is named", |s| {
-        s.messages[0].revision == both.revision + 1
+        s.messages.iter().any(|message| message.id != both.id)
     });
     let none = none.await.messages.remove(0);
     assert!(!none.text.contains("reach"), "{}", none.text);
+    host.replaced(&both, &none).await;
     assert_eq!(host.store.runs().unwrap(), [], "I was not asked this");
     host.send(answer(&none, "skip"));
     host.wait_snap("the question is closed", |s| s.messages.is_empty())
@@ -367,26 +385,25 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_does_not_ask_about_the_same_missed_run_twice() {
     let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let schedule = hourly_missed(&host, 1);
-    let question = asked(&mut host).await;
-    host.shutdown().await;
-    drop(host);
-
-    // This time it waits for another computer first, which can have run it: it takes the question
-    // back, and then asks it in the same place.
-    let absent = PeerStatus::new("absent");
-    let (_status, read) = watch::channel(vec![absent]);
-    let opts = Opts {
+    let (_status, read) = watch::channel(vec![PeerStatus::new("absent")]);
+    let opts = || Opts {
         hooks: EngineHooks {
-            sync_status: Some(read),
+            sync_status: Some(read.clone()),
             ..EngineHooks::default()
         },
         ..Opts::tuned(|o| {
             o.timing.scheduler.peer_startup_grace = FX.scheduling.peer_grace.grace;
         })
     };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    host.shutdown().await;
+    drop(host);
+
+    // It takes the question back while it checks its parts and waits for the other computer, and then
+    // asks it in the same place.
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
     for open in [false, true] {
         let said = host.wait_event(
             |e| matches!(e, Event::MessageChanged(said) if said.open == open && said.id == question.id),

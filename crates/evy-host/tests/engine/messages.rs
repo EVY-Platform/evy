@@ -337,7 +337,7 @@ async fn an_answer_to_an_older_revision_does_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_is_updated_in_place_and_stays_one_row() {
+async fn a_question_that_changes_is_asked_in_a_new_message() {
     let fixture = HostFixture::new();
     let mut host = fixture.ready().await;
     let chat = hourly_missed(&host, 1).conversation_id;
@@ -345,15 +345,19 @@ async fn a_message_is_updated_in_place_and_stays_one_row() {
     let turn = host.prompt(Some(&chat), &FX.prompts.greeting).await;
     assert!(turn.error.is_none(), "{turn:?}");
     host.pass_ms(FX.scheduling.missed.hour_ms);
-    let changed = host.wait_snap("the second missed run", |s| s.messages[0] != first);
+    let changed = host.wait_snap("the second missed run", |s| {
+        s.messages.iter().any(|message| message.id != first.id)
+    });
     let changed = changed.await.messages.remove(0);
     assert_ne!(changed.text, first.text);
-    let expected = EvyMessage {
-        revision: first.revision + 1,
-        text: changed.text.clone(),
+    // The old one stays where it was, before the turn, with nothing left to press.
+    let opened = host.open(&chat).await;
+    let closed = EvyMessage {
+        open: false,
         ..first
     };
-    assert_eq!(changed, expected, "it stays where it was");
-    assert_eq!(host.open(&chat).await.messages, [changed]);
+    let began = opened.turns[0].started_at_ms;
+    assert!(closed.created_at_ms <= began && began < changed.created_at_ms);
+    assert_eq!(opened.messages, [closed, changed]);
     host.shutdown().await;
 }

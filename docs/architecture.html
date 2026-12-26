@@ -929,7 +929,7 @@ sequenceDiagram
       </tbody>
     </table>
   </div>
-  <p>A question counts up to 100 missed occurrences. It is rewritten under a higher revision when they or the computers it names change, and closed when none is left. <code>AnswerMessage</code> names the message, its revision and the button. EVY looks at the missed runs again, and applies the decision to all of that schedule version only if the question still says the same. Editing, pausing, resuming or removing a schedule creates a new revision and cancels queued runs. Requests for old versions arriving later through sync are ignored.</p>
+  <p>A question counts up to 100 missed occurrences. When they or the computers it names change, EVY closes it and asks in a new message. It is also closed when no missed run is left and while EVY is blocked. The same question after a block or a restart comes back in the same message. <code>AnswerMessage</code> names the message, its revision and the button. EVY looks at the missed runs again, and applies the decision to all of that schedule version only if the question still says the same. Editing, pausing, resuming or removing a schedule creates a new revision and cancels queued runs. Requests for old versions arriving later through sync are ignored.</p>
   <h3>From due time to reply</h3>
   <figure>
     <div class="scroll">

@@ -15,14 +15,25 @@ fn comes_due(host: &Host) -> Schedule {
     schedule
 }
 
+fn an_hour() -> Duration {
+    Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap())
+}
+
+/// The schedules are looked at when the test moves the clock by [`an_hour`].
+fn looked_at_by_hand(o: &mut Operational) {
+    o.timing.scheduler.offline_gap = 3 * an_hour();
+    o.timing.scheduler.tick = an_hour();
+}
+
 /// A model that a test breaks, and a host on it that names an absent computer at once.
-fn breakable_opts() -> (Model, Opts) {
+fn breakable_opts(adjust: impl FnOnce(&mut Operational)) -> (Model, Opts) {
     let model = Arc::new(NoopModelManager::new());
     let opts = Opts {
         model: model.clone(),
         ..Opts::tuned(|o| {
             o.timing.scheduler.peer_startup_grace =
                 Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+            adjust(o);
         })
     };
     (Model(model), opts)
@@ -30,8 +41,12 @@ fn breakable_opts() -> (Model, Opts) {
 
 /// A host alone, and its model.
 async fn alone() -> (HostFixture, Model, Host) {
+    alone_with(|_| {}).await
+}
+
+async fn alone_with(adjust: impl FnOnce(&mut Operational)) -> (HostFixture, Model, Host) {
     let fixture = HostFixture::new();
-    let (model, opts) = breakable_opts();
+    let (model, opts) = breakable_opts(adjust);
     let host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
     (fixture, model, host)
 }
@@ -82,22 +97,11 @@ impl Host {
 /// The block begins and ends between two looks at the schedules.
 #[tokio::test]
 async fn a_run_due_while_blocked_is_offered_and_not_started() {
-    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
-    let fixture = HostFixture::new();
-    let model = Arc::new(NoopModelManager::new());
-    let opts = Opts {
-        model: model.clone(),
-        ..Opts::tuned(|o| {
-            o.timing.scheduler.offline_gap = 3 * hour;
-            o.timing.scheduler.tick = hour;
-        })
-    };
-    let model = Model(model);
-    let mut host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
+    let (fixture, model, mut host) = alone_with(looked_at_by_hand).await;
     host.blocked_by(&model).await;
     let schedule = comes_due(&host);
     host.fixed_by(&model).await;
-    host.clock.advance(hour);
+    host.clock.advance(an_hour());
     let question = asked(&mut host).await;
     assert_eq!(question.subject, schedule.version);
     assert_eq!(question.conversation_id, schedule.conversation_id);
@@ -107,7 +111,7 @@ async fn a_run_due_while_blocked_is_offered_and_not_started() {
     host.send(answer(&question, "run"));
     host.wait_snap("it is answered", |s| s.messages.is_empty())
         .await;
-    host.clock.advance(hour);
+    host.clock.advance(an_hour());
     wait_until("the run I asked for is saved", || {
         host.turn_ids(&schedule.conversation_id).len() == 1
     })
@@ -198,7 +202,7 @@ async fn a_failed_schedule_read_blocks_and_offers_nothing() {
     assert!(!host.asked_about_a_run() && !host.started_a_run());
 }
 
-/// Two connected hosts, each on a model of its own.
+/// Two connected hosts, each on a model of its own. B is elected when both can run a schedule.
 struct Pair {
     _temp: tempfile::TempDir,
     a: Host,
@@ -211,8 +215,19 @@ struct Pair {
 }
 
 async fn pair() -> Pair {
+    pair_with(|_| {}).await
+}
+
+/// `adjust` is for A.
+async fn pair_with(adjust: impl FnOnce(&mut Operational)) -> Pair {
     let temp = tempfile::tempdir().unwrap();
-    let ((model_a, opts_a), (model_b, opts_b)) = (breakable_opts(), breakable_opts());
+    let (model_a, mut opts_a) = breakable_opts(adjust);
+    let (model_b, mut opts_b) = breakable_opts(|_| {});
+    opts_a.hooks.host_rank = Some(HostRank::default());
+    opts_b.hooks.host_rank = Some(HostRank {
+        plugged_in: true,
+        ..HostRank::default()
+    });
     let (a, b, _, fakes_b, dir_a, dir_b) =
         Box::pin(synced_pair_of(temp.path(), opts_a, opts_b)).await;
     Pair {
@@ -244,6 +259,20 @@ impl Pair {
         })
         .await;
         schedule
+    }
+
+    async fn lose_b(&mut self) {
+        self.b.shutdown().await;
+        let gone = |s: &HostSnapshot| s.peers[0].state != PeerState::Connected;
+        self.a.wait_snap("B is gone", gone).await;
+    }
+
+    /// B starts again, and connects.
+    async fn b_is_back(&mut self) {
+        let opts = dialing(&self.dir_a, breakable_opts(|_| {}).1);
+        self.b = Box::pin(restart(self, opts)).await;
+        let here = |s: &HostSnapshot| s.peers[0].state == PeerState::Connected;
+        self.a.wait_snap("B is back", here).await;
     }
 
     async fn close(mut self) {
@@ -338,9 +367,7 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
     let schedule = pair.schedule(now_ms() + due_in).await;
     let chat = &schedule.conversation_id;
     let id_b = pair.b.snap().host_id;
-    pair.b.shutdown().await;
-    let gone = |s: &HostSnapshot| (s.peers.iter()).all(|p| p.state != PeerState::Connected);
-    pair.a.wait_snap("B is gone", gone).await;
+    pair.lose_b().await;
     pair.a.blocked_by(&pair.model_a).await;
     pair.a.pass_ms(due_in);
 
@@ -358,8 +385,7 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
     let named = format!("could not reach {}", FX.hosts.b);
     assert!(question.text.contains(&named), "{}", question.text);
 
-    let opts = dialing(&pair.dir_a, breakable_opts().1);
-    pair.b = Box::pin(restart(&pair, opts)).await;
+    pair.b_is_back().await;
     pair.a
         .wait_snap("the question is closed", |s| s.messages.is_empty())
         .await;
@@ -376,4 +402,22 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
 async fn restart(pair: &Pair, opts: Opts) -> Host {
     lock_released(&pair.dir_b, "B's lock").await;
     Host::ready(&pair.dir_b, &pair.fakes_b, opts).await
+}
+
+/// It can have run it, and has not said so yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_waits_for_a_computer_that_connected_since_the_question() {
+    let mut pair = pair_with(looked_at_by_hand).await;
+    pair.lose_b().await;
+    let first = now_ms() - FX.scheduling.missed.extra_ms;
+    schedule_for(&pair.a, Frequency::Once, first, first);
+    pair.a.clock.advance(an_hour());
+    let question = asked(&mut pair.a).await;
+    pair.b_is_back().await;
+    pair.a.send(answer(&question, "run"));
+    pair.a
+        .wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    assert_eq!(pair.a.store.runs().unwrap(), []);
+    pair.close().await;
 }

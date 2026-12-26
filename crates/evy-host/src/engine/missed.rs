@@ -29,7 +29,9 @@ impl Core {
     /// Closes every open question about missed runs that is none of `questions`.
     pub(super) fn keep_missed(&mut self, questions: &[Question]) {
         let asked = |message: &EvyMessage| {
-            (questions.iter()).any(|question| question.saying.subject == message.subject)
+            (questions.iter()).any(|Question { saying, .. }| {
+                saying.subject == message.subject && saying.text == message.text
+            })
         };
         let gone: Vec<EvyMessage> = (self.snap.messages.iter())
             .filter(|m| m.kind == MessageKind::MissedRun && !asked(m))
@@ -40,18 +42,22 @@ impl Core {
         }
     }
 
-    /// Asks `questions` and no others.
+    /// Asks `questions` and no others. One that says something else than the open message about the same
+    /// runs closes that one and is asked in a new message, so an answer is always to what I read.
     pub(super) fn ask_about_missed(&mut self, questions: Vec<Question>) -> Result<()> {
         self.keep_missed(&questions);
         for Question { since_ms, saying } in questions {
-            // It was asked about these runs before, and closed while EVY was blocked or my other
+            // The same was asked before, and closed while EVY was blocked or my other
             // computers were still to say what they ran.
             let earlier = if self.open_message(saying.kind, &saying.subject).is_none() {
                 self.store.message(saying.kind, &saying.subject)?
             } else {
                 None
             };
-            match earlier.filter(|earlier| earlier.created_at_ms >= since_ms) {
+            let same = |earlier: &EvyMessage| {
+                earlier.text == saying.text && earlier.created_at_ms >= since_ms
+            };
+            match earlier.filter(same) {
                 Some(earlier) => self.keep_message(saying.over(&earlier)),
                 None => self.say(saying),
             }
@@ -61,7 +67,10 @@ impl Core {
 
     pub(super) fn answer_missed(&mut self, message: EvyMessage, choice: &str) {
         match self.settle_missed(&message, choice) {
-            Ok(Some(changed)) => self.say(changed.saying),
+            Ok(Some(changed)) => {
+                self.close_message(message);
+                self.say(changed.saying);
+            }
             Ok(None) => self.close_message(message),
             Err(error) => {
                 let error = error.context("recording a missed-run decision");
