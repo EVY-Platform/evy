@@ -11,7 +11,7 @@ const WHY: &str = "Chrome is not installed";
 
 /// Whether the browser is there.
 #[derive(Debug, Default)]
-struct Chrome(AtomicBool);
+pub(super) struct Chrome(AtomicBool);
 
 #[async_trait]
 impl ToolNeed for Chrome {
@@ -24,27 +24,38 @@ impl ToolNeed for Chrome {
     }
 }
 
-/// A host whose public pages need Chrome, which is not there. Its Pi keeps each turn open.
-async fn needy() -> (Bench, Arc<Chrome>, Host) {
-    let bench = Bench::new(&[(MODEL, FixKind::Install)]);
-    let chrome = Arc::new(Chrome::default());
-    let mut opts = bench.opts();
+impl Chrome {
+    pub(super) fn is_there(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// `bench` makes the fix that brings `chrome`, which each public page needs.
+pub(super) fn needs_chrome(bench: &Bench, chrome: &Arc<Chrome>) -> Need {
     // The part is only what the runs of a test tell of.
     let work = bench.work(PI, FixKind::Install, Applies::Yes);
-    opts.hooks.needs = vec![Need {
+    Need {
         tool: call("public_page")["tool"].as_str().unwrap().to_owned(),
         name: "Chrome".to_owned(),
         kind: FixKind::Install,
         handler: FixHandler::Work(work),
         need: chrome.clone(),
-    }];
+    }
+}
+
+/// A host whose public pages need Chrome, which is not there. Its Pi keeps each turn open.
+async fn needy() -> (Bench, Arc<Chrome>, Host) {
+    let bench = Bench::new(&[(MODEL, FixKind::Install)]);
+    let chrome = Arc::new(Chrome::default());
+    let mut opts = bench.opts();
+    opts.hooks.needs = vec![needs_chrome(&bench, &chrome)];
     bench.fixture.fakes.pi.hold_turns().unwrap();
     let host = bench.ready_with(opts).await;
     (bench, chrome, host)
 }
 
 /// The task in the returned chat asked for a page, and is paused for the fix.
-async fn paused_for_the_fix(host: &mut Host) -> String {
+pub(super) async fn paused_for_the_fix(host: &mut Host) -> String {
     let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
     let reply = hook.check("page", call("public_page")).await;
     assert!(denied(&reply, reason("paused")), "{reply}");
@@ -65,7 +76,7 @@ async fn a_tool_call_can_ask_for_a_fix_with_no_failed_part() {
     let stage = host.snap().active_turn.unwrap().stage;
     assert_eq!(stage, TurnStage::Paused, "until the fix is over");
 
-    chrome.0.store(true, Ordering::SeqCst);
+    chrome.is_there();
     run.succeeds();
     assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Chrome"));
     host.goes_on(&chat).await;
@@ -81,7 +92,7 @@ async fn the_call_that_asked_is_closed_without_an_allow_and_counts_as_not_starte
     let chat = paused_for_the_fix(&mut host).await;
     host.nothing_ran(&bench.fixture);
     let run = bench.run().await;
-    chrome.0.store(true, Ordering::SeqCst);
+    chrome.is_there();
     run.succeeds();
     host.goes_on(&chat).await;
     // It is told to the agent as not done, and nobody asks me whether it happened.
@@ -113,7 +124,7 @@ async fn a_requested_fix_that_fails_ends_only_its_task() {
 
     host.press(&told, "try_again");
     let run = bench.run().await;
-    chrome.0.store(true, Ordering::SeqCst);
+    chrome.is_there();
     run.succeeds();
     host.fixed().await;
     bench.end(host).await;
@@ -127,7 +138,7 @@ async fn stop_on_the_task_ends_the_task_and_the_fix_goes_on() {
     assert!(host.stop(&chat).await.cancelled);
     assert!(!run.end.is_closed());
     assert_eq!(choices(&fixes_in(&host.snap())[0]), [STOP]);
-    chrome.0.store(true, Ordering::SeqCst);
+    chrome.is_there();
     run.succeeds();
     assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Chrome"));
     bench.end(host).await;

@@ -99,6 +99,7 @@ async fn my_stop_survives_start_with_a_new_chat_history_and_its_message_is_writt
     let kept = json!([{"tool": "pi-acp", "why": "stopped"}]);
     assert_eq!(bench.holds(), kept);
 
+    bench.forget_holds();
     let mut window = Window::offline(&bench.fixture.dir, &bench.fixture.fakes);
     window.ask(StartRequest::StartFresh(StoreName::Chat));
     let mut host = window.started().await;

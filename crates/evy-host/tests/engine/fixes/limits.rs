@@ -1,8 +1,6 @@
 //! What ends a fix that would go on for ever, and what waits for one.
 
-use evy_host::deps::fake::FakeTool;
-use evy_host::deps::provider::Resolved;
-
+use super::asked::{Chrome, needs_chrome};
 use super::*;
 use crate::tools::{Computer, NEW};
 
@@ -108,50 +106,47 @@ async fn a_break_just_outside_the_window_starts_the_list() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_of_evys_own_waits_for_a_pause_a_question_and_a_fix() {
-    let bench = Bench::new(&[(MODEL, FixKind::Install)]);
-    let Bench {
-        checks,
-        mut runs,
-        handlers,
-        ..
-    } = bench;
-    let computer = Computer::new();
-    let node: &FakeTool = computer.tool("node");
-    node.publish(NEW);
-    computer.host.fakes.pi.hold_turns().unwrap();
-    let part_checks: Arc<dyn PartChecks> = checks.clone();
-    let mut opts = Opts {
-        checks: Some(part_checks),
-        ..Opts::default()
-    };
-    opts.hooks.fixes = handlers;
-    let mut host = computer.start_with(opts).await;
-    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
-    // It is let through, and no result comes back.
-    let reply = hook.check("page", call("public_page")).await;
-    assert!(allowed(&reply), "{reply}");
-    checks.breaks(MODEL);
-    host.first_check();
-    let run = timeout(TIMING.timeout(), runs.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    host.paused(&chat).await;
-    let latest = |s: &HostSnapshot| {
-        (s.tools.iter()).any(|t| t.tool == "node" && t.latest.as_deref() == Some(NEW))
-    };
-    host.wait_snap("the new version is known", latest).await;
-    assert_eq!(node.updates(), 0, "during a pause and a fix");
-    assert!(host.stop(&chat).await.cancelled);
-    host.held_then_withdrawn().await;
-    assert_eq!(node.updates(), 0, "during a fix");
-    checks.works(MODEL);
-    run.succeeds();
-    waits::until("the update", TIMING.timeout(), || node.updates() == 1).await;
-    let updated = |s: &HostSnapshot| {
-        let done = |p: &Resolved| p.version.as_deref() == Some(NEW);
-        node.program().as_ref().is_some_and(done) && s.runtime.agent.is_some()
-    };
-    host.wait_snap("the update is over", updated).await;
-    host.shutdown().await;
+    for asks in [true, false] {
+        let computer = Computer::new();
+        let node = computer.tool("node");
+        node.publish(NEW);
+        computer.host.fakes.pi.hold_turns().unwrap();
+        let mut bench = Bench::new(&[]);
+        let chrome = Arc::new(Chrome::default());
+        let mut opts = Opts::default();
+        opts.hooks.needs = vec![needs_chrome(&bench, &chrome)];
+        let mut host = computer.start_with(opts).await;
+
+        let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+        if asks {
+            // It is let through, and no result comes back.
+            let reply = hook.check("write", call("workspace_write")).await;
+            assert!(allowed(&reply), "{reply}");
+        }
+        let reply = hook.check("page", call("public_page")).await;
+        assert!(denied(&reply, reason("paused")), "{reply}");
+        host.paused(&chat).await;
+        let run = bench.run().await;
+        host.checked(Host::first_check).await;
+        assert_eq!(node.updates(), 0, "during a pause and a fix");
+        chrome.is_there();
+        if asks {
+            run.succeeds();
+            host.unsure().await;
+            host.held_then_withdrawn().await;
+            assert_eq!(node.updates(), 0, "during a question");
+            assert!(host.stop(&chat).await.cancelled);
+        } else {
+            assert!(host.stop(&chat).await.cancelled);
+            // The agent is back, and nothing but the fix is left to wait for.
+            host.wait_ready(RuntimeKind::Pi).await;
+            host.press(&host.snap().messages[0], "nothing");
+            host.wait_logged("came too late: nothing").await;
+            assert_eq!(node.updates(), 0, "during a fix");
+            run.succeeds();
+        }
+        host.updated("node").await;
+        host.wait_ready(RuntimeKind::Pi).await;
+        host.shutdown().await;
+    }
 }

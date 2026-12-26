@@ -118,7 +118,7 @@ impl Host {
     }
 
     /// The question about a change that may have happened, once EVY asks it.
-    async fn unsure(&mut self) -> EvyMessage {
+    pub(super) async fn unsure(&mut self) -> EvyMessage {
         let asks = |m: &EvyMessage| m.kind == MessageKind::UnsureAction;
         let snap = self
             .wait_snap("a question about a step", |s| s.messages.iter().any(asks))

@@ -219,8 +219,21 @@ impl Bench {
         self.start_with(self.opts())
     }
 
+    /// EVY starts, and knows only what is on the disk of what waits for me.
     fn start_with(&self, opts: Opts) -> Host {
+        self.forget_holds();
         Host::start(&self.fixture.dir, &self.fixture.fakes, opts)
+    }
+
+    /// As after EVY has quit.
+    fn forget_holds(&self) {
+        let fakes = &self.fixture.fakes;
+        let agents = [&fakes.pi, &fakes.hermes].map(|agent| agent.install_holds());
+        for holds in agents.into_iter().chain([self.model.install_holds()]) {
+            for (tool, why) in holds.lasting() {
+                assert!(holds.clear_hold(&tool, Some(&why)));
+            }
+        }
     }
 
     async fn ready(&self) -> Host {
@@ -228,6 +241,7 @@ impl Bench {
     }
 
     async fn ready_with(&self, opts: Opts) -> Host {
+        self.forget_holds();
         let started = Host::ready(&self.fixture.dir, &self.fixture.fakes, opts);
         // The start is a large future: boxed, so each caller's own stays small.
         Box::pin(started).await

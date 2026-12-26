@@ -105,7 +105,7 @@ impl Host {
     }
 
     /// The host as the check that `ask` brings about ends, with what follows from it begun.
-    async fn checked(&mut self, ask: impl FnOnce(&Host)) -> HostSnapshot {
+    pub(super) async fn checked(&mut self, ask: impl FnOnce(&Host)) -> HostSnapshot {
         let before = view(&self.snap(), "hermes").checked_at_ms;
         ask(self);
         self.wait_snap("the check", |s| {
@@ -115,7 +115,7 @@ impl Host {
         .await
     }
 
-    async fn updated(&mut self, name: &str) -> ToolView {
+    pub(super) async fn updated(&mut self, name: &str) -> ToolView {
         self.wait_tool(name, |t| {
             t.version.as_deref() == Some(NEW) && t.activity == ToolActivity::Idle
         })
