@@ -22,7 +22,7 @@ use super::audit::{AuditReason, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidate, Candidates, Failure, IntentExtractor, PageNamer};
+use super::intent::{Candidate, Failure, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
@@ -42,31 +42,16 @@ use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest};
 
 mod models;
 mod native;
+mod reading;
 mod refuse;
 mod saved;
 mod unchecked;
 mod view;
 use native::{allow_once, answer_native, refusal};
+use reading::Intent;
+pub(super) use reading::Reading;
 use unchecked::{Cause, Unmade};
 use view::{Asked, check_view, native_view};
-
-#[derive(Default)]
-pub(super) enum Intent {
-    /// Nothing was extracted: a scheduled turn, or extraction failed or ran out of time. Ordinary
-    /// policy decides every step.
-    #[default]
-    None,
-    /// An interactive turn whose first native step has not arrived yet. Extraction starts with
-    /// that step, when the model is no longer busy with the agent's first reply. Holds the owner's
-    /// message.
-    Deferred(String),
-    /// Extraction runs; checks wait for it.
-    Pending,
-    Ready {
-        text: String,
-        candidates: Candidates,
-    },
-}
 
 /// What deciding checks needs for the engine's life, whichever turn they belong to.
 pub(super) struct Services {
@@ -115,9 +100,9 @@ pub(super) struct Approvals {
     ops: Vec<CheckedOp>,
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
-    pub intent: Intent,
-    /// Extraction still running. Dropped on retirement, which cancels it.
-    extraction: Option<AbortOnDrop>,
+    intent: Intent,
+    /// How many readings of what I asked for the turn started.
+    readings: u32,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
     /// Requests of earlier readings that are spent: what I ask for is read again when a message
@@ -179,7 +164,7 @@ impl Approvals {
     }
 
     fn ready(&self, id: &str) -> bool {
-        !matches!(self.intent, Intent::Pending)
+        self.intent.settled()
             && (self.op(id))
                 .is_some_and(|entry| matches!(entry.state, OpState::Held) && !entry.waits())
     }

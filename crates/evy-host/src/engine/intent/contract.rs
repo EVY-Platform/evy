@@ -63,10 +63,31 @@ pub(crate) struct IntentContract {
     /// The system prompt, one line per entry.
     pub system: Vec<String>,
     pub user: IntentUser,
-    /// The unresolved choice reported when the owner's message does not fit the budget.
-    pub over_budget: String,
+    pub matching: IntentMatching,
     /// The JSON schema of a reply, sent as Ollama's `format`.
     pub schema: serde_json::Value,
+}
+
+/// How the host reads the exclusions of a reply. The model is not sent these.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentMatching {
+    /// Words that join others or name a sort of thing ("to", "licence"): two names that share
+    /// only these are not alike.
+    pub undistinguishing_words: BTreeSet<String>,
+    /// What an exclusion's evidence has at least one of, as [`spoken`] writes it: words that
+    /// forbid, or that keep something for the owner to do.
+    pub forbidding_phrases: BTreeSet<String>,
+}
+
+/// The words of `text` in lower case, one space apart, with contractions whole ("don't").
+pub(super) fn spoken(text: &str) -> String {
+    let text = text.to_lowercase().replace('’', "'");
+    let words: Vec<_> = (text.split(|c: char| !c.is_alphanumeric() && c != '\''))
+        .map(|word| word.trim_matches('\''))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,7 +181,11 @@ impl IntentContract {
     fn validate(&self) -> Result<()> {
         let chat = self.chat();
         chat.validate("extraction", [&self.prompt_version, &self.schema_version])?;
-        ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
+        let phrases = &self.matching.forbidding_phrases;
+        ensure!(
+            !phrases.is_empty() && phrases.iter().all(|p| !p.is_empty() && spoken(p) == *p),
+            "forbidding phrases must be lowercase words one space apart"
+        );
         let u = &self.user;
         placeholders(&u.message, &["text"])?;
         placeholders(&u.quoted_item, &["text"])?;

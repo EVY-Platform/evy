@@ -414,7 +414,8 @@ async fn what_i_asked_for_is_read_again_after_a_steer() {
     let intent: IntentScript = Arc::new(move |text: &str| {
         let (reply, answer) = oneshot::channel::<()>();
         started.send((text.to_owned(), reply)).unwrap();
-        Box::pin(async move { answer.await.ok().and(None) })
+        let nothing = neutral_intent()(text);
+        Box::pin(async move { answer.await.ok().and(nothing.await) })
     });
     let mut w = Working::steered(Opts {
         intent,

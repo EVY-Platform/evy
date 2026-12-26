@@ -153,8 +153,7 @@ impl Script for BrowserScript {
     }
 
     /// A page-subject request (its schema names the subject) gets the fixture's subject for the
-    /// site in its address; the scripted scenario's request gets the fixture's reading; anything
-    /// else fails, as a missing model would.
+    /// site in its address; the scripted scenario's request gets the fixture's reading.
     fn chat(&self, request: &Value) -> Option<String> {
         // The owner's words or the page are the last message, after the instructions.
         let user = request["messages"].as_array()?.last()?["content"].as_str()?;

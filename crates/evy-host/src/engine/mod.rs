@@ -173,13 +173,7 @@ enum TaskMsg {
         op: u64,
         result: std::result::Result<SessionReady, turn::OpenFailed>,
     },
-    /// The owner's message in the turn `generation` and what it asked for. Errors provide no
-    /// coverage.
-    Intent {
-        generation: u64,
-        conn_id: Option<u64>,
-        result: Result<(String, intent::Candidates), intent::Failure>,
-    },
+    Intent(approval::Reading),
     /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
     SteerRead {
         generation: u64,
@@ -570,11 +564,7 @@ impl Core {
             TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
-            TaskMsg::Intent {
-                generation,
-                conn_id,
-                result,
-            } => self.on_intent(generation, conn_id, result),
+            TaskMsg::Intent(reading) => self.on_intent(reading),
             TaskMsg::SteerRead {
                 generation,
                 conn_id,
