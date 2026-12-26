@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, watch};
 use crate::api::{ModelState, ModelStatus, StartFailure, StartPart};
 use crate::channel;
 use crate::config::Component;
+use crate::deps::environment::HostEnvironment;
 use crate::deps::installs::{InstallHolds, InstallLock, Installs, Look, held_by};
 use crate::deps::manager::FailedChange;
 use crate::deps::progress::ProgressSink;
@@ -46,6 +47,8 @@ pub(super) struct ServerTool {
     pub(super) store: Arc<Store>,
     /// Who is told when the database of `store` failed.
     pub(super) failures: Arc<OnceLock<mpsc::UnboundedSender<StartFailure>>>,
+    /// For whom it is installed.
+    pub(super) owner: HostEnvironment,
 }
 
 impl ServerTool {

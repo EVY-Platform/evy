@@ -45,6 +45,7 @@ fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettin
         holds,
         store: Arc::new(store(dir)),
         failures: Arc::default(),
+        owner: HostEnvironment::from_vars([]),
     }
 }
 
@@ -384,11 +385,14 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
     config.install_home = Some(home.clone());
     let store = Store::open(&config.layout().db(), &config.settings.engine().store).unwrap();
     let owner = HostEnvironment::from_vars([]);
-    let mut m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
-    assert_eq!(m.tool.installs.look(&[]).await.unwrap(), Look::Missing);
+    let m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
+    assert_eq!(
+        m.bound().tool.installs.look(&[]).await.unwrap(),
+        Look::Missing
+    );
     let program = home.join("usr/local/bin/ollama");
     write_atomic_executable(&program, b"").unwrap();
-    let Look::Found(found) = m.tool.installs.look(&[]).await.unwrap() else {
+    let Look::Found(found) = m.bound().tool.installs.look(&[]).await.unwrap() else {
         panic!("not found");
     };
     assert_eq!(found.program, program);
@@ -396,7 +400,7 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
     // The tools of the same host have it too, unless its server is elsewhere.
     let registry = deps::registry().unwrap();
     let remote = test_config(&FX.fake_ollama.external_endpoint, tmp.path());
-    for (ollama, there) in [(&m.config, true), (&remote, false)] {
+    for (ollama, there) in [(&m.bound().config, true), (&remote, false)] {
         let values = ollama.local_install_values();
         let tools = ToolManager::for_host(registry, &config, &owner, values.as_deref()).unwrap();
         let looked = tools.look().await.unwrap();

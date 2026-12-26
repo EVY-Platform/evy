@@ -34,7 +34,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{ModelState, ModelStatus, StartFailure};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
+use crate::config::{Component, DataLayout, HostConfig, ModelSettings, ModelTiming, Settings};
 use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::installs::{Installs, Look};
@@ -123,34 +123,62 @@ impl ServerTool {
     ) -> Result<ServerTool> {
         let registry = deps::registry()?;
         let name = (registry.chosen(Purpose::ModelServer)).context("no model server is chosen")?;
-        let provider =
-            Arc::new(registry.system_tool(name, config, owner, ollama.install_values())?);
-        let settings = config.settings.install();
         let holds = InstallHolds::default();
         Ok(ServerTool {
             name,
-            installs: Installs::new((name, registry.label(name)?), provider, settings, &holds),
+            installs: installs_for(name, config, ollama, owner, &holds)?,
             holds,
             lock: registry.install_lock(config, owner)?,
             store,
             failures: Arc::default(),
+            owner: owner.clone(),
+        })
+    }
+
+    /// The same tool for the server of `ollama`.
+    fn at(&self, config: &HostConfig, ollama: &OllamaConfig) -> Result<ServerTool> {
+        Ok(ServerTool {
+            installs: installs_for(self.name, config, ollama, &self.owner, &self.holds)?,
+            ..self.clone()
         })
     }
 }
 
+/// The installs of the tool `name`, whose server is the one of `ollama`.
+fn installs_for(
+    name: &str,
+    config: &HostConfig,
+    ollama: &OllamaConfig,
+    owner: &HostEnvironment,
+    holds: &InstallHolds,
+) -> Result<Installs> {
+    let registry = deps::registry()?;
+    let provider = registry.system_tool(name, config, owner, ollama.install_values())?;
+    let settings = config.settings.install();
+    let named = (name, registry.label(name)?);
+    Ok(Installs::new(named, Arc::new(provider), settings, holds))
+}
+
 #[derive(Debug)]
 pub struct OllamaManager {
-    config: OllamaConfig,
-    tool: ServerTool,
-    tx: watch::Sender<ModelStatus>,
+    bound: Mutex<Bound>,
     task: Mutex<Option<JoinHandle<()>>>,
-    child: ServeChild,
     /// Whether a server can be started, as it was when none answered last.
     program: Arc<Mutex<Program>>,
     /// Where the worker logs, once it was started.
     log: Mutex<Option<LogSink>>,
     /// Nothing manages the server any more.
     closed: AtomicBool,
+}
+
+/// The server and the model that are managed, until [`ModelManager::rebind`] names others.
+#[derive(Clone, Debug)]
+struct Bound {
+    config: OllamaConfig,
+    tool: ServerTool,
+    /// Each has its own, so what is still said of others reaches nobody.
+    tx: watch::Sender<ModelStatus>,
+    child: ServeChild,
 }
 
 /// The `ollama serve` this host started, while it runs. Kept across repairs and updates, so the status
@@ -171,35 +199,50 @@ impl OllamaManager {
     }
 
     fn new(config: OllamaConfig, tool: ServerTool) -> Self {
-        let status = ModelStatus::new(&config.origin, config.called.clone());
         OllamaManager {
-            config,
-            tool,
-            tx: watch::Sender::new(status),
+            bound: Mutex::new(Bound::new(config, tool)),
             task: Mutex::new(None),
-            child: ServeChild::default(),
             program: Arc::new(Mutex::new(Program::Missing)),
             log: Mutex::new(None),
             closed: AtomicBool::new(false),
         }
     }
 
+    fn bound(&self) -> Bound {
+        lock(&self.bound).clone()
+    }
+
     fn worker(&self, log: LogSink) -> Worker {
+        self.worker_of(self.bound(), log)
+    }
+
+    fn worker_of(&self, bound: Bound, log: LogSink) -> Worker {
+        let Bound {
+            config,
+            tool,
+            tx,
+            child,
+        } = bound;
         Worker {
-            config: self.config.clone(),
-            tool: self.tool.clone(),
-            tx: self.tx.clone(),
-            log,
             http: http_client(
-                &self.config.timing,
-                self.config.timing.pull_idle_timeout,
-                self.config.use_proxy,
+                &config.timing,
+                config.timing.pull_idle_timeout,
+                config.use_proxy,
             ),
+            config,
+            tool,
+            tx,
+            log,
             tag_runner: None,
             last_error: None,
             program: self.program.clone(),
-            child: self.child.clone(),
+            child,
         }
+    }
+
+    /// The status, as `change` leaves it.
+    fn say(&self, change: impl FnOnce(&mut ModelStatus)) {
+        lock(&self.bound).tx.send_modify(change);
     }
 
     /// Manages the server from now on, unless that goes on or was ended for good. `may_start`: a server
@@ -212,7 +255,7 @@ impl OllamaManager {
         let Some(log) = lock(&self.log).clone() else {
             return;
         };
-        self.tx.send_modify(|s| s.state = ModelState::Checking);
+        self.say(|s| s.state = ModelState::Checking);
         *task = Some(tokio::spawn(self.worker(log).run(may_start)));
     }
 
@@ -231,6 +274,18 @@ impl OllamaManager {
     }
 }
 
+impl Bound {
+    fn new(config: OllamaConfig, tool: ServerTool) -> Bound {
+        let status = ModelStatus::new(&config.origin, config.called.clone());
+        Bound {
+            config,
+            tool,
+            tx: watch::Sender::new(status),
+            child: ServeChild::default(),
+        }
+    }
+}
+
 #[async_trait]
 impl ModelManager for OllamaManager {
     fn start(&self, log: LogSink) {
@@ -245,21 +300,21 @@ impl ModelManager for OllamaManager {
     }
 
     fn repairs(self: Arc<Self>) -> Option<Arc<dyn ModelRepairs>> {
-        let local = self.config.origin.management() == OllamaManagement::Local;
+        let local = self.bound().config.origin.management() == OllamaManagement::Local;
         let repairs: Arc<dyn ModelRepairs> = self;
         local.then_some(repairs)
     }
 
     fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
-        self.tool.failures.get_or_init(|| failures);
+        self.bound().tool.failures.get_or_init(|| failures);
     }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
-        self.tx.subscribe()
+        lock(&self.bound).tx.subscribe()
     }
 
     fn install_holds(&self) -> InstallHolds {
-        self.tool.holds.clone()
+        self.bound().tool.holds
     }
 
     async fn shutdown(&self) {
@@ -269,7 +324,7 @@ impl ModelManager for OllamaManager {
 
     async fn pause(&self, step: String) {
         self.stop_work().await;
-        self.tx.send_modify(|s| {
+        self.say(|s| {
             s.state = ModelState::Updating { step };
             s.version = None;
             s.loaded = false;
@@ -278,17 +333,17 @@ impl ModelManager for OllamaManager {
     }
 
     fn show_update(&self, step: String) {
-        self.tx
-            .send_modify(|s| s.state = ModelState::Updating { step });
+        self.say(|s| s.state = ModelState::Updating { step });
     }
 
     async fn end_servers(&self, program: &Path) -> Result<()> {
-        let (program, args) = (program.to_owned(), self.config.serve_args.clone());
-        let timing = self.config.timing;
+        let Bound { config, child, .. } = self.bound();
+        let (program, args) = (program.to_owned(), config.serve_args);
+        let timing = config.timing;
         let stopped = async |group| {
             stop_group(group, timing.stop_wait, timing.stop_poll).await;
         };
-        let child = lock(&self.child).take();
+        let child = lock(&child).take();
         if let Some(mut child) = child
             && let Some(own) = child.id()
         {
@@ -304,6 +359,44 @@ impl ModelManager for OllamaManager {
 
     fn resume(&self) {
         self.manage(true);
+    }
+
+    fn rebind(&self, config: &HostConfig) -> Result<()> {
+        let ollama = OllamaConfig::for_host(&config.settings, &config.layout());
+        {
+            let mut bound = lock(&self.bound);
+            let tool = bound.tool.at(config, &ollama)?;
+            let mut next = Bound::new(ollama, tool);
+            if next.config.origin == bound.config.origin {
+                next.child = bound.child.clone();
+            }
+            *bound = next;
+        }
+        // Its last words are of what it managed, and reach nobody.
+        if let Some(task) = lock(&self.task).take() {
+            task.abort();
+        }
+        self.manage(true);
+        Ok(())
+    }
+
+    async fn callable(&self, model: &ModelSettings) -> Result<String, ModelFailure> {
+        if model.ollama().management() == OllamaManagement::External {
+            return Ok(model.base().to_owned());
+        }
+        let bound = self.bound();
+        let config = OllamaConfig {
+            origin: model.ollama().clone(),
+            model: model.base().to_owned(),
+            called: model.id().to_owned(),
+            ..bound.config
+        };
+        let log = lock(&self.log).clone().unwrap_or_else(LogSink::discard);
+        let mut worker = self.worker_of(Bound::new(config, bound.tool), log);
+        if worker.version().await.is_err() {
+            return Err(ModelFailure::silent(&worker.config.endpoint()));
+        }
+        worker.called().await
     }
 }
 
@@ -476,20 +569,7 @@ impl Worker {
             s.version = Some(version);
             s.managed = managed;
         });
-        if self.find_model().await?.is_none() {
-            return Err(ModelFailure::ModelMissing {
-                address: self.config.endpoint(),
-                model: self.config.model.clone(),
-            });
-        }
-        let called = if self.external() {
-            self.config.model.clone()
-        } else {
-            let copy = self.ensure_copy(false).await;
-            copy.map_err(|e| ModelFailure::CopyNotMade {
-                why: format!("{e:#}"),
-            })?
-        };
+        let called = self.called().await?;
         let runner = self.tag_runner.clone();
         self.update(|s| {
             s.model = called;
@@ -499,6 +579,23 @@ impl Worker {
             }
         });
         Ok(())
+    }
+
+    /// How EVY calls the model, which has to be there: on this computer by the name of its copy.
+    async fn called(&mut self) -> Result<String, ModelFailure> {
+        if self.find_model().await?.is_none() {
+            return Err(ModelFailure::ModelMissing {
+                address: self.config.endpoint(),
+                model: self.config.model.clone(),
+            });
+        }
+        if self.external() {
+            return Ok(self.config.model.clone());
+        }
+        let copy = self.ensure_copy(false).await;
+        copy.map_err(|e| ModelFailure::CopyNotMade {
+            why: format!("{e:#}"),
+        })
     }
 
     /// Starts the server of the program that is on this computer, and returns its version. `err` says

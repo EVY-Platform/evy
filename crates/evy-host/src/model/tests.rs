@@ -28,6 +28,7 @@ mod check;
 mod copy;
 mod fake;
 mod installs;
+mod pair;
 mod shutdown;
 mod updates;
 

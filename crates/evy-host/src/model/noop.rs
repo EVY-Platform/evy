@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use async_trait::async_trait;
+use evy_contracts::model_failure::ModelFailure;
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::manager::{ModelManager, ModelRepairs, lock};
 use crate::api::{ModelState, ModelStatus, StartFailure};
-use crate::config::Settings;
+use crate::config::{HostConfig, ModelSettings, Settings};
 use crate::deps::InstallHolds;
 use crate::log::LogSink;
 
@@ -20,11 +21,13 @@ pub enum ModelStep {
     Pause,
     EndServers,
     Resume,
+    /// It is to manage another server or model.
+    Rebind,
 }
 
 #[derive(Debug)]
 pub struct NoopModelManager {
-    tx: watch::Sender<ModelStatus>,
+    tx: Mutex<watch::Sender<ModelStatus>>,
     starts: AtomicUsize,
     steps: Mutex<Vec<ModelStep>>,
     failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
@@ -33,20 +36,23 @@ pub struct NoopModelManager {
     repairs: Mutex<Option<Arc<dyn ModelRepairs>>>,
 }
 
+/// A server that has `model` loaded.
+fn ready(model: &ModelSettings) -> ModelStatus {
+    ModelStatus {
+        state: ModelState::Ready,
+        loaded: true,
+        ..ModelStatus::new(model.ollama(), model.id().to_owned())
+    }
+}
+
 impl NoopModelManager {
     pub fn new() -> Self {
         NoopModelManager::for_settings(&Settings::defaults())
     }
 
     pub fn for_settings(settings: &Settings) -> Self {
-        let model = settings.model();
-        let status = ModelStatus {
-            state: ModelState::Ready,
-            loaded: true,
-            ..ModelStatus::new(model.ollama(), model.id().to_owned())
-        };
         NoopModelManager {
-            tx: watch::Sender::new(status),
+            tx: Mutex::new(watch::Sender::new(ready(settings.model()))),
             starts: AtomicUsize::new(0),
             steps: Mutex::default(),
             failures: OnceLock::new(),
@@ -73,7 +79,7 @@ impl NoopModelManager {
 
     /// It reports its status as `change` leaves it.
     pub fn say(&self, change: impl FnOnce(&mut ModelStatus)) {
-        self.tx.send_modify(change);
+        lock(&self.tx).send_modify(change);
     }
 
     /// It meets `failure` of the chat store.
@@ -112,7 +118,7 @@ impl ModelManager for NoopModelManager {
     }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
-        self.tx.subscribe()
+        lock(&self.tx).subscribe()
     }
 
     fn install_holds(&self) -> InstallHolds {
@@ -131,8 +137,7 @@ impl ModelManager for NoopModelManager {
     }
 
     fn show_update(&self, step: String) {
-        self.tx
-            .send_modify(|s| s.state = ModelState::Updating { step });
+        self.say(|s| s.state = ModelState::Updating { step });
     }
 
     async fn end_servers(&self, _program: &Path) -> Result<()> {
@@ -142,6 +147,16 @@ impl ModelManager for NoopModelManager {
 
     fn resume(&self) {
         lock(&self.steps).push(ModelStep::Resume);
-        self.tx.send_modify(|s| s.state = ModelState::Ready);
+        self.say(|s| s.state = ModelState::Ready);
+    }
+
+    fn rebind(&self, config: &HostConfig) -> Result<()> {
+        lock(&self.steps).push(ModelStep::Rebind);
+        *lock(&self.tx) = watch::Sender::new(ready(config.settings.model()));
+        Ok(())
+    }
+
+    async fn callable(&self, model: &ModelSettings) -> Result<String, ModelFailure> {
+        Ok(model.id().to_owned())
     }
 }

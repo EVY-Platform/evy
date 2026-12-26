@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use async_trait::async_trait;
+use evy_contracts::model_failure::ModelFailure;
 use tokio::sync::{mpsc, watch};
 
 use crate::api::{ModelStatus, StartFailure};
+use crate::config::{HostConfig, ModelSettings};
 use crate::deps::InstallHolds;
 use crate::deps::manager::FailedChange;
 use crate::deps::progress::ProgressSink;
@@ -50,6 +52,15 @@ pub trait ModelManager: Send + Sync {
     /// Manages the server again after [`ModelManager::pause`]: looks whether it answers, and starts
     /// it once when it does not. Changes nothing otherwise.
     fn resume(&self);
+
+    /// Manages the server and the model that `config` names from now on, as after a start. Whoever
+    /// follows the status asks for [`ModelManager::status`] again: the one from before says nothing more.
+    fn rebind(&self, config: &HostConfig) -> Result<()>;
+
+    /// How EVY calls `model`, which it does not use yet. On this computer that is EVY's copy, which is
+    /// made when there is none. Elsewhere it is the model itself, and nothing is asked there. It starts,
+    /// installs and downloads nothing.
+    async fn callable(&self, model: &ModelSettings) -> Result<String, ModelFailure>;
 }
 
 /// What can start a model server that does not answer.
