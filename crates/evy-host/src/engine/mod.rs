@@ -184,7 +184,7 @@ enum TaskMsg {
     /// What the local model named a site's subject, asked for the `attempt`th time.
     PageSubject {
         site: String,
-        attempt: u32,
+        number: u64,
         result: Result<String, intent::Failure>,
     },
     /// The classifier loaded (with a line for the log) or why it could not.
@@ -573,9 +573,9 @@ impl Core {
             } => self.on_steer_read(generation, conn_id, &message_id, result),
             TaskMsg::PageSubject {
                 site,
-                attempt,
+                number,
                 result,
-            } => self.on_page_subject(&site, attempt, result),
+            } => self.on_page_subject(&site, number, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {

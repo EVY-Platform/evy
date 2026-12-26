@@ -22,7 +22,7 @@ use super::audit::{AuditReason, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidate, Failure, IntentExtractor, PageNamer};
+use super::intent::{Candidate, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
@@ -48,8 +48,8 @@ mod saved;
 mod unchecked;
 mod view;
 use native::{allow_once, answer_native, refusal};
-use reading::Intent;
 pub(super) use reading::Reading;
+use reading::{Intent, Naming};
 use unchecked::{Cause, Unmade};
 use view::{Asked, check_view, native_view};
 
@@ -83,13 +83,6 @@ impl Services {
             naming: HashMap::new(),
         }
     }
-}
-
-/// The model is asked what a site is about for the `attempt`th time, or was and failed.
-struct Naming {
-    attempt: u32,
-    /// Why it failed; asked once more when nothing else keeps the model busy.
-    failed: Option<Failure>,
 }
 
 #[derive(Default)]

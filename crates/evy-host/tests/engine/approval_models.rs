@@ -4,6 +4,7 @@ use evy_contracts::parts::{PartHealth, REPAIR_TEXT};
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
+use super::steer::reader;
 use super::waiting::message;
 use super::*;
 
@@ -231,6 +232,60 @@ async fn an_answer_to_the_first_reading_cannot_stand_for_the_second() {
     let deny = WIRE["replies"]["deny"]["reason"].as_str().unwrap();
     assert!(denied(&reply, deny), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// The step that waited for the first reading is decided on the second one, of both messages.
+#[tokio::test]
+async fn a_reading_replaced_by_a_steering_message_is_dropped_on_its_first_attempt() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        steer: reader("now").0,
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let both = &FX.approvals.intents["taxes_then_forbidden"];
+    let asked = &FX.approvals.intents["taxes"];
+    let (chat, hook) = host.streaming_request(asked).await;
+    let waiting = hook.ask("open", call("taxly_page"));
+    let first = next_call(&mut readings).await;
+    let more = both.text.strip_prefix(&asked.text).unwrap().trim();
+    host.send_message(&message(&chat, more));
+    let second = next_call(&mut readings).await;
+    // It would have allowed the step.
+    first.send(asked.candidates.to_string()).unwrap_err();
+    second.send(both.candidates.to_string()).unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    let deny = WIRE["replies"]["deny"]["reason"].as_str().unwrap();
+    assert!(denied(&reply, deny), "{reply}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_page_name_that_arrives_after_its_question_was_replaced_is_not_cached() {
+    let (started, mut names) = mpsc::unbounded_channel();
+    let opts = Opts {
+        pages: Some(Arc::new(move |_address, _title| {
+            let (reply, answer) = oneshot::channel::<String>();
+            started.send(reply).unwrap();
+            Box::pin(async move { answer.await.ok() })
+        })),
+        ..short_approvals()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("page", call("public_page"));
+    let first = next_call(&mut names).await;
+    let second = next_call(&mut names).await;
+    // Its time ran out. A page about my mail would need my permission.
+    first.send("email".to_owned()).unwrap_err();
+    second.send("travel".to_owned()).unwrap();
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    hook.run("again", call("public_page")).await;
+    assert!(names.try_recv().is_err(), "asked again");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
