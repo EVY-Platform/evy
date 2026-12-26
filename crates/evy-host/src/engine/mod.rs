@@ -665,7 +665,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
-        self.end_silent_preparation(now);
+        self.end_silent_preparations(now);
         self.end_checks(now);
         (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing

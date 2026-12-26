@@ -4,14 +4,16 @@
 //! The full check of an agent judges what that agent itself runs from, when it ran on the new version. A
 //! check that fails is for the fixes of the agent ([`Core::to_put_back`]). An agent that is not in use is
 //! tried ([`Core::try_agent`]): it starts beside the one in use, opens one session and ends again. What no
-//! agent judges was judged by its own check.
+//! agent on this computer judges was judged by its own check.
 
 use std::sync::Arc;
 
+use anyhow::anyhow;
 use evy_contracts::parts::PartId;
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
 
+use super::fixes_state::Stopper;
 use super::health_state::Subject;
 use super::messages_state::Saying;
 use super::supervise::prepare;
@@ -32,13 +34,12 @@ impl Core {
             .filter(|tool| self.tools.entry(*tool).unjudged().is_some())
             .collect();
         for &tool in &unjudged {
-            let managed = &self.tools.all()[tool];
-            let entry = self.tools.entry(tool);
-            if managed.judges.is_empty() {
+            let judges = self.judges_of(tool);
+            if judges.is_empty() {
                 // One that does not run was not found.
-                let fails = entry.program().is_none();
+                let fails = self.tools.entry(tool).program().is_none();
                 self.tools.settle(tool, fails.then_some(ChangeBy::Evy));
-            } else if managed.judges.contains(&self.kind)
+            } else if judges.contains(&self.kind)
                 && self
                     .proved()
                     .is_some_and(|ran| self.is_pending_in(tool, ran))
@@ -48,7 +49,7 @@ impl Core {
         }
         for kind in RuntimeKind::ALL {
             let judges = |tool: &usize| {
-                let judges = &self.tools.all()[*tool].judges;
+                let judges = self.judges_of(*tool);
                 judges.contains(&kind) && !judges.contains(&self.kind)
             };
             let its: Vec<usize> = unjudged.iter().copied().filter(judges).collect();
@@ -58,6 +59,22 @@ impl Core {
                 self.tools.ask_try(kind, &its);
             }
         }
+    }
+
+    /// The tools that the agent `kind` itself runs from.
+    pub(super) fn agent_tools(&self, kind: RuntimeKind) -> Vec<usize> {
+        let its = |tool: &usize| self.tools.all()[*tool].judges.contains(&kind);
+        (0..self.tools.all().len()).filter(its).collect()
+    }
+
+    /// The agents whose full check says whether an update of `tool` works: the one in use, and one that is
+    /// on this computer. None is installed for it.
+    fn judges_of(&self, tool: usize) -> Vec<RuntimeKind> {
+        let there = |tool: &usize| self.tools.entry(*tool).program().is_some();
+        let judges =
+            |kind: &RuntimeKind| *kind == self.kind || self.agent_tools(*kind).iter().all(there);
+        let its = self.tools.all()[tool].judges.iter().copied();
+        its.filter(judges).collect()
     }
 
     /// The programs of the launch in use, once its hook attached.
@@ -84,10 +101,10 @@ impl Core {
             let managed = &self.tools.all()[*tool];
             managed.runtimes.contains(&kind) && self.tools.entry(*tool).pending().is_some()
         };
-        let own = |tool: &usize| self.tools.all()[*tool].judges.contains(&kind);
+        let own = self.agent_tools(kind);
         (0..self.tools.all().len())
             .filter(its)
-            .max_by_key(|tool| (own(tool), *tool))
+            .max_by_key(|tool| (own.contains(tool), *tool))
     }
 
     pub(super) fn accept_update(&mut self, tool: usize, manager: &Arc<ToolManager>) {
@@ -209,9 +226,14 @@ impl Core {
         let op = self.begin_tool_job(Job::Try(kind), false, false);
         let launch = self.next_op();
         let (attached, sessions) = mpsc::unbounded_channel();
+        let stopper = Stopper::default();
         self.trial = Some(Trial {
             kind,
             launch,
+            op,
+            doing: None,
+            heard_at: Some(self.clock.now()),
+            stopper: stopper.clone(),
             attached,
         });
         self.log.info(
@@ -235,7 +257,9 @@ impl Core {
         let (store, tasks) = (self.store.clone(), self.tasks_tx.clone());
         let work = async move {
             let prepared = prepare(&*trying.adapter, Preparation::Ensure, &store, &tasks, op);
-            let ran = match prepared.await {
+            let prepared = stopper.run(prepared).await;
+            channel::tell(&tasks, TaskMsg::Prepared { op });
+            let ran = match prepared.unwrap_or_else(|| Err(anyhow!(stopper.why()))) {
                 Ok(()) => trying.run().await,
                 Err(error) => Err(error),
             };
@@ -271,9 +295,11 @@ impl Core {
             Err(why) => format!("{kind} does not work: {why}"),
         };
         self.log.info(Component::Engine, how);
-        for tool in 0..self.tools.all().len() {
-            let pending = self.tools.entry(tool).pending().is_some();
-            if !pending || !self.tools.all()[tool].judges.contains(&kind) {
+        if ran.is_ok() {
+            self.health.failed_agents.remove(&kind);
+        }
+        for tool in self.agent_tools(kind) {
+            if self.tools.entry(tool).pending().is_none() {
                 continue;
             }
             match ran {

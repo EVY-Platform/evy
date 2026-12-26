@@ -761,3 +761,49 @@ async fn an_install_i_stop_waits_until_i_say_so() {
     host.shutdown().await;
     fixture.assert_intact();
 }
+
+/// Hermes is not in use, and is tried for its update. EVY can be busy with that alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_try_goes_quiet_or_is_stopped_does_not_work() {
+    for stops in [false, true] {
+        let computer = Computer::new();
+        let Fakes { pi, hermes } = &computer.host.fakes;
+        (computer.hermes()).leave_pending(OLD, NEW, Source::Found);
+        let _never = hermes.hold_next_prepare();
+        let mut host = Box::pin(computer.start_with(impatient())).await;
+        host.wait_preparing(hermes).await;
+        host.install_slowly(hermes, "Hermes").await;
+        if stops {
+            host.send(Command::StopInstall);
+        } else {
+            host.clock.advance(quiet_time());
+        }
+        let text = back_to_old("Hermes");
+        host.wait_event(|e| matches!(e, Event::MessageChanged(m) if m.text == text))
+            .await;
+        assert_eq!(computer.hermes().settled(), [put_back()]);
+        assert_eq!(host.snap().installing, None);
+        assert_eq!([pi.starts(), hermes.starts()], [1, 0], "Pi runs on");
+        host.shutdown().await;
+    }
+}
+
+/// Hermes stands in for Pi and breaks, so EVY changes to Pi when I have it try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evy_says_that_my_agent_works_only_once_it_passed_its_check() {
+    let fixture = HostFixture::new();
+    let Fakes { pi, hermes } = &fixture.fakes;
+    let mut host = standing_in(&fixture).await;
+    hermes.fail_next_starts(usize::MAX);
+    kill(hermes.agent_pid().unwrap());
+    let told = host.offers(&["try_again"]).await;
+    pi.end_check_as(&[FakeOpen::Die]);
+    host.press(&told, "try_again");
+    wait_until("Pi is started in its place", || pi.starts() == 2).await;
+    host.offers(&["try_again"]).await;
+    let says = |e: &Event| matches!(e, Event::MessageChanged(m) if m.text.contains("is back on"));
+    let said: Vec<&Event> = host.seen.iter().filter(|e| says(e)).collect();
+    assert!(said.is_empty(), "{said:?}");
+    host.shutdown().await;
+    fixture.assert_intact();
+}

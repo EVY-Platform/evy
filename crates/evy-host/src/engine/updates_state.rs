@@ -7,9 +7,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use super::checks::{Checked, PartChecks};
 use super::clock::Clock;
+use super::fixes_state::Stopper;
 use crate::config::Component;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -20,6 +22,12 @@ use crate::runtime::{RuntimeAdapter, StartedRuntime};
 pub(super) struct Trial {
     pub(super) kind: RuntimeKind,
     pub(super) launch: u64,
+    /// The job it is, whose preparation says this last, and ends by `stopper`. `heard_at`: when it last
+    /// said something or began. `None`: nothing waits for its next word.
+    pub(super) op: u64,
+    pub(super) doing: Option<String>,
+    pub(super) heard_at: Option<Instant>,
+    pub(super) stopper: Stopper,
     /// The sessions its hook attached from.
     pub(super) attached: mpsc::UnboundedSender<String>,
 }

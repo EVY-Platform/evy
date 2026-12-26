@@ -20,6 +20,7 @@ use super::fixes_state::{
     Mend, State, Stopper, Target, silent,
 };
 use super::parts::EngineHooks;
+use super::switch_state::SwitchBy;
 use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
@@ -271,14 +272,26 @@ impl Core {
     /// A fix that was passed over, and could be made now.
     fn applies_by_now(&self, target: &Target) -> Option<FixKind> {
         self.fixes.mend(target)?.passed_over().find(|kind| {
-            match self.fixes.handlers.of(target, *kind) {
-                Some(FixHandler::Reinstall) => self.may_reinstall(self.kind).is_ok(),
-                Some(FixHandler::PutBack) => self.to_put_back(self.kind).is_some(),
-                Some(FixHandler::OtherAgent) => self.may_change_agent().is_ok(),
-                Some(FixHandler::Work(work)) => matches!(work.applies(), Applies::Yes),
-                Some(FixHandler::Tool(_) | FixHandler::TellMe) | None => false,
-            }
+            let handler = self.fixes.handlers.of(target, *kind);
+            handler.is_some_and(|handler| self.applies(&handler) == Applies::Yes)
         })
+    }
+
+    /// Whether `handler` can help now.
+    fn applies(&self, handler: &FixHandler) -> Applies {
+        let or_not = |may: Result<(), String>| may.map_or_else(Applies::Skip, |()| Applies::Yes);
+        match handler {
+            FixHandler::TellMe => Applies::Yes,
+            FixHandler::Reinstall => or_not(self.may_reinstall(self.kind)),
+            FixHandler::PutBack => {
+                let no_update = &REPAIR_TEXT.fix.record.no_update;
+                let tool = self.to_put_back(self.kind);
+                or_not(tool.map(drop).ok_or_else(|| no_update.clone()))
+            }
+            FixHandler::OtherAgent => or_not(self.may_change_agent()),
+            FixHandler::Tool(tool) => self.another_copy_of(tool),
+            FixHandler::Work(work) => work.applies(),
+        }
     }
 
     /// Begins the next fix of `target`, once its check failed and what it needs works.
@@ -340,20 +353,15 @@ impl Core {
             }
             return true;
         }
-        let handler = self.fixes.handlers.of(target, kind);
-        let applies = match &handler {
-            Some(FixHandler::Work(work)) => work.applies(),
-            Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
-            // It starts the agent that is tried now.
-            Some(FixHandler::OtherAgent) if self.trial.is_some() => return false,
-            Some(FixHandler::OtherAgent) => {
-                (self.may_change_agent()).map_or_else(Applies::Skip, |()| Applies::Yes)
-            }
-            Some(FixHandler::TellMe | FixHandler::Reinstall | FixHandler::PutBack) | None => {
-                Applies::Yes
-            }
+        let Some(handler) = self.fixes.handlers.of(target, kind) else {
+            self.spend(target, kind, How::NotAvailable);
+            return true;
         };
-        match applies {
+        // It would start the agent that is tried now.
+        if matches!(handler, FixHandler::OtherAgent) && self.trial.is_some() {
+            return false;
+        }
+        match self.applies(&handler) {
             Applies::Yes => {}
             Applies::Skip(reason) => {
                 self.spend(target, kind, How::Skipped(reason));
@@ -367,61 +375,44 @@ impl Core {
         }
         let stopper = Stopper::default();
         let by = match handler {
-            Some(FixHandler::OtherAgent) => {
-                self.begin_switch(self.other_agent(), true, stopper.clone());
-                Ok(By::OtherAgent)
-            }
-            Some(FixHandler::TellMe) => {
+            FixHandler::TellMe => {
                 self.set_state(target, told(None));
                 return false;
             }
-            Some(FixHandler::Reinstall) => match self.may_reinstall(self.kind) {
-                Ok(()) => {
-                    self.reinstall();
-                    Ok(By::Launch)
-                }
-                Err(reason) => Err(How::Skipped(reason)),
-            },
-            Some(FixHandler::PutBack) => match self.to_put_back(self.kind) {
-                Some(tool) => {
-                    self.tools.settle(tool, Some(ChangeBy::Fix));
-                    Ok(By::Tool(self.tools.all()[tool].name.clone()))
-                }
-                None => Err(How::Skipped(REPAIR_TEXT.fix.record.no_update.clone())),
-            },
-            Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
-            Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
-            Some(FixHandler::Work(work)) => Ok(By::Work {
-                op: self.next_op(),
-                work,
+            FixHandler::Reinstall => {
+                self.reinstall();
+                Some(By::Launch)
+            }
+            FixHandler::PutBack => self.to_put_back(self.kind).map(|tool| {
+                self.tools.settle(tool, Some(ChangeBy::Fix));
+                By::Tool(self.tools.all()[tool].name.clone())
             }),
+            FixHandler::OtherAgent => {
+                self.begin_switch(self.other_agent(), SwitchBy::Fix, stopper.clone());
+                Some(By::OtherAgent)
+            }
+            FixHandler::Tool(tool) => self.tools.ask_for_fix(&tool).then_some(By::Tool(tool)),
+            FixHandler::Work(work) => {
+                let op = self.next_op();
+                self.begin_work(op, &work, &stopper);
+                Some(By::Work { op, work })
+            }
         };
-        match by {
-            Err(how) => {
-                self.spend(target, kind, how);
-                true
-            }
-            Ok(by) => {
-                self.log_fix(target, kind);
-                if let By::Work { op, work } = &by {
-                    self.begin_work(*op, work, &stopper);
-                }
-                let hand = Hand {
-                    kind,
-                    by,
-                    stopper,
-                    step: None,
-                    heard_at: self.clock.now(),
-                };
-                self.set_state(target, State::Working(hand));
-                false
-            }
-        }
-    }
-
-    fn log_fix(&self, target: &Target, kind: FixKind) {
+        let Some(by) = by else {
+            self.spend(target, kind, How::NotAvailable);
+            return true;
+        };
         let line = format!("fixing {}: {}", target.subject(), kind.as_str());
         self.log.info(Component::Engine, line);
+        let hand = Hand {
+            kind,
+            by,
+            stopper,
+            step: None,
+            heard_at: self.clock.now(),
+        };
+        self.set_state(target, State::Working(hand));
+        false
     }
 
     /// The fix of `kind` was made for `target`, or is none for it.

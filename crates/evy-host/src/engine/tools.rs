@@ -435,7 +435,7 @@ impl Core {
         self.tools_saved(self.store.save_tool_updates(&[known]));
     }
 
-    fn tools_saved(&self, saved: Result<()>) {
+    pub(super) fn tools_saved(&self, saved: Result<()>) {
         if let Err(e) = saved.context("saving what is known of the tools") {
             self.chat_store_said(Component::Engine, &e);
         }

@@ -54,7 +54,7 @@ impl Computer {
     }
 
     /// Hermes, which the computer runs only once I switch to it.
-    fn hermes(&self) -> &FakeTool {
+    pub(super) fn hermes(&self) -> &FakeTool {
         &self.tools[4]
     }
 

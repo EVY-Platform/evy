@@ -15,7 +15,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 
 use super::fixes_state::Stopper;
 use super::supervise::{LaunchEnded, prepare, unfit_install};
-use super::switch_state::{Held, Switch};
+use super::switch_state::{Held, Switch, SwitchBy};
 use super::turn::Turn;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::api::{StoreName, SwitchStep};
@@ -42,12 +42,11 @@ impl Core {
             );
             return;
         }
-        self.begin_switch(to, false, Stopper::default());
+        self.begin_switch(to, SwitchBy::Me, Stopper::default());
     }
 
-    /// [`Self::request_switch`], when nothing is in its way. `stopper` ends its preparation. `keeps_choice`:
-    /// EVY makes it, and the agent I chose stays my choice.
-    pub(super) fn begin_switch(&mut self, to: RuntimeKind, keeps_choice: bool, stopper: Stopper) {
+    /// [`Self::request_switch`], when nothing is in its way. `stopper` ends its preparation.
+    pub(super) fn begin_switch(&mut self, to: RuntimeKind, by: SwitchBy, stopper: Stopper) {
         let from = self.in_use();
         self.log.info(
             Component::Engine,
@@ -64,7 +63,7 @@ impl Core {
             doing: None,
             heard_at: Some(self.clock.now()),
             error: None,
-            keeps_choice,
+            by,
             stopped: None,
         });
     }
@@ -200,7 +199,7 @@ impl Core {
         };
         if !s.draining()
             || self.closing.is_some()
-            || (self.turn.as_ref()).is_some_and(|turn| !(s.keeps_choice && turn.paused()))
+            || (self.turn.as_ref()).is_some_and(|turn| !(s.by.keeps_choice() && turn.paused()))
             || matches!(
                 self.runtime,
                 Runtime::Starting { .. } | Runtime::Stopping { .. }
@@ -246,8 +245,8 @@ impl Core {
             }
         };
         s.step = SwitchStep::Commit;
-        let (from, keeps_choice) = (s.from, s.keeps_choice);
-        let saved = if keeps_choice {
+        let (from, by) = (s.from, s.by);
+        let saved = if by.keeps_choice() {
             self.stand_in(from, to)
         } else {
             (self.store).set_setting(settings_keys::selected_runtime(), to.as_str())
@@ -258,8 +257,11 @@ impl Core {
             self.roll_back(Some(conn), format!("{e:#}"));
             return self.store_failed(StoreName::Chat, &e);
         }
-        if !keeps_choice {
-            self.selected = to;
+        match by {
+            SwitchBy::Me => self.selected = to,
+            // Its check comes only now.
+            SwitchBy::Fix => {}
+            SwitchBy::Return => self.tell_back(to),
         }
         self.switch = None;
         self.snap.switch = None;
@@ -324,7 +326,7 @@ impl Core {
             Component::Engine,
             format!("switch to {} failed: {error}; staying on {}", s.to, s.from),
         );
-        if s.keeps_choice {
+        if s.by.keeps_choice() {
             self.agent_failed(s.to, error.clone());
         }
         s.error = Some(error);

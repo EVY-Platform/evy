@@ -303,7 +303,7 @@ impl Core {
         });
     }
 
-    /// A step of the launch `op`, or of a switch's preparation, told by its installer.
+    /// A step of the preparation of the operation `op`, told by its installer.
     pub(super) fn on_progress(&mut self, op: u64, step: String) {
         self.log.info(Component::Engine, step.clone());
         let now = self.clock.now();
@@ -319,6 +319,11 @@ impl Core {
             *heard_at = heard_at.and(Some(now));
             return self.hear_launch();
         }
+        if let Some(trial) = self.trial.as_mut().filter(|trial| trial.op == op) {
+            trial.heard_at = trial.heard_at.and(Some(now));
+            trial.doing = Some(step);
+            return;
+        }
         if let Some(switch) = self.switch.as_mut().filter(|s| s.prepare_op == op) {
             switch.doing = Some(step.clone());
             switch.heard_at = switch.heard_at.and(Some(now));
@@ -326,8 +331,11 @@ impl Core {
         self.hear_switch(op, step);
     }
 
-    /// The launch `op` finished preparing; it starts the runtime now.
+    /// The launch or the try `op` finished preparing; it starts the runtime now.
     pub(super) fn on_prepared(&mut self, op: u64) {
+        if let Some(trial) = self.trial.as_mut().filter(|trial| trial.op == op) {
+            trial.heard_at = None;
+        }
         if let Runtime::Starting {
             op: current,
             step,

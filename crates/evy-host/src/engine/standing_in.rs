@@ -16,6 +16,7 @@ use super::Core;
 use super::fixes_state::{Stopper, Target};
 use super::messages_state::Saying;
 use super::standing_state::{Copies, STANDING_IN, TRY_MINE};
+use super::switch_state::SwitchBy;
 use crate::api::StoreName;
 use crate::config::Component;
 use crate::deps::installs::MESSAGES;
@@ -61,13 +62,11 @@ impl Core {
         }
     }
 
-    /// EVY changed from the agent `from` to `to` by itself: saves that it stands in, or that mine is back.
+    /// EVY changed from the agent `from` to `to` by itself: saves that it stands in, or that none does as
+    /// it is mine.
     pub(super) fn stand_in(&mut self, from: RuntimeKind, to: RuntimeKind) -> Result<()> {
         if to == self.selected {
-            self.standing.set(&self.store, None)?;
-            self.note_version(to, true)?;
-            self.tell_back(to);
-            return Ok(());
+            return self.standing.set(&self.store, None);
         }
         let reason = self.health.failed_agents.get(&from).cloned();
         let reason = reason.unwrap_or_default();
@@ -83,10 +82,7 @@ impl Core {
     /// does not update to a remembered one by itself. One that EVY went back from is remembered already.
     fn note_version(&mut self, kind: RuntimeKind, works: bool) -> Result<()> {
         let mut known = Vec::new();
-        for tool in 0..self.tools.all().len() {
-            if !self.tools.all()[tool].judges.contains(&kind) {
-                continue;
-            }
+        for tool in self.agent_tools(kind) {
             let entry = self.tools.entry_mut(tool);
             let version = entry.program().and_then(|program| program.version.clone());
             let failed = &mut entry.known.failed_version;
@@ -102,7 +98,10 @@ impl Core {
         self.store.save_tool_updates(&known)
     }
 
-    fn tell_back(&mut self, mine: RuntimeKind) {
+    /// `mine` works again, on a version that EVY may have given up on.
+    pub(super) fn tell_back(&mut self, mine: RuntimeKind) {
+        let saved = self.note_version(mine, true);
+        self.tools_saved(saved);
         let name = mine.display_name();
         let programs = self.adapter(mine).programs();
         let its = programs.into_iter().find(|p| p.tool == mine.as_str());
@@ -155,21 +154,18 @@ impl Core {
             self.show_standing_in(&other);
         }
         let mine = self.selected;
-        let its = |tool: &usize| self.tools.all()[*tool].judges.contains(&mine);
-        let its: Vec<usize> = (0..self.tools.all().len()).filter(its).collect();
-        let pending = |tool: &usize| self.tools.entry(*tool).pending().is_some();
-        if !self.quiet() || self.tools.running().is_some() || its.iter().any(pending) {
+        if !self.quiet() || self.tools.running().is_some() || self.has_pending(mine) {
             return;
         }
         if self.standing.returns {
             self.standing.returns = false;
-            return self.begin_switch(mine, true, Stopper::default());
+            return self.begin_switch(mine, SwitchBy::Return, Stopper::default());
         }
         if !self.standing.looks {
             return;
         }
         let uses = self.tool_uses();
-        let newer = its.iter().copied().find(|tool| {
+        let newer = self.agent_tools(mine).into_iter().find(|tool| {
             self.tools.update_state(*tool, &uses) == UpdateState::Available
                 && self.may_update(*tool)
         });
@@ -178,6 +174,12 @@ impl Core {
             None => self.tools.ask_try(mine, &[]),
         }
         self.start_tool_work();
+    }
+
+    /// An update of what the agent `kind` itself runs from is not judged yet.
+    fn has_pending(&self, kind: RuntimeKind) -> bool {
+        let pending = |tool: usize| self.tools.entry(tool).pending().is_some();
+        self.agent_tools(kind).into_iter().any(pending)
     }
 
     fn show_standing_in(&mut self, other: &StandIn) {
@@ -209,9 +211,8 @@ impl Core {
 
     /// The copies that the agent `kind` itself runs from.
     fn copies_of(&self, kind: RuntimeKind) -> Copies {
-        let tools = self.tools.all().iter().enumerate();
-        let its = tools.filter(|(_, tool)| tool.judges.contains(&kind));
-        let found = its.filter_map(|(at, _)| self.tools.entry(at).program());
+        let its = self.agent_tools(kind).into_iter();
+        let found = its.filter_map(|tool| self.tools.entry(tool).program());
         (found.map(|program| (program.program.clone(), program.version.clone()))).collect()
     }
 
@@ -235,21 +236,15 @@ impl Core {
         }
         self.standing.looks = false;
         match ran {
-            Ok(_) => {
-                self.standing.returns = true;
-                self.health.failed_agents.remove(&kind);
-            }
+            Ok(_) => self.standing.returns = true,
             Err(why) => {
                 if let Err(e) = self.standing.set_reason(&self.store, why.clone()) {
                     self.store_failed(StoreName::Chat, &e);
                 }
                 self.agent_failed(kind, why.clone());
-                let now = self.copies_of(kind);
-                let pending = |tool: usize| self.tools.entry(tool).pending().is_some();
-                let mut tools = self.tools.all().iter().enumerate();
                 // One that is put back is the copy that was known before.
-                if !tools.any(|(at, tool)| tool.judges.contains(&kind) && pending(at)) {
-                    self.standing.seen = Some(now);
+                if !self.has_pending(kind) {
+                    self.standing.seen = Some(self.copies_of(kind));
                 }
             }
         }

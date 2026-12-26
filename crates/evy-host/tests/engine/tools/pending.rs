@@ -316,6 +316,29 @@ async fn an_attach_accepts_only_the_tools_and_versions_it_ran_on() {
     host.shutdown().await;
 }
 
+/// Node.js is of Pi, and what gives Hermes a browser needs it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_is_not_there_is_not_installed_to_judge_an_update() {
+    for is_there in [true, false] {
+        let computer = Computer::new();
+        let (pi, node) = (&computer.host.fakes.pi, computer.tool("node"));
+        let mut host = computer.start().await;
+        host.switch(RuntimeKind::Hermes).await;
+        if !is_there {
+            computer.tool("pi").breaks_at(OLD);
+        }
+        let before = (pi.prepares(), pi.starts());
+        node.publish(NEW);
+        host.first_check();
+        assert_eq!(computer.settled("node").await, [accepted()]);
+        let tried = usize::from(is_there);
+        let after = (before.0 + tried, before.1 + tried);
+        assert_eq!((pi.prepares(), pi.starts()), after);
+        host.wait_ready(RuntimeKind::Hermes).await;
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_server_update_that_fails_its_own_check_is_put_back_and_the_agent_runs() {
     let computer = Computer::new();

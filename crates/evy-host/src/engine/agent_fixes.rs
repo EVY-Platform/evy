@@ -21,6 +21,15 @@ use crate::config::Component;
 use crate::deps::installs::{MESSAGES, is_install_step};
 use crate::store::database_failed;
 
+/// What an agent is prepared for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prepares {
+    Launch,
+    Switch,
+    /// [`Core::try_agent`].
+    Trial,
+}
+
 impl Core {
     /// Whether another install of `kind`, which does not work, can help. The error says why not.
     pub(super) fn may_reinstall(&self, kind: RuntimeKind) -> Result<(), String> {
@@ -140,30 +149,45 @@ impl Core {
         true
     }
 
-    /// What an installer does in the launch that runs, or for the switch that is prepared.
-    pub(super) fn installing(&self) -> Option<&str> {
-        let step = match (&self.runtime, &self.switch) {
-            (Runtime::Starting { step, heard_at, .. }, _) if heard_at.is_some() => step.as_deref(),
-            (_, Some(switch)) if switch.heard_at.is_some() => switch.doing.as_deref(),
+    /// The preparations that run and are waited for, each with when it last said something and what.
+    fn preparations(&self) -> impl Iterator<Item = (Prepares, Instant, Option<&str>)> {
+        let launch = match &self.runtime {
+            Runtime::Starting { step, heard_at, .. } => {
+                heard_at.map(|at| (Prepares::Launch, at, step.as_deref()))
+            }
             _ => None,
         };
-        step.filter(|step| is_install_step(step))
+        let switch = (self.switch.as_ref())
+            .and_then(|it| Some((Prepares::Switch, it.heard_at?, it.doing.as_deref())));
+        let trial = (self.trial.as_ref())
+            .and_then(|it| Some((Prepares::Trial, it.heard_at?, it.doing.as_deref())));
+        [launch, switch, trial].into_iter().flatten()
     }
 
-    /// I stop the install of [`Self::installing`]. An agent I chose waits then until I say so, and a switch
-    /// to another one ends.
+    /// The preparation whose installer runs, and what that does.
+    fn install_in_hand(&self) -> Option<(Prepares, &str)> {
+        let mut installs = self
+            .preparations()
+            .filter_map(|(of, _, step)| Some((of, step?)));
+        installs.find(|(_, step)| is_install_step(step))
+    }
+
+    /// What an installer does in a preparation that runs.
+    pub(super) fn installing(&self) -> Option<&str> {
+        self.install_in_hand().map(|(_, step)| step)
+    }
+
+    /// I stop the install of [`Self::installing`]. An agent I chose waits then until I say so, a switch to
+    /// another one ends, and one that is only tried does not work.
     pub(super) fn stop_install(&mut self) {
-        if self.installing().is_none() {
+        let Some((of, _)) = self.install_in_hand() else {
             return;
-        }
-        let why = MESSAGES.by_me.clone();
+        };
         let target = Target::Part(PartId::agent(self.kind));
-        if !self.launch_of(&target) {
-            return self.end_preparation(why);
-        }
+        let given_up = self.fixes.mend(&target).and_then(Mend::end).is_some();
         // I started it again myself after EVY told me that nothing helps, and that message is still there.
-        if self.fixes.mend(&target).and_then(Mend::end).is_some() {
-            return self.end_launch(why);
+        if of != Prepares::Launch || !self.launch_of(&target) || given_up {
+            return self.end_preparation(of, MESSAGES.by_me.clone());
         }
         if self.fixes.mend(&target).is_none() {
             self.add_mend(target.clone(), State::Waiting);
@@ -171,37 +195,41 @@ impl Core {
         self.stop_fix(&target);
     }
 
-    /// Ends the preparation in hand for `why`, with the launch or the switch it is for.
-    fn end_preparation(&mut self, why: String) {
-        let switch = self.switch.as_mut();
-        if let Some(switch) = switch.filter(|switch| switch.heard_at.is_some()) {
-            switch.heard_at = None;
-            switch.stopper.stop(why.clone());
-            return self.end_switch(why);
+    /// Ends a preparation for `why`, and with it what it is for.
+    fn end_preparation(&mut self, of: Prepares, why: String) {
+        match of {
+            Prepares::Launch => self.end_launch(why),
+            Prepares::Switch => {
+                if let Some(switch) = self.switch.as_mut() {
+                    switch.heard_at = None;
+                    switch.stopper.stop(why.clone());
+                    self.end_switch(why);
+                }
+            }
+            Prepares::Trial => {
+                if let Some(trial) = self.trial.as_mut() {
+                    trial.heard_at = None;
+                    trial.stopper.stop(why);
+                }
+            }
         }
-        self.end_launch(why);
-    }
-
-    fn preparation_heard_at(&self) -> Option<Instant> {
-        let launch = match &self.runtime {
-            Runtime::Starting { heard_at, .. } => *heard_at,
-            _ => None,
-        };
-        launch.or_else(|| self.switch.as_ref()?.heard_at)
     }
 
     /// When a preparation that goes on saying nothing is ended. One that reports its steps is an install,
     /// however long it takes.
     pub(super) fn preparation_deadline(&self) -> Option<Instant> {
         let limit = self.config.settings.engine().fixes.silent_timeout;
-        self.preparation_heard_at().map(|at| at + limit)
+        let ends = self.preparations().map(|(_, heard_at, _)| heard_at + limit);
+        ends.min()
     }
 
     /// The agent whose preparation went silent does not work.
-    pub(super) fn end_silent_preparation(&mut self, now: Instant) {
-        if self.preparation_deadline().is_some_and(|at| at <= now) {
-            let limit = self.config.settings.engine().fixes.silent_timeout;
-            self.end_preparation(silent(limit));
+    pub(super) fn end_silent_preparations(&mut self, now: Instant) {
+        let limit = self.config.settings.engine().fixes.silent_timeout;
+        let silents = self.preparations().filter(|(_, at, _)| *at + limit <= now);
+        let silents: Vec<Prepares> = silents.map(|(of, ..)| of).collect();
+        for of in silents {
+            self.end_preparation(of, silent(limit));
         }
     }
 
