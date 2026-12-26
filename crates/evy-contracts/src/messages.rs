@@ -28,6 +28,27 @@ crate::wire_enum! {
     }
 }
 
+/// Why EVY does not go on with an install or a fix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HoldReason {
+    /// I pressed Stop.
+    Stopped,
+    /// I closed the password prompt.
+    ClosedPrompt,
+    /// Nothing here can ask for an administrator's password, so I have to run `command` myself.
+    NoAdministrator { command: String },
+    /// A download failed.
+    Network,
+}
+
+impl HoldReason {
+    /// It is my decision, or needs me: only I end it, also after EVY starts again.
+    pub fn lasts(&self) -> bool {
+        *self != HoldReason::Network
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessageButton {

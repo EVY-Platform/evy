@@ -24,6 +24,7 @@ pub struct RepairText {
     pub list: PartList,
     pub states: States,
     pub messages: MessageTexts,
+    pub fix: FixTexts,
     pub unchecked: Unchecked,
     pub paused: PausedTexts,
     pub resume_prompt: ResumePrompt,
@@ -31,6 +32,118 @@ pub struct RepairText {
     pub no_switch: NoSwitch,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
+}
+
+/// What EVY says of a part it fixes. `{name}` is the part, and `{trouble}` what is wrong with each part of
+/// the message, without the last full stop.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixTexts {
+    pub working: String,
+    pub kinds: KindTexts,
+    /// While a check says whether it works.
+    pub checking: KindText,
+    /// `{doing}`, from a [`KindText`].
+    pub going_on: String,
+    /// `{doing}`, and the `{step}` its work tells of.
+    pub step: String,
+    pub stopping: String,
+    /// `{left}`: what has not ended yet.
+    pub still_running: String,
+    /// The label of the button that stops it.
+    pub stop: String,
+    /// `{did}`, from a [`KindText`].
+    pub fixed: String,
+    /// It works, and EVY did nothing for it.
+    pub works_again: String,
+    /// EVY runs on the other `{agent}`.
+    pub on_other_agent: String,
+    pub told: String,
+    /// Goes on from `told`: all that was done, as `{tried}`.
+    pub tried: String,
+    /// The label of the button that starts the list again.
+    pub try_again: String,
+    pub held: HeldTexts,
+    /// The update of a tool that works, and needs my password.
+    pub update_closed: String,
+    /// The same, with the `{command}` I can run.
+    pub update_unavailable: String,
+    pub record: FixRecordTexts,
+}
+
+/// A [`KindText`] for each [`FixKind`] that does something.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindTexts {
+    install: KindText,
+    reinstall: KindText,
+    put_back: KindText,
+    start_again: KindText,
+    download_again: KindText,
+    other_agent: KindText,
+}
+
+/// What a fix is called while it runs, after it, and when I stopped it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindText {
+    pub doing: String,
+    pub did: String,
+    pub stopped: String,
+}
+
+impl FixTexts {
+    /// The words for `kind`. Telling me does nothing itself: it has those of a check.
+    pub fn of(&self, kind: FixKind) -> &KindText {
+        match kind {
+            FixKind::Install => &self.kinds.install,
+            FixKind::Reinstall => &self.kinds.reinstall,
+            FixKind::PutBack => &self.kinds.put_back,
+            FixKind::StartAgain => &self.kinds.start_again,
+            FixKind::DownloadAgain => &self.kinds.download_again,
+            FixKind::OtherAgent => &self.kinds.other_agent,
+            FixKind::TellMe => &self.checking,
+        }
+    }
+}
+
+/// Why nothing is done until I say so, one for each [`HoldReason`](crate::messages::HoldReason).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldTexts {
+    /// `{stopped}`, from a [`KindText`].
+    pub stopped: HeldText,
+    pub closed_prompt: HeldText,
+    /// `{command}`: what I can run myself.
+    pub no_administrator: HeldText,
+    pub network: HeldText,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldText {
+    /// Of a part EVY needs.
+    pub text: String,
+    /// Of a tool only some tasks need.
+    pub tool: String,
+    /// The label of the button that ends it.
+    pub button: String,
+}
+
+/// What stands in the details, one line for each fix of the list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixRecordTexts {
+    /// The `{kind}` as the list names it, and `{how}` it went: one of the others.
+    pub line: String,
+    /// For `{reason}`.
+    pub failed: String,
+    pub not_available: String,
+    pub skipped: String,
+    /// The reasons only the runner of the fixes has.
+    pub silent: String,
+    pub interrupted: String,
+    pub repeated: String,
 }
 
 /// The question about the runs of a schedule that were missed. Each of the first three has when one was

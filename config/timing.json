@@ -90,6 +90,10 @@
     "retry_max_ms": 3600000,
     "retry_multiplier": 2
   },
+  "fixes": {
+    "silent_timeout_ms": 1800000,
+    "repeat_window_ms": 600000
+  },
   "tool_updates": {
     "first_check_after_ms": 60000,
     "check_every_ms": 21600000

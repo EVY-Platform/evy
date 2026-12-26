@@ -73,6 +73,18 @@ pub struct EngineSettings {
     pub page_subject: PageSubjectSettings,
     pub steer: SteerSettings,
     pub tool_updates: ToolUpdateTiming,
+    pub fixes: FixSettings,
+}
+
+/// What bounds the fixes of a part that does not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixSettings {
+    /// A fix that says nothing for this long has failed.
+    pub silent_timeout: Duration,
+    /// A part that breaks again within this time of a fix broke soon after it.
+    pub repeat_window: Duration,
+    /// This many breaks within that time end at telling me.
+    pub repeats: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,6 +319,11 @@ impl Operational {
                     limits: l.steer,
                 },
                 tool_updates: t.tool_updates,
+                fixes: FixSettings {
+                    silent_timeout: t.fixes.silent_timeout,
+                    repeat_window: t.fixes.repeat_window,
+                    repeats: l.fixes.repeats,
+                },
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,
