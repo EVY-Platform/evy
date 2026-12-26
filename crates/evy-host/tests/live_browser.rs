@@ -30,7 +30,8 @@ mod support;
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
 use support::live::{
-    Dir, assert_audited, host_config, run_turn, send_prompt, shut_down, wait_until_ready,
+    Dir, assert_audited, assert_not_held, host_config, run_turn, send_prompt, shut_down,
+    wait_until_ready,
 };
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 
@@ -186,10 +187,14 @@ async fn run(
     let mut stopped = None;
     tokio::time::timeout(TIMING.live(), async {
         loop {
-            assert!(
-                host.snapshot.borrow().pending_approvals.is_empty(),
-                "{name} asked the owner"
-            );
+            {
+                let snapshot = host.snapshot.borrow_and_update();
+                assert_not_held(&snapshot, name);
+                assert!(
+                    snapshot.pending_approvals.is_empty(),
+                    "{name} asked the owner"
+                );
+            }
             tokio::select! {
                 event = host.events.recv() => match event.expect("engine closed") {
                     Event::ToolActivity { activity, .. } => {
