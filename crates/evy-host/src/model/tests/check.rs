@@ -142,6 +142,16 @@ async fn a_server_that_sends_nothing_for_too_long_is_late() {
     let settings = Settings::defaults_with(|o| o.timing.model.pull_idle_timeout = stalls).unwrap();
     let late = ModelChecks::new(&settings).answers(&target).await;
     assert_eq!(late, Err(ModelFault::Late));
+
+    // It takes connections and answers none, not even what needs no model.
+    let busy = std::net::TcpListener::bind(&FX.fake_ollama.bind).unwrap();
+    let address = format!("http://{}", busy.local_addr().unwrap());
+    let settings = Settings::defaults_with(|o| o.timing.checks.server_answer = stalls).unwrap();
+    let checks = ModelChecks::new(&settings);
+    let late = Err(ModelFault::ServerLate);
+    assert_eq!(checks.server(&address).await, late);
+    let target = ModelTarget { address, ..target };
+    assert_eq!(checks.answers(&target).await, late);
 }
 
 #[tokio::test]

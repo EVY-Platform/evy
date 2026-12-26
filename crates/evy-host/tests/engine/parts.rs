@@ -19,6 +19,8 @@ use super::*;
 
 #[path = "parts/agents.rs"]
 mod agents;
+#[path = "parts/late.rs"]
+mod late;
 #[path = "parts/steps.rs"]
 mod steps;
 
@@ -152,18 +154,27 @@ impl Asks {
     }
 }
 
+/// A server may take as long to answer as a test waits for anything: the packaged second would run
+/// out on a busy computer while a test holds the answer. A test of the limit moves the clock past it.
+fn patient(o: &mut Operational) {
+    o.timing.checks.server_answer = TIMING.timeout();
+}
+
 fn checked_by(script: &Arc<Script>) -> Opts {
     let checks: Arc<dyn PartChecks> = script.clone();
     Opts {
         checks: Some(checks),
-        ..Opts::default()
+        ..Opts::tuned(patient)
     }
 }
 
 /// How long the full check of `part` may take.
 fn limit(part: PartId) -> Duration {
     let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
-    Limit::total(&entry.full.limit, &Settings::defaults())
+    Limit::total(
+        &entry.full.limit,
+        &Settings::defaults_with(patient).unwrap(),
+    )
 }
 
 fn silent() -> CheckFault {
@@ -429,25 +440,6 @@ async fn the_loop_takes_commands_while_checks_run() {
     );
     assert!(host.list().await.is_empty());
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_check_that_runs_out_of_time_is_failed() {
-    let late = CheckFault::from(ModelFault::Late).reason();
-    let model = (Of::Model, PartId::LocalModel);
-    for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
-        let fixture = HostFixture::new();
-        let (script, mut asks) = Script::holding(&[held]);
-        let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
-        let mut slow = asks.of(held).await;
-        host.clock.advance(limit(id));
-        let snap = host.wait_broken(&[id]).await;
-        assert_eq!(part(&snap, id).health, failed(&late));
-        timeout(TIMING.timeout(), slow.closed())
-            .await
-            .expect("still checking");
-        host.shutdown().await;
-    }
 }
 
 #[tokio::test]
