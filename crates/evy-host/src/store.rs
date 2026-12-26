@@ -39,6 +39,7 @@ mod columns;
 mod log;
 mod message_rows;
 mod messages;
+mod operations;
 mod programs;
 pub(crate) mod projection;
 mod schedules;
@@ -48,6 +49,7 @@ mod waiting;
 use columns::{stored, unreadable};
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 use message_rows::{message_only_in, messages_in};
+pub(crate) use operations::Link;
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
@@ -750,10 +752,12 @@ fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> 
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Removes the waiting messages that are part of the turn `turn_id`.
+/// Removes the waiting messages that are part of the turn `turn_id`, and what it asked to do.
 fn settle_waiting_in(conn: &Connection, turn_id: &str) -> Result<()> {
     conn.execute("DELETE FROM waiting_prompts WHERE turn_id = ?1", [turn_id])
         .context("removing the messages of an ended turn")?;
+    conn.execute("DELETE FROM task_operations WHERE turn_id = ?1", [turn_id])
+        .context("removing the steps of an ended turn")?;
     Ok(())
 }
 

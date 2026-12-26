@@ -391,6 +391,23 @@ fn operations_restart_recovers_without_guessing() {
     assert_eq!(store.recover(FX.now_ms).unwrap(), 0);
 }
 
+/// A command that timed out may still run: it did not fail.
+#[test]
+fn an_unknown_report_is_recorded_as_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    for (reported, state) in [
+        (evy_contracts::Outcome::Completed, State::Completed),
+        (evy_contracts::Outcome::Failed, State::Failed),
+        (evy_contracts::Outcome::Unknown, State::Unknown),
+    ] {
+        let send = op(reported.as_str(), "send");
+        dispatch(&store, &send, &[(Kind::Action, prompt())], FX.now_ms).unwrap();
+        (store.record_outcome(send.id(), &reported.into(), FX.now_ms)).unwrap();
+        assert_eq!(store.state(send.id()).unwrap(), Some(state));
+    }
+}
+
 #[test]
 fn operations_unknown_result_can_be_reconciled() {
     let tmp = tempfile::tempdir().unwrap();

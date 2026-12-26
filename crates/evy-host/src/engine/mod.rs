@@ -39,6 +39,7 @@ mod peers;
 pub(crate) mod policy;
 #[cfg(feature = "test-support")]
 mod records;
+mod recover;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;

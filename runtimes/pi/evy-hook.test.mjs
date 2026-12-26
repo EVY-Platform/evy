@@ -96,7 +96,7 @@ async function run(handlers, step) {
 				return handlers.get("tool_call")(call, ctx);
 			case "tool_result":
 				// Pi fires no tool_result for a call that did not run.
-				if (event.status !== "ok" && event.status !== "error") return undefined;
+				if (!["ok", "error", "timeout"].includes(event.status)) return undefined;
 				return handlers.get("tool_result")(
 					{
 						type: "tool_result",
@@ -104,7 +104,7 @@ async function run(handlers, step) {
 						toolName: event.tool,
 						input: {},
 						content: [{ type: "text", text: event.text }],
-						isError: event.status === "error",
+						isError: event.status !== "ok",
 					},
 					ctx,
 				);
@@ -182,4 +182,30 @@ test("a completed MCP call reports the server's structured content, and a failed
 	const start = { result: whole.slice(0, 20), truncated: true };
 	assert.deepEqual(await report(false, 20), { ...sent, outcome: "completed", ...start });
 	assert.deepEqual(await report(false, 0), { ...sent, outcome: "completed" });
+});
+
+test("an error the tool returned is failed, and an end that may hide a done action is unknown", async () => {
+	const ended = async (text, { structuredContent, aborted = false } = {}) => {
+		const handlers = load([]);
+		const signal = aborted ? AbortSignal.abort() : undefined;
+		const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
+		route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: 0 } };
+		await handlers.get("tool_call")({ toolCallId: "call-1", toolName: "bash", input: {} }, ctx);
+		route.answer = { status: 200, body: {} };
+		route.seen = [];
+		const event = { toolCallId: "call-1", content: [{ type: "text", text }], isError: true, structuredContent };
+		await handlers.get("tool_result")(event, { ...ctx, signal });
+		return route.seen[0].body.outcome;
+	};
+	const returned = { structuredContent: { exit_code: 1 } };
+	assert.equal(await ended("Command exited with code 1"), "failed");
+	assert.equal(await ended("Could not edit file: a.txt. File not found."), "failed");
+	assert.equal(await ended("the test timed out\n\nCommand exited with code 1", returned), "failed");
+	assert.equal(await ended("", { ...returned, aborted: true }), "failed");
+	assert.equal(await ended("Command timed out after 5 seconds"), "unknown");
+	assert.equal(await ended("Command aborted"), "unknown");
+	assert.equal(await ended("Operation aborted"), "unknown");
+	assert.equal(await ended("Command terminated without an exit code"), "unknown");
+	assert.equal(await ended("MCP error -32000: Connection closed"), "unknown");
+	assert.equal(await ended("anything else", { aborted: true }), "unknown");
 });

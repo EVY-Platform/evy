@@ -402,7 +402,10 @@ wire_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Outcome {
         Completed => "completed",
+        /// The tool itself returned an error.
         Failed => "failed",
+        /// A timeout, an abort or an end the hook cannot tell from those: it may have happened.
+        Unknown => "unknown",
     }
 }
 

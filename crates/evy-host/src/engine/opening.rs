@@ -512,7 +512,11 @@ fn open<T>(
     let permissions = folder.open_store(
         StoreName::Permissions,
         &permissions_db,
-        |path| Ok(PermissionStore::create_at(path, &settings.permissions)?),
+        |path| {
+            // Before there is a new one, so that no crash leaves a step that looks as if it did not start.
+            store.doubt_operations()?;
+            Ok(PermissionStore::create_at(path, &settings.permissions)?)
+        },
         |path| {
             Ok(PermissionStore::open_existing_at(
                 path,

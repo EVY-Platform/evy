@@ -526,7 +526,7 @@ impl FirstStep {
             Some(envelope) => {
                 let key = match outcome {
                     Outcome::Completed => &envelope.result,
-                    Outcome::Failed => &envelope.error,
+                    Outcome::Failed | Outcome::Unknown => &envelope.error,
                 };
                 json!({ key: text }).to_string()
             }

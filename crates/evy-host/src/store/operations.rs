@@ -1,0 +1,116 @@
+//! What each task that has not ended asked to do (`task_operations`). It ties an operation of the
+//! permission store to its task, so that a task that carries on or starts again knows what it did.
+//! Local only. The rows go with the task ([`Store::settle_waiting`], [`Store::commit_turn`]).
+
+use anyhow::{Context, Result};
+use rusqlite::params;
+
+use super::Store;
+
+/// A step as it is saved, before the permission store records it as dispatched.
+pub(crate) struct Link<'a> {
+    pub operation: &'a str,
+    pub turn_id: &'a str,
+    pub tool: &'a str,
+    /// Of the tool and its arguments: the same step asked for again has the same one.
+    pub digest: &'a str,
+    /// What I am shown of the step.
+    pub step: &'a str,
+    /// It changes nothing.
+    pub reads: bool,
+}
+
+impl Store {
+    /// Saves `link` as the last step of its task.
+    pub(crate) fn link_operation(&self, link: &Link<'_>) -> Result<()> {
+        self.lock()
+            .execute(
+                "INSERT INTO task_operations(operation, turn_id, position, tool, digest, step, reads)
+                 SELECT ?1, ?2, COALESCE(MAX(position), 0) + 1, ?3, ?4, ?5, ?6
+                 FROM task_operations WHERE turn_id = ?2",
+                params![
+                    link.operation,
+                    link.turn_id,
+                    link.tool,
+                    link.digest,
+                    link.step,
+                    link.reads
+                ],
+            )
+            .context("saving a step of the task")?;
+        Ok(())
+    }
+
+    /// The permission store is created anew, so it says nothing of the steps saved here: each may have
+    /// happened. EVY's own tools have their answer here.
+    pub(crate) fn doubt_operations(&self) -> Result<()> {
+        self.lock()
+            .execute(
+                "UPDATE task_operations SET unsure = 1 WHERE result IS NULL",
+                [],
+            )
+            .context("marking the steps whose record is gone")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    fn open(dir: &tempfile::TempDir) -> Store {
+        let settings = Settings::defaults();
+        Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap()
+    }
+
+    fn link(store: &Store, operation: &str, turn_id: &str) {
+        let link = Link {
+            operation,
+            turn_id,
+            tool: "bash",
+            digest: "digest",
+            step: "git push",
+            reads: false,
+        };
+        store.link_operation(&link).unwrap();
+    }
+
+    /// Each saved step in order: its id, its place in the task and whether it is unsure.
+    fn rows(store: &Store) -> Vec<(String, i64, bool)> {
+        let conn = store.lock();
+        let mut query = conn
+            .prepare("SELECT operation, position, unsure FROM task_operations ORDER BY turn_id, position")
+            .unwrap();
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn the_steps_of_a_task_keep_their_order_and_go_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        for (operation, turn) in [("a", "t1"), ("b", "t2"), ("c", "t1")] {
+            link(&store, operation, turn);
+        }
+        drop(store);
+        let store = open(&dir);
+        let row = |id: &str, at| (id.to_owned(), at, false);
+        assert_eq!(rows(&store), [row("a", 1), row("c", 2), row("b", 1)]);
+        store.settle_waiting("t1").unwrap();
+        assert_eq!(rows(&store), [row("b", 1)]);
+    }
+
+    #[test]
+    fn a_step_whose_record_is_gone_is_unsure_until_its_task_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        link(&store, "a", "t1");
+        store.doubt_operations().unwrap();
+        link(&store, "b", "t1");
+        let unsure = [("a".to_owned(), 1, true), ("b".to_owned(), 2, false)];
+        assert_eq!(rows(&store), unsure);
+    }
+}

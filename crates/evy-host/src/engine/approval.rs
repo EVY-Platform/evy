@@ -730,7 +730,7 @@ impl Core {
         deny(entry.reply, why);
         if let OpState::Committed(permit) = &entry.state {
             // It was recorded as dispatched, and never ran.
-            self.record_outcome(permit.operation(), false);
+            self.record_outcome(permit.operation(), evy_contracts::Outcome::Failed);
         }
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
@@ -840,6 +840,9 @@ impl Core {
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let category = &entry.assessment.category;
+        if !self.link_step(&entry.op, &entry.tool, &entry.shown) {
+            return Err(Denial::StoreUnavailable.into());
+        }
         if let Some(gate) = &self.hooks.dispatch_gate {
             gate.pass();
         }
@@ -941,14 +944,9 @@ impl Core {
         );
     }
 
-    /// Records the outcome the hook reported for the operation `operation`: whether it was
-    /// recorded.
-    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
-        let outcome = if completed {
-            super::operations::Outcome::Completed { provider_ref: None }
-        } else {
-            super::operations::Outcome::Failed
-        };
+    /// Records the outcome the hook reported for `operation`: whether it was recorded.
+    pub(super) fn record_outcome(&self, operation: &str, ended: evy_contracts::Outcome) -> bool {
+        let outcome = super::operations::Outcome::from(ended);
         let refusal =
             match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
                 Ok(()) => return true,

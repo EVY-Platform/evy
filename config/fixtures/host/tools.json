@@ -93,7 +93,7 @@
       "unknown_outcome": {
         "verb": "report",
         "operation": "operation-1",
-        "outcome": "unknown"
+        "outcome": "done"
       }
     }
   }

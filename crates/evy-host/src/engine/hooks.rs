@@ -223,7 +223,7 @@ impl Core {
             return;
         };
         let completed = request.outcome == Outcome::Completed;
-        if !self.record_outcome(&allowed.recorded, completed) {
+        if !self.record_outcome(&allowed.recorded, request.outcome) {
             channel::answer(reply, ReportReply::NotRecorded);
             return;
         }
