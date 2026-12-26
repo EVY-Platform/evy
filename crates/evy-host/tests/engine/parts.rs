@@ -13,7 +13,7 @@ use evy_host::config::parts::{Limit, packaged};
 use evy_host::engine::{CheckFault, Checked};
 use evy_host::model::check::ModelFault;
 
-use super::approval_models::{held_intent, next_call};
+use super::approval_models::{held_intent, next_call, unchecked};
 use super::tools::{Computer, NEW};
 use super::*;
 
@@ -940,10 +940,7 @@ async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     assert!(denied(&reply, reason("unavailable")), "{reply}");
     let verdict = asks.of(Of::Model).await;
     let ended = host.finish(&chat).await.error;
-    assert_eq!(
-        ended.as_deref(),
-        Some(approval_models::unchecked("page_in_time"))
-    );
+    assert_eq!(ended.as_deref(), Some(unchecked("page_in_time")));
     // Nobody waits for the check any more, and it still counts.
     assert_eq!(host.snap().blocked, None);
     verdict.send(Err(not_listed())).unwrap();
@@ -976,5 +973,25 @@ async fn a_failed_reading_of_a_request_has_the_model_checked_after_the_task() {
         script.checks(Of::Model) == 2
     })
     .await;
+    host.shutdown().await;
+}
+
+/// Nothing was sent to it, so nothing was learned of it.
+#[tokio::test]
+async fn a_model_that_was_not_asked_what_i_allowed_is_not_checked_again() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let (script, _asks) = Script::holding(&[]);
+    let opts = Opts {
+        intent: Arc::new(|_| Box::pin(std::future::ready(Some("not_loopback".to_owned())))),
+        ..checked_by(&script)
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(denied(&reply, reason("unavailable")), "{reply}");
+    let ended = host.finish(&chat).await.error;
+    assert_eq!(ended.as_deref(), Some(unchecked("request_not_asked")));
+    waits::never("a check", || script.checks(Of::Model) > 1).await;
     host.shutdown().await;
 }
