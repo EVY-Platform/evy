@@ -369,7 +369,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
         RuntimeKind::Pi,
     );
     s.runtime.state = RuntimeState::Ready;
-    s.blocked = None;
+    (s.blocked, s.no_switch) = (None, None);
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
     s
@@ -864,9 +864,9 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.selected_runtime = RuntimeKind::Pi;
         s.runtime = evy_host::api::RuntimeStatus::new(RuntimeKind::Hermes);
         s.runtime.state = RuntimeState::Starting;
-        s.blocked = Some(Blocked::Switching {
-            to: RuntimeKind::Hermes,
-        });
+        let to = RuntimeKind::Hermes;
+        s.blocked = Some(Blocked::Switching { to });
+        s.no_switch = Some("EVY is switching to Hermes.".into());
         s.waiting = vec![waiting("m1", ferry(), "Remind me of the code on Friday")];
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,

@@ -345,6 +345,9 @@ pub struct SidebarSettings {
 pub struct ChatSettings {
     /// A segment of the `Pi | Hermes` control, inside its padding and border.
     pub switcher_segment_height: Pixels,
+    /// How long the pointer rests on the locked control before it says why.
+    #[serde(rename = "switcher_hint_delay_ms", deserialize_with = "millis")]
+    pub switcher_hint_delay: Duration,
     /// Widest bubble of mine, as a fraction of the message column.
     pub bubble_max_width_fraction: f32,
     /// The message box grows from `min` to `max` lines, then scrolls.
@@ -595,6 +598,7 @@ impl DesktopSettings {
         let r = &self.engine_runtime;
         for (what, duration) in [
             ("debug panel copy feedback", d.copy_feedback),
+            ("chat switcher hint delay", c.switcher_hint_delay),
             ("chat approval arm delay", a.arm_delay),
             ("chat approval countdown tick", a.countdown_tick),
             ("shutdown cap", self.shutdown.cap),

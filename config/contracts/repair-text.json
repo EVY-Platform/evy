@@ -70,6 +70,14 @@
     "closing": "Waiting until EVY is opened again",
     "failed": "Waiting until {name} works again"
   },
+  "no_switch": {
+    "getting_ready": "EVY is getting ready. I can switch once it is ready.",
+    "paused": "A task is paused. I can stop it, and then switch.",
+    "updating": "EVY is updating {tool}. I can switch once that is done.",
+    "switching": "EVY is switching to {agent}.",
+    "switching_back": "EVY is going back to {agent}.",
+    "closing": "EVY is closing."
+  },
   "not_taken": {
     "too_long": "This message is too long for EVY to check (over {limit} bytes). It is back in the box. Shorten it and send it again.",
     "line_full": "{limit} messages are already waiting. This one is back in the box.",

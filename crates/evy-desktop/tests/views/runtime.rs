@@ -1,14 +1,15 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness and the
 //! classifier.
 
-use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::app_view::AppView;
+use evy_desktop::settings::desktop;
 use evy_host::api::{
     Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep, TurnStage,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::TestWindowExt;
 
 use crate::fixture::FX;
 use crate::harness::{
@@ -26,6 +27,40 @@ fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
         fx.commands(),
         vec![Command::SwitchRuntime(RuntimeKind::Hermes)]
     );
+}
+
+/// The switcher's hint, once I have held the pointer over it.
+fn hint(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|window, cx| window.hover("chat-header", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.hover("runtime-switcher", cx));
+    cx.executor()
+        .advance_clock(desktop().chat.switcher_hint_delay);
+    cx.run_until_parked();
+    cx.update(TestWindowExt::render_frame);
+    has(cx, "switcher-hint").then(|| label(cx, "switcher-hint"))?
+}
+
+#[gpui::test]
+fn the_switcher_is_locked_with_the_reason_and_not_by_a_failed_part(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    assert_eq!(hint(cx), None);
+    let reasons = &REPAIR_TEXT.no_switch;
+    for why in [&reasons.paused, &reasons.getting_ready] {
+        fx.set_snapshot(|s| s.no_switch = Some(why.clone()));
+        cx.run_until_parked();
+        assert_eq!(label(cx, "runtime-switcher").as_ref(), Some(why));
+        click(cx, "runtime-hermes");
+        assert_eq!(fx.commands(), [], "{why}");
+    }
+    assert_eq!(hint(cx).as_ref(), Some(&reasons.getting_ready));
+
+    fx.set_snapshot(|s| s.no_switch = None);
+    have_parts(&fx, cx, vec![part(PartId::Pi, "Pi", failed("it is gone"))]);
+    assert_eq!(label(cx, "runtime-switcher"), None);
+    click(cx, "runtime-hermes");
+    let switch = Command::SwitchRuntime(RuntimeKind::Hermes);
+    assert_eq!(fx.commands(), [switch]);
 }
 
 /// Whatever holds the work back, the box takes a message and EVY gets it.

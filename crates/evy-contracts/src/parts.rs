@@ -28,6 +28,7 @@ pub struct RepairText {
     pub paused: PausedTexts,
     pub resume_prompt: ResumePrompt,
     pub waiting: WaitingTexts,
+    pub no_switch: NoSwitch,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
 }
@@ -114,6 +115,21 @@ pub struct WaitingTexts {
     pub closing: String,
     /// `{name}`: the first part that does not work.
     pub failed: String,
+}
+
+/// Why I cannot switch to the other agent now.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoSwitch {
+    pub getting_ready: String,
+    pub paused: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    /// `{agent}`
+    pub switching_back: String,
+    pub closing: String,
 }
 
 /// Why EVY did not take a message, which I have back.

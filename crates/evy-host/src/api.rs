@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::parts::{Blocked, PartId, PartStatus};
+use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ pub enum Command {
     },
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while EVY gets ready, updates
-    /// a tool, runs another switch or closes, and while a task is paused.
+    /// a tool, runs another switch or closes, and while a task is paused: [`HostSnapshot::no_switch`].
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
@@ -629,6 +629,8 @@ pub struct HostSnapshot {
     pub parts: Vec<PartStatus>,
     /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
+    /// Why [`Command::SwitchRuntime`] is refused now, in the words I read. `None`: it is not.
+    pub no_switch: Option<String>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     /// The open messages of every conversation, oldest first.
@@ -681,6 +683,7 @@ impl HostSnapshot {
             active_turn: None,
             parts: Vec::new(),
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
+            no_switch: Some(REPAIR_TEXT.no_switch.getting_ready.clone()),
             waiting: Vec::new(),
             messages: Vec::new(),
             pending_approvals: Vec::new(),

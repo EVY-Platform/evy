@@ -745,6 +745,7 @@ impl Core {
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.parts = self.part_health();
         self.snap.blocked = self.blocked();
+        self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

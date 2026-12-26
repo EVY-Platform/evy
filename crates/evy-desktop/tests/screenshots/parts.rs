@@ -5,8 +5,10 @@ use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles};
 use evy_contracts::runtime_names::RuntimeKind;
+use evy_desktop::settings::desktop;
 use evy_host::api::{Event, RuntimeState, TurnStage};
 use evy_host::fresh::now_ms;
+use gpui_kit::test::TestWindowExt as _;
 
 use crate::{Scene, ferry, replying};
 
@@ -52,6 +54,7 @@ pub(super) fn scene_getting_ready(scene: &mut Scene) -> Result<()> {
     scene.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Starting;
         s.blocked = Some(Blocked::GettingReady { parts: held });
+        s.no_switch = Some(REPAIR_TEXT.no_switch.getting_ready.clone());
         s.parts = parts;
     });
     scene.cx.run_until_parked();
@@ -80,8 +83,20 @@ fn said(id: &str, text: String, buttons: Vec<MessageButton>) -> EvyMessage {
     }
 }
 
-/// The model stopped working part way through a reply: the task waits, and EVY says why.
+/// The task waits, and the pointer rests on the switcher, which says why it is locked.
 pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
+    paused(scene)?;
+    scene.cx.update_window(scene.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("runtime-switcher", cx);
+    })?;
+    scene.cx.advance_clock(desktop().chat.switcher_hint_delay);
+    scene.cx.run_until_parked();
+    Ok(())
+}
+
+/// The model stopped working part way through a reply: the task waits, and EVY says why.
+fn paused(scene: &mut Scene) -> Result<()> {
     let chunks = ["I found two ferries on Saturday. Now I look at"];
     let prompt = "Book the earlier ferry for two";
     replying(scene, RuntimeKind::Pi, prompt, &chunks)?;
@@ -97,6 +112,7 @@ pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
         s.blocked = Some(Blocked::Failed {
             parts: vec![failed],
         });
+        s.no_switch = Some(REPAIR_TEXT.no_switch.paused.clone());
         s.active_turn.as_mut().unwrap().stage = TurnStage::Paused;
     });
     let text = fill(&REPAIR_TEXT.paused.paused, &[("why", &why)]);
@@ -105,7 +121,7 @@ pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
 
 /// The part works again, but a step may or may not have happened: EVY asks before the task goes on.
 pub(super) fn scene_repeat_or_skip(scene: &mut Scene) -> Result<()> {
-    scene_paused(scene)?;
+    paused(scene)?;
     scene.set_snapshot(|s| s.blocked = None);
     let texts = &REPAIR_TEXT.paused;
     let step = "git push origin main";

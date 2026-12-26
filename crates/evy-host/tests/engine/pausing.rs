@@ -29,7 +29,7 @@ fn paused_text(why: &str) -> String {
 pub(super) struct Model(Arc<NoopModelManager>);
 
 impl Model {
-    fn breaks(&self) {
+    pub(super) fn breaks(&self) {
         (self.0).say(|s| s.state = ModelState::Failed("the model is gone".to_owned()));
     }
 
