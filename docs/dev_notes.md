@@ -61,6 +61,14 @@ The Ollama EVY installs runs as the system service `ollama`, with its address in
 
 EVY and new agent profiles call EVY's own copy of the model, `evy-qwen3.5:9b-mlx`, which has the context size in it: Pi cannot ask for one. EVY makes it with `POST /api/create` from the model it downloaded or found, on any Ollama of this computer, and it takes no extra disk space. EVY sets no context on Ollama itself. The settings `model_copies` and `model_downloads` in `evy.db` hold the name and digest of each model EVY made or downloaded. A model without a matching record is yours: EVY never makes or downloads one over it, and takes the next name (`evy-2-…`) when one of yours has the name of the copy.
 
+## Another model, or one on another computer
+
+**Change the model**, in the Tools panel and on the message about a model that is too slow or on another computer, takes an address and lists the models there. An address that isn't on this computer must be `https`, and EVY follows no redirect to another address. EVY proposes its default model for this computer, or else the one for another system. **Check and save** says what each profile names now; **Change** then runs the [full check](#the-parts-evy-needs) of the model. A model that fails it changes nothing.
+
+When it passes, EVY writes both profiles, saves the pair as the setting `model_pair` in `evy.db`, and starts the agent again on a new session. If one of these writes fails, EVY puts the profiles back. You can do this while a task waits because its model doesn't work: the task then starts again from your message. EVY refuses it while a task runs or while it is fixing the model: press **Stop** on that fix first.
+
+`EVY_OLLAMA_URL` and `EVY_MODEL` win over the saved pair, and the panel shows a field one of them sets as fixed. EVY saves only a pair that works, so to go back to this computer, its Ollama has to run and have the model.
+
 ## The parts EVY needs
 
 [`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again.

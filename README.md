@@ -44,18 +44,16 @@ The first start needs an internet connection and takes a while. EVY uses the Oll
 | macOS | `qwen3.5:9b-mlx` | 8.9 GB |
 | Linux | `qwen3.5:9b` | 6.6 GB |
 
-If you run Ollama yourself, start it with `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`.
-
 ### Configuration
 
-EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`) or the Ollama address (`EVY_OLLAMA_URL`), export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default.
+EVY works out of the box and never reads a `.env` file. To use another model, or an Ollama on another computer, press **Change the model** in the **Tools** panel. EVY checks your choice, then uses it without a restart. `EVY_MODEL` and `EVY_OLLAMA_URL` win over what you chose there: export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default.
 
 | System | Data directory |
 | --- | --- |
 | macOS | `~/Library/Application Support/EVY/default` |
 | Linux | `$XDG_DATA_HOME/EVY/default` when `XDG_DATA_HOME` is an absolute path, else `~/.local/share/EVY/default` |
 
-Each agent keeps its own profile in the data directory: Pi's in `runtimes/pi/home/agent` and Hermes' in `runtimes/hermes/data/profiles/evy`. You can edit both, and EVY keeps your edits, including tools you add. At every start it sets only what its permission checks and its own tools need. EVY's defaults, and the model above, reach a new profile only. To change the model of an agent that has a profile, edit the profile too: EVY's status line says when the two differ.
+Each agent keeps its own profile in the data directory: Pi's in `runtimes/pi/home/agent` and Hermes' in `runtimes/hermes/data/profiles/evy`. You can edit both, and EVY keeps your edits, including tools you add. At every start it sets only what its permission checks and its own tools need. EVY's defaults, and a model that a variable names, reach a new profile only. **Change the model** writes your choice into both profiles, once, after it says what it replaces. The panel and EVY's status line say when a profile names another model than EVY's.
 
 `--data-dir` takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
 
