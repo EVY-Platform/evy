@@ -106,7 +106,7 @@ pub(crate) struct Build {
     os: Os,
     /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
     arch: Vec<String>,
-    /// The same platform as `uname` names it, for `scripts/fetch-classifier.sh`.
+    /// The same platform as `uname` names it, for a shell script that reads the spec.
     uname: Uname,
     pub(crate) file: String,
     pub(crate) source: String,

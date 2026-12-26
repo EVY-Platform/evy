@@ -1,7 +1,7 @@
 //! What EVY does for the classifier, on its real program: each start goes as a script says, and the
 //! dependency manager puts what a test says where the library belongs.
 
-use evy_host::api::ClassifierStatus;
+use evy_host::api::{ClassifierStatus, StartRequest, StoreName};
 use evy_host::deps::fake::FakeTool;
 use evy_host::engine::classifier_script::{Script, Start};
 
@@ -9,6 +9,7 @@ use super::*;
 use crate::approval_models::program::Hanging;
 use crate::approval_models::real_library;
 use crate::scripts::PROGRAM;
+use crate::start::{Window, working_parts};
 
 const CLASSIFIER: PartId = PartId::Classifier;
 const NAME: &str = "the part that checks each step";
@@ -46,6 +47,23 @@ impl Library {
             tools: Some(manager(fixture, &self.tool)),
             ..Opts::default()
         }
+    }
+
+    /// The window of an EVY that starts with [`Self::opts`].
+    fn window(&self, fixture: &HostFixture) -> Window {
+        let (dir, library) = (fixture.dir.clone(), self.folder.path().to_owned());
+        let config = move || {
+            let mut config = HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir));
+            config.classifier_library = Some(library.clone());
+            config.classifier_program = Some(env!("CARGO_BIN_EXE_evy-classifier").into());
+            Ok(config)
+        };
+        let (fakes, tools) = (fixture.fakes.clone(), manager(fixture, &self.tool));
+        Window::with_parts(config, move |_| {
+            let mut parts = working_parts(&fakes);
+            parts.tools = Some(tools.clone());
+            parts
+        })
     }
 }
 
@@ -275,6 +293,46 @@ async fn a_stopped_download_of_the_library_is_not_made_at_the_next_start() {
     host.press(&held, "go_on");
     host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(library.tool.installs(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stopped_download_of_the_library_is_told_again_in_a_new_chat_history() {
+    let library = Library::new(Some("not a library"));
+    library.is_published();
+    let _never = library.tool.hold_next_install();
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    wait_until("the download", || library.tool.installs() == 1).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    let held = host.offers(&["go_on"]).await;
+    let kept = start::local_file(&fixture)["holds"].clone();
+    assert_eq!(kept, json!([{"tool": "catboost", "why": "stopped"}]));
+    host.shutdown().await;
+    drop(host);
+    std::fs::remove_file(library.place()).unwrap();
+
+    let mut window = library.window(&fixture);
+    window.ask(StartRequest::StartFresh(StoreName::Chat));
+    let mut host = window.started().await;
+    let written = host.offers(&["go_on"]).await;
+    assert_ne!(written.id, held.id);
+    assert_eq!(written.text, held.text);
+    let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
+    host.wait_snap("the classifier has no library", failed)
+        .await;
+    assert_eq!(host.offers(&["go_on"]).await.id, written.id);
+    assert_eq!(start::local_file(&fixture)["holds"], kept);
+    assert_eq!(library.tool.installs(), 1);
+
+    host.press(&written, "go_on");
+    let did = named(&of_kind(FixKind::DownloadAgain).did, NAME);
+    let fixed = host.fixed().await;
+    assert!(fixed.text.contains(&did), "{}", fixed.text);
+    assert_eq!(record(&fixed), Vec::<String>::new());
+    assert_eq!(library.tool.installs(), 2);
+    assert_eq!(start::local_file(&fixture)["holds"], json!([]));
     host.shutdown().await;
 }
 
