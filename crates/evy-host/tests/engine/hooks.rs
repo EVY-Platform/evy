@@ -272,7 +272,7 @@ async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
 }
 
 /// A prompt that runs the fake hook `steps` in order.
-fn hook_steps(steps: &[&String]) -> String {
+pub(super) fn hook_steps(steps: &[&String]) -> String {
     let words: Vec<&str> = steps.iter().map(|step| step.as_str()).collect();
     format!("{} {}", FAKE.keywords.hook_steps, words.join(" "))
 }

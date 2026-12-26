@@ -396,6 +396,30 @@ async fn a_restart_does_not_ask_about_the_same_missed_run_twice() {
     host.shutdown().await;
 }
 
+/// The question I answered stays where it was, closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_missed_after_my_answer_is_asked_about_in_a_new_message() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let schedule = hourly_missed(&host, 1);
+    let first = asked(&mut host).await;
+    host.send(answer(&first, "skip"));
+    host.wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    host.pass_ms(FX.scheduling.missed.hour_ms);
+    let second = asked(&mut host).await;
+    assert_eq!(second.subject, first.subject, "the same schedule");
+    assert_ne!(second.id, first.id);
+    assert!(second.created_at_ms > first.created_at_ms);
+    let answered = EvyMessage {
+        open: false,
+        ..first
+    };
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept, [answered, second]);
+    host.shutdown().await;
+}
+
 /// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
 /// peer never connects, the host runs a due schedule itself once the grace is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

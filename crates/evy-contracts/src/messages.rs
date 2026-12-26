@@ -84,3 +84,38 @@ impl EvyMessage {
         self.buttons.iter().filter(|button| button.opens.is_none())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_that_opens_a_page_is_no_answer() {
+        let mut message = EvyMessage {
+            id: "m".to_owned(),
+            revision: 1,
+            conversation_id: "chat".to_owned(),
+            created_at_ms: 1,
+            kind: MessageKind::Fix,
+            subject: "part".to_owned(),
+            text: "It does not work.".to_owned(),
+            progress: None,
+            buttons: vec![MessageButton {
+                opens: Some(SettingsPage::Tools),
+                ..MessageButton::answer("tools", "Open Tools")
+            }],
+            details: None,
+            open: true,
+        };
+        assert!(!message.takes("tools") && !message.asks());
+        message
+            .buttons
+            .push(MessageButton::answer("again", "Try again"));
+        assert!(message.takes("again") && !message.takes("tools") && message.asks());
+        // While work goes on it takes a Stop, and does not wait for me.
+        message.progress = Some("Installing".to_owned());
+        assert!(message.takes("again") && !message.asks());
+        message.open = false;
+        assert!(!message.takes("again") && !message.asks());
+    }
+}

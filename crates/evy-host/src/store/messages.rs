@@ -68,3 +68,56 @@ impl Store {
         messages_in(&self.lock(), conversation_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use evy_contracts::messages::MessageButton;
+
+    use super::*;
+    use crate::config::Settings;
+    use crate::store::database_failed;
+
+    /// EVY looks for the open message before it writes one. A second would be answered apart.
+    #[test]
+    fn a_second_open_message_of_a_kind_and_subject_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::defaults();
+        let store = Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap();
+        let first = EvyMessage {
+            id: "first".to_owned(),
+            revision: 1,
+            conversation_id: "chat".to_owned(),
+            created_at_ms: 1,
+            kind: MessageKind::MissedRun,
+            subject: "version".to_owned(),
+            text: "Shall I?".to_owned(),
+            progress: None,
+            buttons: vec![MessageButton::answer("run", "Run it now")],
+            details: None,
+            open: true,
+        };
+        let second = EvyMessage {
+            id: "second".to_owned(),
+            ..first.clone()
+        };
+        store.save_message(&first).unwrap();
+        let refused = store.save_message(&second).unwrap_err();
+        assert!(database_failed(&refused), "{refused:#}");
+        assert_eq!(store.open_messages().unwrap(), std::slice::from_ref(&first));
+
+        // Once the first is closed, the next question about the same thing is a message of its own.
+        let closed = EvyMessage {
+            open: false,
+            ..first
+        };
+        store.save_message(&closed).unwrap();
+        store.save_message(&second).unwrap();
+        assert_eq!(
+            store.open_messages().unwrap(),
+            std::slice::from_ref(&second)
+        );
+        assert_eq!(store.messages_of("chat").unwrap(), [closed, second.clone()]);
+        let latest = store.message(MessageKind::MissedRun, "version").unwrap();
+        assert_eq!(latest, Some(second));
+    }
+}

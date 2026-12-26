@@ -5,7 +5,9 @@ use evy_contracts::parts::REPAIR_TEXT;
 use evy_contracts::schedule::RunState;
 
 use super::approval_models::{NoScore, failing_classifier, unchecked};
+use super::hooks::hook_steps;
 use super::schedules::{answer, asked, hourly_missed};
+use super::support::live::own_stop_error;
 use super::*;
 
 /// A notice of `text` in the chat `conversation_id`, written at `at`.
@@ -160,6 +162,32 @@ async fn a_step_1_refusal_shows_as_a_notice_in_its_conversation() {
     let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
     assert!(matches!(ended, Event::TurnFailed { said: false, .. }));
     assert_eq!(host.open(&chat).await.messages, []);
+    host.shutdown().await;
+}
+
+/// The agent starts the step that EVY refused, and EVY stops the agent: the notice does not say that.
+#[tokio::test]
+async fn a_reply_that_ended_for_another_reason_than_its_notice_says_gives_its_own() {
+    let kind = RuntimeKind::Hermes;
+    let opts = Opts {
+        runtime: Some(kind),
+        classifier: failing_classifier(NoScore::Failed).0,
+        ..Opts::default()
+    };
+    let fixture = HostFixture::new();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let steps = &FAKE.hook.steps;
+    let refused_then_run = hook_steps(&[&steps.check, &steps.start]);
+    let chat = host.begin(None, &refused_then_run).await;
+    let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
+    let Event::TurnFailed { error, said, .. } = ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(error, own_stop_error("unchecked", kind));
+    assert!(!said, "no message says why the reply ended");
+    let notices = host.open(&chat).await.messages;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].text, unchecked("score"));
     host.shutdown().await;
 }
 
