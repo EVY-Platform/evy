@@ -22,8 +22,9 @@ use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
-    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, RuntimeState,
-    ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus, ToolView,
+    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal,
+    RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus,
+    ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -852,6 +853,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
+/// A message waits for the switch while I type the next one. EVY gave back one of a chat I had left.
 fn scene_switching(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -875,6 +877,12 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
     scene.open_conversation(ferry())?;
+    scene.send(Event::PromptRefused {
+        message_id: "m2".into(),
+        conversation_id: "new-chat".into(),
+        text: "Find a pharmacy open on Sunday".into(),
+        reason: PromptRefusal::NotSaved,
+    });
     let app = scene.app.clone();
     scene.cx.update_window(scene.window, |_, window, cx| {
         let composer = app.read(cx).chat().read(cx).composer().clone();

@@ -1,7 +1,7 @@
 //! Sidebar: "New chat", "Tools" and the conversation list (title, relative time). The list is asked
 //! of the engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
-//! applied when it comes (see `crate::history`). A chat that is not saved yet, but where EVY replies
-//! or a message waits, comes first, from the snapshot. The selection is the chat view's, never taken
+//! applied when it comes (see `crate::history`). A chat that is not saved yet, but where EVY replies,
+//! a message waits or I left a draft, comes first. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
 
 use std::collections::HashSet;
@@ -29,7 +29,7 @@ pub enum SidebarEvent {
     Open(String),
 }
 
-/// A chat the snapshot has and the saved list may not.
+/// A chat the saved list may not have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UnsavedChat {
     id: String,
@@ -41,6 +41,8 @@ struct UnsavedChat {
 enum ChatState {
     Replying,
     Queued,
+    /// It has only the text I left in its box.
+    Draft,
     /// Its turn ended. The list being read says whether that saved the chat.
     Ended,
 }
@@ -50,6 +52,7 @@ impl ChatState {
         match self {
             ChatState::Replying => "replying",
             ChatState::Queued => "queued",
+            ChatState::Draft => "draft",
             ChatState::Ended => "now",
         }
     }
@@ -61,7 +64,10 @@ pub struct Sidebar {
     host_id: String,
     host_name: SharedString,
     conversations: Vec<ConversationSummary>,
+    /// Those of the snapshot.
     unsaved: Vec<UnsavedChat>,
+    /// Those with a draft.
+    drafts: Vec<UnsavedChat>,
     /// The chats where a message of EVY waits for my answer.
     asking: HashSet<String>,
     selected: Option<String>,
@@ -90,6 +96,7 @@ impl Sidebar {
             host_name: host_name.into(),
             conversations: Vec::new(),
             unsaved: Vec::new(),
+            drafts: Vec::new(),
             asking: HashSet::new(),
             selected: None,
             tools_open: false,
@@ -208,6 +215,20 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Takes the chats with a draft, and what each draft says.
+    pub fn set_drafts(&mut self, chats: Vec<(String, String)>, cx: &mut Context<Self>) {
+        let drafts = chats.into_iter().map(|(id, text)| UnsavedChat {
+            id,
+            title: first_message_title(&text),
+            state: ChatState::Draft,
+        });
+        let drafts: Vec<UnsavedChat> = drafts.collect();
+        if self.drafts != drafts {
+            self.drafts = drafts;
+            cx.notify();
+        }
+    }
+
     pub fn set_asking(&mut self, snapshot: &HostSnapshot, cx: &mut Context<Self>) {
         let asking: HashSet<String> = (snapshot.messages.iter())
             .filter(|message| message.asks())
@@ -222,7 +243,9 @@ impl Sidebar {
     /// The unsaved chats to show above the saved list.
     fn unsaved_chats(&self) -> impl Iterator<Item = &UnsavedChat> {
         // Until the list arrives, any of these chats may be a saved one.
-        (self.unsaved.iter())
+        let known = |draft: &&UnsavedChat| self.unsaved.iter().any(|chat| chat.id == draft.id);
+        let drafts = self.drafts.iter().filter(move |draft| !known(draft));
+        (self.unsaved.iter().chain(drafts))
             .filter(|_| self.loaded)
             .filter(|chat| !self.is_saved(&chat.id))
     }

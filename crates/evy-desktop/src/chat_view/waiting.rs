@@ -8,7 +8,7 @@ use std::iter;
 
 use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::Feature;
-use evy_host::api::{Command, HostSnapshot, PromptRefusal, WaitingPrompt};
+use evy_host::api::{Command, HostSnapshot, WaitingPrompt};
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
@@ -20,11 +20,11 @@ use gpui_kit::component::{
     h_flex,
 };
 
-use super::notices;
 use super::reply::my_row;
 use super::state::{Row, Waiting};
 use super::{ChatEvent, ChatView};
-use crate::drafts;
+use crate::composer;
+use crate::drafts::{self, KeptBox};
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -99,29 +99,46 @@ impl ChatView {
         });
     }
 
-    /// EVY refused a message: `text` goes back in the box, before anything I typed since.
-    pub(super) fn take_back(
+    /// `text` is in the box of `chat` again, before anything I typed since, for the reason `notice`.
+    pub(super) fn put_back(
         &mut self,
-        message_id: &str,
+        chat: &str,
         text: &str,
-        reason: PromptRefusal,
+        notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.told.insert(message_id.to_owned());
-        self.put_back(text, window, cx);
-        cx.emit(ChatEvent::Answered(message_id.to_owned()));
-        self.notice = Some(notices::refusal(reason));
-    }
-
-    /// `text` is in the box again, before anything I typed since.
-    pub(super) fn put_back(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.as_deref() != Some(chat) {
+            let chat = Some(chat.to_owned());
+            let text = self.boxes.put_before(chat.clone(), text, notice);
+            return cx.emit(ChatEvent::BoxKept { chat, text });
+        }
         let draft = self.composer.read(cx).value();
         let text = drafts::join([text, &draft]);
         self.composer
             .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.notice = notice.or(self.notice.take());
         // The box does not report a text it was given.
         cx.emit(ChatEvent::BoxChanged);
+    }
+
+    /// The chat `left` is not open any more: the box has what the open one's had.
+    pub(super) fn change_box(
+        &mut self,
+        left: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.composer.read(cx).value().to_string();
+        let KeptBox { text: next, notice } = self.boxes.take(self.open.as_ref());
+        composer::set_text(&self.composer, next, window, cx);
+        self.notice = notice.or(self.notice.take());
+        let kept = KeptBox {
+            text: text.clone(),
+            notice: None,
+        };
+        self.boxes.put(left.clone(), kept);
+        cx.emit(ChatEvent::BoxKept { chat: left, text });
     }
 }
 

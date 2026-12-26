@@ -325,11 +325,15 @@ fn withdraw_removes_a_queued_message(cx: &mut TestAppContext) {
     assert!(!has(cx, "withdraw-m1"));
 }
 
+/// Also when I look at another chat by then: that one's box and notice are left alone, and the chat is
+/// listed, saved or not, so that I find the text again.
 #[gpui::test]
-fn a_refused_message_returns_to_the_box(cx: &mut TestAppContext) {
+fn a_refused_message_returns_to_its_own_chat(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
     fx.set_snapshot(busy_in("elsewhere"));
     cx.run_until_parked();
+    click(cx, "new-chat");
     let chat = fx.send_in_new_chat(cx, "one too many");
     assert_eq!(composer_text(&app, cx), "");
     let refused = Event::PromptRefused {
@@ -350,9 +354,20 @@ fn a_refused_message_returns_to_the_box(cx: &mut TestAppContext) {
     assert_eq!(fx.sent_in(&chat), ["one too many"]);
     assert_ne!(label(cx, "composer-hint").as_deref(), Some(LINE_FULL));
     cx.simulate_input("and this");
+    click(cx, "conversation-c1");
+    assert_eq!(composer_text(&app, cx), "");
+    cx.simulate_input("for c1");
     fx.send(refused);
     cx.run_until_parked();
+    assert_eq!(composer_text(&app, cx), "for c1");
+    assert_ne!(label(cx, "composer-hint").as_deref(), Some(LINE_FULL));
+
+    click(cx, &format!("conversation-{chat}"));
+    assert_eq!(open_conversation(&app, cx), Some(chat));
     assert_eq!(composer_text(&app, cx), "one too many\nand this");
+    assert_eq!(label(cx, "composer-hint").as_deref(), Some(LINE_FULL));
+    click(cx, "conversation-c1");
+    assert_eq!(composer_text(&app, cx), "for c1");
 }
 
 #[gpui::test]

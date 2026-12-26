@@ -130,9 +130,13 @@ impl AppView {
                 ChatEvent::OpenChanged(id) => {
                     let id = id.clone();
                     this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
+                    this.list_drafts(cx);
                 }
                 // The window's root keeps the drafts.
-                ChatEvent::BoxChanged | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {}
+                ChatEvent::BoxKept { .. } | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {
+                    this.list_drafts(cx);
+                }
+                ChatEvent::BoxChanged => {}
                 ChatEvent::OpenSettings(SettingsPage::Tools) => {
                     this.show_side_panel(Some(SidePanel::Tools), cx);
                 }
@@ -240,6 +244,12 @@ impl AppView {
                 }
             }
         })
+    }
+
+    /// Lists the chats that may have nothing but a draft.
+    pub(crate) fn list_drafts(&mut self, cx: &mut Context<Self>) {
+        let chats = self.chat.read(cx).drafted_chats(cx);
+        self.sidebar.update(cx, |s, cx| s.set_drafts(chats, cx));
     }
 
     pub fn chat(&self) -> &Entity<ChatView> {
