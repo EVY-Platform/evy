@@ -12,6 +12,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::oneshot;
 use tokio::sync::{mpsc, watch};
 
+use super::checks::{HostChecks, NoChecks, PartChecks};
 use super::clock::Clock;
 use super::history::Gate;
 use super::intent::steer::SteerReader;
@@ -46,6 +47,8 @@ pub struct EngineParts {
     pub sync: SyncConfig,
     /// Every tool on this computer. `None`: the host shows none and keeps none up to date.
     pub tools: Option<Arc<ToolManager>>,
+    /// The checks of the parts EVY needs.
+    pub checks: Arc<dyn PartChecks>,
     #[cfg(feature = "test-support")]
     pub hooks: EngineHooks,
     #[cfg(not(feature = "test-support"))]
@@ -82,6 +85,7 @@ impl EngineParts {
             model,
             sync,
             tools: None,
+            checks: Arc::new(NoChecks),
             hooks: EngineHooks::default(),
             clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
@@ -138,7 +142,9 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; the steer reader once per message sent during a task.
         let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        Ok(EngineParts::new(adapters, Arc::new(model), sync).with_local_model(local))
+        let mut parts = EngineParts::new(adapters, Arc::new(model), sync).with_local_model(local);
+        parts.checks = Arc::new(HostChecks::new(&config.settings));
+        Ok(parts)
     }
 
     pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {

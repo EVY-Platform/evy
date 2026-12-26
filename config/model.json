@@ -19,5 +19,9 @@
     "context_variable": "OLLAMA_CONTEXT_LENGTH",
     "host_variable": "OLLAMA_HOST"
   },
+  "plain_question": {
+    "ask": "What is 2 plus 2? Answer with the number alone.",
+    "answer": "4"
+  },
   "use_proxy": false
 }

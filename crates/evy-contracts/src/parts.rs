@@ -1,9 +1,44 @@
 //! The parts EVY needs before anything goes out to an agent, how each is doing, and what holds the
 //! work back. `config/parts.json` lists them.
 
-use serde::Serialize;
+use std::sync::LazyLock;
 
+use serde::{Deserialize, Serialize};
+
+use crate::load;
 use crate::runtime_names::RuntimeKind;
+
+/// `config/contracts/repair-text.json`.
+pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
+    let json = include_str!("../../../config/contracts/repair-text.json");
+    load(("config/contracts/repair-text.json", json), |_| Ok(()))
+});
+
+/// What EVY tells me of its parts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairText {
+    pub reasons: Reasons,
+}
+
+/// Why a part does not work. Each goes on from the part's name.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reasons {
+    /// Its check ran out of time.
+    pub late: String,
+    /// `{program}` was found there before.
+    pub gone: String,
+    /// `{address}`
+    pub silent: String,
+    /// `{error}`: the server's own words.
+    pub refused: String,
+    /// `{model}` and the `{address}` that does not have it.
+    pub not_listed: String,
+    pub wrong_answer: String,
+    /// `{took}` and `{limit}`, in seconds.
+    pub too_slow: String,
+}
 
 crate::wire_enum! {
     /// A part of `config/parts.json`.

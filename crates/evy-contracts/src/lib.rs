@@ -468,6 +468,8 @@ pub struct OllamaPaths {
     pub ps: &'static str,
     /// Native chat, for local intent extraction.
     pub chat: &'static str,
+    /// Without a prompt, only loads the model.
+    pub generate: &'static str,
     /// A model's details, including the least Ollama version it runs on.
     pub show: &'static str,
 }
@@ -479,6 +481,7 @@ pub static OLLAMA: OllamaContract = OllamaContract {
         pull: "/api/pull",
         ps: "/api/ps",
         chat: "/api/chat",
+        generate: "/api/generate",
         show: "/api/show",
     },
     pull_stream: true,
@@ -748,6 +751,7 @@ mod tests {
         LazyLock::force(&STORAGE);
         LazyLock::force(&PI_SESSION);
         LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&parts::REPAIR_TEXT);
         LazyLock::force(&runtime_names::RUNTIMES);
         LazyLock::force(&schedule::SCHEDULES);
     }

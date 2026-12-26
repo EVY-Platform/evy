@@ -13,6 +13,7 @@
 mod admission;
 mod approval;
 pub(crate) mod audit;
+mod checks;
 mod classifier;
 mod clock;
 mod data_folder;
@@ -49,6 +50,7 @@ mod turn_state;
 mod waiting;
 mod waiting_state;
 
+pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;

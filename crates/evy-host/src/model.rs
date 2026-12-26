@@ -9,6 +9,7 @@
 //! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
 //! (checked against Ollama 0.40.21).
 
+pub mod check;
 mod install;
 mod servers;
 
@@ -209,7 +210,7 @@ impl OllamaManager {
             tool: self.tool.clone(),
             tx: self.tx.clone(),
             log,
-            http: http_client(&self.config),
+            http: http_client(&self.config.timing, self.config.use_proxy),
             tag_runner: None,
             last_error: None,
             pull_failed: false,
@@ -308,10 +309,10 @@ impl ModelManager for OllamaManager {
 ///
 /// The dependency graph has two rustls crypto providers (iroh: ring, reqwest: aws-lc-rs);
 /// reqwest builds a client without a process-wide default being installed.
-fn http_client(config: &OllamaConfig) -> reqwest::Client {
+fn http_client(timing: &ModelTiming, use_proxy: bool) -> reqwest::Client {
     let builder = reqwest::Client::builder()
-        .connect_timeout(config.timing.connect_timeout)
-        .read_timeout(config.timing.pull_idle_timeout)
+        .connect_timeout(timing.connect_timeout)
+        .read_timeout(timing.pull_idle_timeout)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let same_origin = attempt
                 .previous()
@@ -323,7 +324,7 @@ fn http_client(config: &OllamaConfig) -> reqwest::Client {
                 attempt.stop()
             }
         }));
-    let builder = if config.use_proxy {
+    let builder = if use_proxy {
         builder
     } else {
         builder.no_proxy()

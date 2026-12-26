@@ -20,6 +20,8 @@ use crate::config::timing::millis;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
+mod answers;
+mod check;
 mod installs;
 mod shutdown;
 mod updates;
@@ -264,51 +266,6 @@ fn where_ollama_is_looked_for_follows_the_environment() {
     let programs = settings.programs();
     assert_eq!(programs.named("EVY_OLLAMA"), Some(&*lookup.named));
     assert_eq!(programs.search_path, lookup.search_path);
-}
-
-#[test]
-fn parses_real_ps_output() {
-    let ps: PsResponse = serde_json::from_str(REAL_PS).unwrap();
-    assert_eq!(
-        ps.status_of(&FX.real.model),
-        PsStatus {
-            loaded: true,
-            runner: Some(FX.real.runner.clone()),
-            context_length: Some(FX.real.context_length),
-        }
-    );
-    assert_eq!(ps.status_of(&FX.real.other_model), PsStatus::default());
-    let empty: PsResponse = serde_json::from_value(FX.real.empty_ps.clone()).unwrap();
-    assert_eq!(empty.status_of(&FX.real.model), PsStatus::default());
-}
-
-#[test]
-fn parses_real_tags_output() {
-    let tags: TagsResponse = serde_json::from_str(REAL_TAGS).unwrap();
-    let m = tags.find(&FX.real.model).unwrap();
-    assert_eq!(
-        m.details.as_ref().unwrap().runner.as_deref(),
-        Some(FX.real.runner.as_str())
-    );
-    assert!(tags.find(&FX.real.absent_model).is_none());
-}
-
-#[test]
-fn model_names_and_endpoints() {
-    for (a, b) in &FX.names.same {
-        assert!(same_model(a, b), "{a} = {b}");
-    }
-    for (a, b) in &FX.names.different {
-        assert!(!same_model(a, b), "{a} != {b}");
-    }
-    for case in &FX.names.host_ports {
-        assert_eq!(
-            origin(&case.url).host_port(),
-            case.host_port,
-            "{}",
-            case.url
-        );
-    }
 }
 
 #[derive(Default)]

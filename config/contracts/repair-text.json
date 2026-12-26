@@ -1,0 +1,11 @@
+{
+  "reasons": {
+    "late": "it did not answer in time",
+    "gone": "its program is no longer at {program}",
+    "silent": "nothing answers at {address}",
+    "refused": "the server says: {error}",
+    "not_listed": "{address} does not have {model}",
+    "wrong_answer": "it could not answer a plain question",
+    "too_slow": "it took {took} s to answer a plain question, and EVY needs an answer within {limit} s"
+  }
+}

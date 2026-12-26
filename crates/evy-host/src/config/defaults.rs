@@ -84,7 +84,16 @@ pub(crate) struct ModelResource {
     pub model: ModelIdentityResource,
     pub context: ContextResource,
     pub binary: OllamaBinaryResource,
+    pub plain_question: PlainQuestion,
     pub use_proxy: bool,
+}
+
+/// What a model is asked to show that it works.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlainQuestion {
+    pub ask: String,
+    pub answer: String,
 }
 
 #[derive(Debug, Deserialize)]
