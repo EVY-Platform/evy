@@ -68,7 +68,7 @@ async fn an_unclaimed_run_is_withdrawn_at_a_pause_and_records_no_decline() {
 
 /// Quitting ends the run, so nothing of it starts again.
 #[tokio::test]
-async fn a_run_paused_for_the_classifier_says_that_it_ends_when_evy_closes() {
+async fn a_run_paused_for_the_classifier_ends_when_evy_closes() {
     let opts = Opts {
         classifier: approval_models::failing_classifier(approval_models::NoScore::Failed).0,
         ..Opts::default()
@@ -80,8 +80,8 @@ async fn a_run_paused_for_the_classifier_says_that_it_ends_when_evy_closes() {
     let reply = hook.check("write", call("workspace_write")).await;
     assert!(denied(&reply, reason("paused")), "{reply}");
     host.paused(chat).await;
-    let says = paused_until_restart(&REPAIR_TEXT.paused.run_until_restart);
-    assert_eq!(host.said_in(chat).await, [says]);
+    let said = host.said_in(chat).await;
+    assert!(said[0].starts_with(UNCHECKED), "{said:?}");
     host.shutdown().await;
     assert_eq!(runs_of(&host, &schedule), [RunState::Interrupted]);
 }

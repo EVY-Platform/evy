@@ -19,6 +19,7 @@ pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
 #[serde(deny_unknown_fields)]
 pub struct RepairText {
     pub reasons: Reasons,
+    pub classifier: ClassifierTexts,
     pub steps: Steps,
     pub status_line: StatusLine,
     pub list: PartList,
@@ -204,12 +205,8 @@ pub struct Unchecked {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PausedTexts {
-    /// `{why}`: what does not work. It can work again while EVY runs.
+    /// `{why}`: what does not work.
     pub paused: String,
-    /// Only a new start of EVY helps the part called `{name}`.
-    pub until_restart: String,
-    /// The same, for a scheduled run.
-    pub run_until_restart: String,
     pub carries_on: String,
     /// It starts again from my message.
     pub again: String,
@@ -316,6 +313,15 @@ pub struct Reasons {
     pub no_network: String,
     /// `{error}`: why a stop could not tell that all of the last launch ended.
     pub not_stopped: String,
+}
+
+/// Why nothing but another EVY brings the classifier back, each a sentence without its full stop.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifierTexts {
+    /// The packaged models do not verify, or do not score as they were exported.
+    pub damaged: String,
+    pub no_program: String,
 }
 
 /// The status line while the parts are checked.

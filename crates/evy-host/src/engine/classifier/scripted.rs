@@ -22,6 +22,8 @@ pub enum Start {
     HangsStarting,
     /// It is ready, and never answers.
     HangsScoring,
+    /// Its packaged models do not verify.
+    Damaged,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,7 +46,7 @@ pub struct Started {
 impl Script {
     /// Puts a script into `folder`, where the classifier looks for its library. `real` holds the real one.
     pub fn install(folder: &Path, real: &Path, starts: &[Start]) -> io::Result<()> {
-        let file = &native::this_library().map_err(io::Error::other)?.0.file;
+        let file = Script::library_file()?;
         let script = Script {
             library: real.join(file),
             starts: starts.to_vec(),
@@ -52,10 +54,15 @@ impl Script {
         std::fs::write(folder.join(file), serde_json::to_vec(&script)?)
     }
 
+    /// The name of the library's file, wherever it is.
+    pub fn library_file() -> io::Result<&'static str> {
+        let (library, _) = native::this_library().map_err(io::Error::other)?;
+        Ok(&library.file)
+    }
+
     /// Every start of the program with the script in `folder`, in order.
     pub fn started(folder: &Path) -> io::Result<Vec<Started>> {
-        let file = &native::this_library().map_err(io::Error::other)?.0.file;
-        notes(&folder.join(file))
+        notes(&folder.join(Script::library_file()?))
     }
 
     /// The script at `path`. `None`: there is a real library there, or nothing.
@@ -92,6 +99,9 @@ impl Script {
         log.write_all(&note)?;
         if start == Start::HangsStarting {
             hang();
+        }
+        if start == Start::Damaged {
+            return Ok(Err(LoadError::Malformed("scripted".to_owned())));
         }
         Ok(bundle::embedded().and_then(|bundle| {
             Loaded::new(bundle, |bundle| {

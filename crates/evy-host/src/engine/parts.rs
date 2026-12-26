@@ -67,6 +67,7 @@ pub struct EngineParts {
     pub(super) classifier: ClassifierSource,
 }
 
+#[derive(Clone)]
 pub(super) enum ClassifierSource {
     /// The program `evy-classifier` with the pinned native library, started off the loop. The program
     /// comes from `HostConfig::classifier_program`, else from beside EVY's own, and the library from

@@ -60,7 +60,7 @@ pub(super) struct Services {
     intent: Arc<dyn IntentExtractor>,
     page_namer: Arc<dyn PageNamer>,
     /// The local classifier while its status is `Ready`.
-    classifier: Option<Arc<dyn super::classifier::Score>>,
+    pub(super) classifier: Option<Arc<dyn super::classifier::Score>>,
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
     page_subjects: facts::Subjects,

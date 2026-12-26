@@ -6,10 +6,10 @@ use rustix::process::{Pid, test_kill_process};
 use super::*;
 
 /// The real program, whose starts go as a script says.
-struct Hanging(tempfile::TempDir);
+pub(crate) struct Hanging(pub(crate) tempfile::TempDir);
 
 impl Hanging {
-    fn new(starts: &[Start]) -> Hanging {
+    pub(crate) fn new(starts: &[Start]) -> Hanging {
         let folder = tempfile::tempdir().unwrap();
         Script::install(folder.path(), &real_library(), starts).unwrap();
         Hanging(folder)
@@ -17,7 +17,7 @@ impl Hanging {
 
     /// A host that ends the program when it takes longer than `start` or `score`. A limit that a working
     /// program has to keep is a long one, so that a computer that stalls does not end it.
-    fn opts(&self, start: Duration, score: Duration) -> Opts {
+    pub(crate) fn opts(&self, start: Duration, score: Duration) -> Opts {
         Opts {
             classifier: TestClassifier::Packaged(self.0.path().to_owned()),
             settings: Some(settings::unhurried(|_| {}).with_classifier_limits(start, score)),
@@ -26,7 +26,7 @@ impl Hanging {
     }
 
     /// Every start of the program: each found the one before it over.
-    fn started(&self) -> Vec<u32> {
+    pub(crate) fn started(&self) -> Vec<u32> {
         let started: Vec<Started> = Script::started(self.0.path()).unwrap();
         for one in &started {
             assert_eq!(one.beside, Vec::<u32>::new(), "{started:?}");
@@ -35,7 +35,7 @@ impl Hanging {
     }
 
     /// None of them runs any more.
-    async fn all_ended(&self) {
+    pub(crate) async fn all_ended(&self) {
         let pids = self.started();
         let over = |pid: &u32| {
             let pid = Pid::from_raw(i32::try_from(*pid).unwrap()).unwrap();
@@ -69,7 +69,8 @@ async fn a_classifier_that_hangs_twice_refuses_the_step() {
     let refused = hook.ask("write", call("workspace_write"));
     host.paused_unchecked(&fixture, &chat, vec![refused], next)
         .await;
-    assert_eq!(program.started().len(), 2);
+    // The last one is the check of the fix.
+    assert_eq!(program.started().len(), 3);
     program.all_ended().await;
     host.shutdown().await;
 }

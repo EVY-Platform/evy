@@ -1,0 +1,256 @@
+//! What EVY does for the classifier, on its real program: each start goes as a script says, and the
+//! dependency manager puts what a test says where the library belongs.
+
+use evy_host::api::ClassifierStatus;
+use evy_host::deps::fake::FakeTool;
+use evy_host::engine::classifier_script::{Script, Start};
+
+use super::*;
+use crate::approval_models::program::Hanging;
+use crate::approval_models::real_library;
+
+const CLASSIFIER: PartId = PartId::Classifier;
+const NAME: &str = "the part that checks each step";
+
+/// The folder of the classifier's library, and the tool that EVY installs into it.
+struct Library {
+    folder: tempfile::TempDir,
+    tool: Arc<FakeTool>,
+}
+
+impl Library {
+    /// `content` stands where the library belongs.
+    fn new(content: Option<&str>) -> Library {
+        let folder = tempfile::tempdir().unwrap();
+        if let Some(content) = content {
+            std::fs::write(folder.path().join(file()), content).unwrap();
+        }
+        let tool = library_tool();
+        Library { folder, tool }
+    }
+
+    /// From now on an install puts the real library there.
+    fn is_published(&self) {
+        let place = self.place();
+        self.tool.on_install(move || put_real(&place));
+    }
+
+    fn place(&self) -> PathBuf {
+        self.folder.path().join(file())
+    }
+
+    fn opts(&self, fixture: &HostFixture) -> Opts {
+        Opts {
+            classifier: TestClassifier::Packaged(self.folder.path().to_owned()),
+            tools: Some(manager(fixture, &self.tool)),
+            ..Opts::default()
+        }
+    }
+}
+
+/// The real library is at `place`, whatever was there.
+fn put_real(place: &Path) {
+    if place.exists() {
+        std::fs::remove_file(place).unwrap();
+    }
+    std::os::unix::fs::symlink(real_library().join(file()), place).unwrap();
+}
+
+fn file() -> &'static str {
+    Script::library_file().unwrap()
+}
+
+fn library_tool() -> Arc<FakeTool> {
+    let tool = FakeTool::new("catboost");
+    tool.publish("1.2.8");
+    tool
+}
+
+fn manager(fixture: &HostFixture, tool: &Arc<FakeTool>) -> Arc<ToolManager> {
+    let folder = fixture.dir.parent().unwrap();
+    let manager = FakeTool::manager(folder, std::slice::from_ref(tool)).unwrap();
+    Arc::new(manager)
+}
+
+/// A host whose classifier is not ready yet.
+fn starts(fixture: &HostFixture, opts: Opts) -> Host {
+    Host::start(&fixture.dir, &fixture.fakes, opts)
+}
+
+fn trouble(reason: &str) -> String {
+    format!("The part that checks each step is not working: {reason}")
+}
+
+fn fits() -> String {
+    let fits = &texts().record.fits;
+    fill(&texts().record.skipped, &[("reason", fits)])
+}
+
+/// The step that found it stopped does not run, and the next one is scored before it does.
+#[tokio::test]
+async fn a_stopped_classifier_is_started_again_and_the_task_carries_on() {
+    let program = Hanging::new(&[Start::HangsScoring, Start::HangsScoring, Start::Works]);
+    let opts = program.opts(TIMING.timeout(), TIMING.short_timeout());
+    let (fixture, mut host) = Box::pin(approval_host(opts)).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(denied(&reply, reason("paused")), "{reply}");
+    let fixed = host.fixed().await.text;
+    assert!(fixed.contains("works again"), "{fixed}");
+    host.goes_on(&chat).await;
+    host.nothing_ran(&fixture);
+    assert_eq!(program.started().len(), 3);
+    let hook = host.hook(host.snap().runtime.session_id.expect("a native session"));
+    hook.run("again", call("workspace_write")).await;
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+    program.all_ended().await;
+}
+
+#[tokio::test]
+async fn a_damaged_library_is_downloaded_again() {
+    let library = Library::new(Some("not a library"));
+    library.is_published();
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let did = named(&of_kind(FixKind::DownloadAgain).did, NAME);
+    let name = "The part that checks each step";
+    let fixed = fill(&texts().fixed, &[("did", &did), ("name", name)]);
+    assert_eq!(host.fixed().await.text, fixed);
+    assert_eq!(library.tool.installs(), 1);
+    assert_eq!(host.snap().classifier, ClassifierStatus::Ready);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// Neither can a program that is not there: only another EVY has a good one.
+#[tokio::test]
+async fn a_damaged_bundle_ends_at_tell_me_and_nothing_is_started_or_downloaded() {
+    let tool = library_tool();
+    let damaged = Hanging::new(&[Start::Damaged]);
+    let absent = tempfile::tempdir().unwrap();
+    let whole = damaged.opts(TIMING.timeout(), TIMING.timeout());
+    let none = TestClassifier::NoProgram(absent.path().to_owned());
+    std::fs::write(absent.path().join(file()), "never read").unwrap();
+    let texts = &REPAIR_TEXT.classifier;
+    for (classifier, why) in [
+        (whole.classifier, &texts.damaged),
+        (none, &texts.no_program),
+    ] {
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            classifier,
+            tools: Some(manager(&fixture, &tool)),
+            ..Opts::default()
+        };
+        let mut host = starts(&fixture, opts);
+        let message = host.offers(&["try_again"]).await;
+        let told = format!("EVY can’t fix this by itself. {why}.");
+        assert_eq!(message.text, told);
+        let blocked = host.held_then_withdrawn().await;
+        assert!(matches!(blocked, Blocked::Failed { .. }), "{blocked:?}");
+        host.shutdown().await;
+    }
+    assert_eq!(damaged.started().len(), 1);
+    assert_eq!(tool.installs(), 0);
+}
+
+#[tokio::test]
+async fn fixes_that_run_out_tell_me_what_was_tried() {
+    let library = Library::new(Some("not a library"));
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let message = host.offers(&["try_again"]).await;
+    let ClassifierStatus::Failed(why) = host.snap().classifier else {
+        panic!("{:?}", host.snap().classifier)
+    };
+    let told = format!(
+        "EVY can’t fix this by itself. {}. What EVY tried: started {NAME} again, downloaded {NAME} again.",
+        trouble(&why)
+    );
+    assert_eq!(message.text, told);
+    let kinds = [FixKind::StartAgain, FixKind::DownloadAgain];
+    assert_eq!(
+        record(&message),
+        kinds.map(|kind| line(kind, &failed(&why)))
+    );
+
+    // I put it right myself.
+    put_real(&library.place());
+    host.press(&message, "try_again");
+    let works_again = &texts().works_again;
+    let name = "The part that checks each step";
+    assert_eq!(host.fixed().await.text, named(works_again, name));
+    assert_eq!(library.tool.installs(), 1);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_whole_library_is_not_downloaded_again() {
+    let program = Hanging::new(&[Start::HangsStarting]);
+    let tool = library_tool();
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        tools: Some(manager(&fixture, &tool)),
+        ..program.opts(TIMING.settle(), TIMING.timeout())
+    };
+    let mut host = starts(&fixture, opts);
+    let record = record(&host.offers(&["try_again"]).await);
+    assert_eq!(record.len(), 2, "{record:?}");
+    assert_eq!(record[1], line(FixKind::DownloadAgain, &fits()));
+    assert_eq!(program.started().len(), 2);
+    assert_eq!(tool.installs(), 0);
+    host.shutdown().await;
+    program.all_ended().await;
+}
+
+/// It is no failure that a new computer has none.
+#[tokio::test]
+async fn the_first_start_installs_the_library() {
+    let library = Library::new(None);
+    library.is_published();
+    let gate = library.tool.hold_next_install();
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let installs = |s: &HostSnapshot| {
+        let part = s.parts.iter().find(|part| part.id == CLASSIFIER);
+        part.is_some_and(|part| part.step.is_some())
+    };
+    let snap = host.wait_snap("the install is shown", installs).await;
+    assert_eq!(snap.classifier, ClassifierStatus::Starting);
+    host.held_then_withdrawn().await;
+    gate.notify_one();
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(library.tool.installs(), 1);
+    assert_eq!(host.snap().messages, []);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_first_install_that_fails_is_made_again_as_a_fix() {
+    let library = Library::new(None);
+    library.is_published();
+    library.tool.fail_next_install("the site is down");
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let shown = |m: &EvyMessage| m.text.contains("the site is down");
+    host.fix("why there is no library", shown).await;
+    host.fixed().await;
+    assert_eq!(library.tool.installs(), 2);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// Nothing is installed before every tool was looked at.
+#[tokio::test]
+async fn tools_that_cannot_be_looked_at_do_not_leave_the_classifier_starting() {
+    let library = Library::new(None);
+    let fixture = HostFixture::new();
+    std::fs::create_dir(fixture.dir.parent().unwrap().join("tools.lock")).unwrap();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let shown = |m: &EvyMessage| m.text.contains("looking at the installed tools");
+    host.fix("why there is no library", shown).await;
+    assert_eq!(library.tool.installs(), 0);
+    host.shutdown().await;
+}

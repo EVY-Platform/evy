@@ -42,15 +42,17 @@ pub(super) enum Wanted {
 }
 
 impl Fixes {
-    /// The fixes of the last run, as the open ones of `messages` tell of them.
+    /// The fixes of the last run, as the open ones of `messages` tell of them. What makes
+    /// a fix is in `own`, unless `hooks` has another.
     pub(super) fn open(
+        own: Vec<(PartId, FixKind, FixHandler)>,
         hooks: &EngineHooks,
         store: &Store,
         messages: &[EvyMessage],
     ) -> Result<Fixes> {
         let mut fixes = Fixes::new();
-        for (part, kind, handler) in &hooks.fixes {
-            fixes.handlers.register(*part, *kind, handler.clone());
+        for (part, kind, handler) in own.into_iter().chain(hooks.fixes.clone()) {
+            fixes.handlers.register(part, kind, handler);
         }
         for need in &hooks.needs {
             fixes.handlers.register_need(need.clone());
@@ -355,8 +357,12 @@ impl Core {
                 }
                 Err(reason) => Err(How::Skipped(reason)),
             },
-            Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
-            Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
+            Some(FixHandler::Tool(tool)) => match self.may_be_at_fault(&tool) {
+                Ok(()) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
+                Ok(()) => Err(How::NotAvailable),
+                Err(reason) => Err(How::Skipped(reason)),
+            },
+            None => Err(How::NotAvailable),
             Some(FixHandler::Work(work)) => match work.applies() {
                 Applies::Yes => Ok(By::Work {
                     op: self.next_op(),
@@ -652,6 +658,10 @@ impl Core {
     /// the operation that comes first.
     pub(super) fn prove(&mut self, part: PartId) -> Option<u64> {
         self.check_anew(part);
+        if part == PartId::Classifier {
+            self.restart_checker();
+            return None;
+        }
         if part == PartId::agent(self.kind) {
             if matches!(self.runtime, Runtime::Failed { .. }) {
                 self.restart_runtime();

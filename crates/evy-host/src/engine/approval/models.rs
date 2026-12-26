@@ -3,15 +3,12 @@
 //! the check that waits for it; [`Core::decide_if_ready`] then decides what waits for nothing
 //! more.
 
-use std::sync::Arc;
-
 use super::reading::{Intent, Reading};
 use super::unchecked::{CLASSIFIER, Unmade};
 use super::{Approvals, Classified, Naming, OpState, Score};
-use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
-use crate::engine::classifier::Classifier;
+use crate::engine::classifier::Unready;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};
@@ -20,7 +17,7 @@ use crate::engine::policy::{self, Operation};
 use crate::engine::recover_state::step_words;
 use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
-use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
+use crate::engine::{Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
 use evy_contracts::parts::PartId;
 use tokio::time::Instant;
@@ -347,83 +344,6 @@ impl Core {
 
     /// Load the classifier the engine was given, off the loop. No task starts before it is ready
     /// ([`Core::blocked`]).
-    pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
-        match source {
-            #[cfg(feature = "test-support")]
-            ClassifierSource::Ready(scorer) => {
-                self.approvals.classifier = Some(Arc::clone(scorer));
-                self.snap.classifier = ClassifierStatus::Ready;
-            }
-            #[cfg(feature = "test-support")]
-            ClassifierSource::Starting(start) => {
-                let start = start.clone();
-                self.spawn_task(
-                    async move {
-                        let result = start.await.map(|scorer| (scorer, "scripted".to_owned()));
-                        TaskMsg::ClassifierStarted { result }
-                    },
-                    |panic| TaskMsg::ClassifierStarted { result: Err(panic) },
-                );
-            }
-            ClassifierSource::Packaged => {
-                let settings = self.config.settings.classifier().clone();
-                let library_dir = (self.config.classifier_library.clone())
-                    .unwrap_or_else(|| settings.library_dir(&self.config.data_dir));
-                let program = (self.config.classifier_program.clone())
-                    .map_or_else(|| settings.beside_evy(), Ok);
-                self.snap.classifier = ClassifierStatus::Starting;
-                self.spawn_task(
-                    async move {
-                        let started = async {
-                            let program = program.map_err(|e| format!("{e:#}"))?;
-                            Classifier::start(&settings, program, &library_dir)
-                                .await
-                                .map_err(|e| e.to_string())
-                        };
-                        let result = started.await.map(|classifier| {
-                            let description = classifier.describe();
-                            let scorer: Arc<dyn classifier::Score> = Arc::new(classifier);
-                            (scorer, description)
-                        });
-                        TaskMsg::ClassifierStarted { result }
-                    },
-                    |panic| TaskMsg::ClassifierStarted {
-                        result: Err(format!("loading panicked: {panic}")),
-                    },
-                );
-            }
-        }
-    }
-
-    pub(in crate::engine) fn on_classifier_started(
-        &mut self,
-        result: Result<(Arc<dyn classifier::Score>, String), String>,
-    ) {
-        match result {
-            Ok((scorer, description)) => {
-                self.log.info(
-                    Component::Engine,
-                    format!("the local permission model is ready: {description}"),
-                );
-                self.approvals.classifier = Some(scorer);
-                self.snap.classifier = ClassifierStatus::Ready;
-            }
-            Err(reason) => self.classifier_failed(&reason),
-        }
-    }
-
-    /// It stays failed until EVY starts again, so the reason ends with that.
-    fn classifier_failed(&mut self, reason: &str) {
-        self.log.warn(
-            Component::Engine,
-            format!("the local permission model failed, so no step can run: {reason}"),
-        );
-        self.approvals.classifier = None;
-        let values = [("reason", reason.trim_end_matches('.'))];
-        let why = fill(&TEXT.unchecked.no_checker, &values);
-        self.snap.classifier = ClassifierStatus::Failed(why);
-    }
-
     /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
     pub(super) fn classifier_inputs(&self, op: &Operation, tool: &str) -> Option<Vec<String>> {
         let inputs = match classifier::projection::project(op.facts()) {
@@ -535,7 +455,8 @@ impl Core {
             format!("no answer from the local permission model for operation {id} ({reason})"),
         );
         if attempt > 1 {
-            self.classifier_failed(&fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
+            let why = fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]);
+            self.checker_failed(Unready::now(why));
             self.pause_for_parts();
         } else if in_time {
             self.start_scoring(&id, attempt + 1);

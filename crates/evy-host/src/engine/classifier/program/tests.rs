@@ -30,7 +30,15 @@ impl Scripted {
 
     /// The shell runs the script that stands where the library should be.
     async fn start(&self) -> Result<Classifier, NotStarted> {
-        Classifier::start(&self.settings, PathBuf::from("/bin/sh"), self.folder.path()).await
+        self.start_as(PathBuf::from("/bin/sh")).await
+    }
+
+    async fn start_as(&self, program: PathBuf) -> Result<Classifier, NotStarted> {
+        self.start_in(program, Seat::default()).await
+    }
+
+    async fn start_in(&self, program: PathBuf, seat: Seat) -> Result<Classifier, NotStarted> {
+        Classifier::start(&self.settings, program, self.folder.path(), seat).await
     }
 }
 
@@ -108,6 +116,20 @@ async fn one_question_more_than_the_queue_holds_is_refused() {
     );
 }
 
+/// A step that was given up can still hold the last classifier when a fix starts the next one.
+#[tokio::test]
+async fn the_next_classifier_waits_for_the_program_of_the_last() {
+    let script = Scripted::new(&format!("{READY}while read -r _; do :; done"));
+    let (shell, seat) = (PathBuf::from("/bin/sh"), Seat::default());
+    let last = script.start_in(shell.clone(), seat.clone()).await.unwrap();
+    let mut next = std::pin::pin!(script.start_in(shell, seat.clone()));
+    assert!(futures::poll!(&mut next).is_pending());
+    assert!(last.program.lock().await.is_some());
+    drop(last);
+    assert!(seat.try_lock().is_err(), "the next one has the place");
+    assert!(next.await.is_ok());
+}
+
 #[tokio::test]
 async fn a_program_that_is_not_there_or_not_ready_is_named() {
     let mut script = Scripted::new("while read -r _; do :; done");
@@ -116,8 +138,7 @@ async fn a_program_that_is_not_there_or_not_ready_is_named() {
     assert!(matches!(late, Some(NotStarted::Late(_))), "{late:?}");
 
     let absent = script.folder.path().join("absent");
-    let missing = Classifier::start(&script.settings, absent.clone(), script.folder.path()).await;
-    let missing = missing.err();
+    let missing = script.start_as(absent.clone()).await.err();
     assert!(
         matches!(&missing, Some(NotStarted::NoProgram(path)) if *path == absent),
         "{missing:?}"

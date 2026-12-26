@@ -53,6 +53,7 @@ mod shutdown;
 mod sources;
 mod steer;
 mod steer_state;
+mod step_checker;
 mod supervise;
 mod switch;
 mod switch_state;
@@ -205,7 +206,7 @@ enum TaskMsg {
     },
     /// The classifier loaded (with a line for the log) or why it could not.
     ClassifierStarted {
-        result: Result<(Arc<dyn classifier::Score>, String), String>,
+        result: step_checker::Started,
     },
     Classified(approval::Classified),
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
@@ -342,6 +343,7 @@ pub(crate) struct Core {
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
     approvals: approval::Services,
+    checker: step_checker::StepChecker,
     /// The hook of the launch that is running or starting.
     launched: Option<launched::Launched>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
@@ -353,11 +355,10 @@ impl Core {
         mut self,
         key: SecretKey,
         sync: SyncConfig,
-        classifier: ClassifierSource,
         done: oneshot::Sender<()>,
         ended: oneshot::Sender<Option<StartFailure>>,
     ) {
-        self.startup(key, sync, classifier).await;
+        self.startup(key, sync).await;
         let exit = loop {
             if let Some(exit) = self.stop.take() {
                 break exit;
@@ -398,7 +399,7 @@ impl Core {
     }
 
     /// Starts sync, cleans up after both adapters, then prepares and starts the saved runtime.
-    async fn startup(&mut self, key: SecretKey, sync: SyncConfig, classifier: ClassifierSource) {
+    async fn startup(&mut self, key: SecretKey, sync: SyncConfig) {
         let dir = self.config.data_dir.display().to_string();
         self.log.info(
             Component::Engine,
@@ -443,7 +444,7 @@ impl Core {
         if !self.refresh_grants() {
             return;
         }
-        self.start_classifier(&classifier);
+        self.start_checker();
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
         // refuses must not reach it. The launch below fails on them and says why.
@@ -608,7 +609,7 @@ impl Core {
                 number,
                 result,
             } => self.on_page_subject(&site, number, result),
-            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
+            TaskMsg::ClassifierStarted { result } => self.on_checker_started(result),
             TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {
                 generation,

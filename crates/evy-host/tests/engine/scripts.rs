@@ -33,6 +33,8 @@ pub(super) enum TestClassifier {
     Starting(ClassifierStart),
     /// The program EVY starts, with the native library from this folder.
     Packaged(PathBuf),
+    /// The same, but EVY's folder has no such program.
+    NoProgram(PathBuf),
 }
 
 impl TestClassifier {
@@ -43,6 +45,11 @@ impl TestClassifier {
             TestClassifier::Packaged(library) => {
                 config.classifier_library = Some(library);
                 config.classifier_program = Some(env!("CARGO_BIN_EXE_evy-classifier").into());
+                parts
+            }
+            TestClassifier::NoProgram(library) => {
+                config.classifier_program = Some(library.join("absent"));
+                config.classifier_library = Some(library);
                 parts
             }
         }

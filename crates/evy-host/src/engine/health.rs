@@ -149,7 +149,9 @@ impl Core {
             // A part that does not open stops the start, and one that fails later stops EVY.
             Check::Start => Found::of(PartHealth::Ready),
             Check::Classifier => match &self.snap.classifier {
-                ClassifierStatus::Starting => Found::checking(),
+                ClassifierStatus::Starting => {
+                    (self.checker_step()).map_or_else(Found::checking, Found::step)
+                }
                 ClassifierStatus::Ready => Found::of(PartHealth::Ready),
                 ClassifierStatus::Failed(reason) => Found::failed(reason),
             },

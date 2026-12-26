@@ -13,6 +13,10 @@
     "no_network": "it could not be downloaded",
     "not_stopped": "a process of the last launch may still be running ({error})"
   },
+  "classifier": {
+    "damaged": "The step checker in this version of EVY is damaged. Update EVY",
+    "no_program": "The program of the step checker is missing from this copy of EVY. Update EVY"
+  },
   "steps": {
     "downloading": "downloading",
     "downloading_part": "downloading, {percent}%"
@@ -89,8 +93,6 @@
   },
   "paused": {
     "paused": "EVY paused this task. {why}. EVY does nothing in this task until that works, and then carries on by itself. I can also stop the task.",
-    "until_restart": "EVY paused this task. {name} is not working, and will not until I start EVY again. EVY then starts this task again from my message, and asks before each step that needs my permission. I can also stop the task.",
-    "run_until_restart": "EVY paused this scheduled run. {name} is not working, and will not until I start EVY again. The run ends when EVY closes, and is not repeated. I can also stop it now.",
     "carries_on": "It works again. EVY is carrying on.",
     "again": "It works again. EVY could not pick this task up where it stopped, so it is starting it again from my message. It will ask before each step that needs my permission.",
     "unsure": "Before the pause, EVY let the agent run “{step}”. No result came back, so it may or may not have happened. Should the agent do it again?",

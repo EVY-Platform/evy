@@ -8,32 +8,73 @@ use std::fmt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use async_trait::async_trait;
+use evy_contracts::parts::REPAIR_TEXT;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use tokio::time::timeout;
 
-use super::bundle::CONTRACT;
+use super::heads::Fault;
 use super::native::this_library;
 use super::serve::{Answer, Hello};
 use super::{ParityReport, Score, verified};
+use crate::config::HostConfig;
 use crate::config::defaults::ClassifierSettings;
 use crate::engine::policy::Prediction;
 
-/// Why the program did not start. The app shows it after "EVY can't check steps".
+/// Held by the program that runs. Every classifier of an engine has the same one, so none starts its
+/// program before the last one's is over.
+pub(crate) type Seat = Arc<Mutex<()>>;
+
+/// What can bring back a classifier that does not work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Cure {
+    StartAgain,
+    /// Another copy of its library.
+    Library,
+    /// Only another EVY, as this sentence without its full stop says.
+    Update(String),
+}
+
+/// A classifier that does not work.
+#[derive(Clone, Debug)]
+pub(crate) struct Unready {
+    /// Goes on from the part's name.
+    pub reason: String,
+    pub cure: Cure,
+}
+
+impl Unready {
+    /// It may work the next time.
+    pub(crate) fn now(reason: String) -> Unready {
+        let cure = Cure::StartAgain;
+        Unready { reason, cure }
+    }
+
+    /// What EVY packages is at fault.
+    pub(crate) fn damaged(reason: String) -> Unready {
+        let cure = Cure::Update(REPAIR_TEXT.classifier.damaged.clone());
+        Unready { reason, cure }
+    }
+}
+
+/// Why the program did not start.
 #[derive(Debug)]
 pub(crate) enum NotStarted {
     /// It is not beside EVY's own program.
     NoProgram(PathBuf),
-    /// There is no native library; `script` downloads it into `folder`.
-    NoLibrary { script: String, folder: PathBuf },
+    NoLibrary,
     /// It says that its models did not load.
-    Refused(String),
+    Refused {
+        fault: Fault,
+        reason: String,
+    },
     /// It said nothing for this long.
     Late(Duration),
     /// It could not be started, or ended before it was ready.
@@ -43,20 +84,35 @@ pub(crate) enum NotStarted {
 impl fmt::Display for NotStarted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NotStarted::NoProgram(path) => write!(
-                f,
-                "the step checker’s program is missing: {}",
-                path.display()
-            ),
-            NotStarted::NoLibrary { script, folder } => write!(
-                f,
-                "the step checker’s library is missing. Run `{script} \"{}\"`.",
-                folder.display()
-            ),
-            NotStarted::Refused(reason) => f.write_str(reason),
+            NotStarted::NoProgram(path) => {
+                write!(f, "its program is missing: {}", path.display())
+            }
+            NotStarted::NoLibrary => f.write_str("its library is missing"),
+            NotStarted::Refused { reason, .. } => f.write_str(reason),
             NotStarted::Late(limit) => write!(f, "it was not ready within {limit:?}"),
             NotStarted::Ended(e) => write!(f, "it did not start: {e}"),
         }
+    }
+}
+
+impl From<NotStarted> for Unready {
+    fn from(why: NotStarted) -> Unready {
+        let reason = why.to_string();
+        let cure = match why {
+            NotStarted::NoProgram(_) => Cure::Update(REPAIR_TEXT.classifier.no_program.clone()),
+            NotStarted::NoLibrary
+            | NotStarted::Refused {
+                fault: Fault::Library,
+                ..
+            } => Cure::Library,
+            // The library was the pinned one by then.
+            NotStarted::Refused {
+                fault: Fault::Bundle | Fault::Vectors,
+                ..
+            } => return Unready::damaged(reason),
+            NotStarted::Late(_) | NotStarted::Ended(_) => Cure::StartAgain,
+        };
+        Unready { reason, cure }
     }
 }
 
@@ -78,12 +134,13 @@ impl Classifier {
         settings: &ClassifierSettings,
         program: PathBuf,
         library_dir: &Path,
+        seat: Seat,
     ) -> Result<Classifier, NotStarted> {
-        let (library, _) = this_library().map_err(|e| NotStarted::Refused(e.to_string()))?;
         let launch = Launch {
             program,
-            library: library_dir.join(&library.file),
+            library: library_in(library_dir)?,
             timeout: settings.start_timeout,
+            seat,
         };
         let (program, parity) = launch.start().await?;
         Ok(Classifier {
@@ -93,6 +150,20 @@ impl Classifier {
             program: Mutex::new(Some(program)),
             parity,
         })
+    }
+
+    /// [`Self::start`] with the program and the library of `config`.
+    pub(crate) async fn packaged(config: &HostConfig, seat: Seat) -> Result<Classifier, Unready> {
+        let settings = config.settings.classifier();
+        let beside = || settings.beside_evy();
+        let program = (config.classifier_program.clone()).map_or_else(beside, Ok);
+        let program = program.map_err(|e| Unready::now(format!("{e:#}")))?;
+        Ok(Classifier::start(settings, program, &library_dir(config), seat).await?)
+    }
+
+    /// Whether there is a file where the library of `config` should be.
+    pub(crate) fn has_library(config: &HostConfig) -> bool {
+        library_in(&library_dir(config)).is_ok_and(|library| library.exists())
     }
 
     pub(crate) fn describe(&self) -> String {
@@ -122,6 +193,22 @@ impl Classifier {
     }
 }
 
+fn library_dir(config: &HostConfig) -> PathBuf {
+    let own = || config.settings.classifier().library_dir(&config.data_dir);
+    config.classifier_library.clone().unwrap_or_else(own)
+}
+
+/// The pinned library of this computer in `folder`.
+fn library_in(folder: &Path) -> Result<PathBuf, NotStarted> {
+    match this_library() {
+        Ok((library, _)) => Ok(folder.join(&library.file)),
+        Err(e) => Err(NotStarted::Refused {
+            fault: e.fault(),
+            reason: e.to_string(),
+        }),
+    }
+}
+
 #[async_trait]
 impl Score for Classifier {
     async fn score(&self, vector: Vec<String>) -> Result<Prediction, String> {
@@ -147,7 +234,8 @@ pub struct Measured(Classifier);
 impl Measured {
     pub async fn start(program: PathBuf, library_dir: &Path) -> Result<Measured> {
         let settings = crate::config::Settings::defaults();
-        let started = Classifier::start(settings.classifier(), program, library_dir).await;
+        let seat = Seat::default();
+        let started = Classifier::start(settings.classifier(), program, library_dir, seat).await;
         (started.map(Measured)).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
@@ -169,6 +257,7 @@ struct Launch {
     program: PathBuf,
     library: PathBuf,
     timeout: Duration,
+    seat: Seat,
 }
 
 impl Launch {
@@ -179,18 +268,16 @@ impl Launch {
             return Err(NotStarted::NoProgram(self.program.clone()));
         }
         let ended = |e: anyhow::Error| NotStarted::Ended(format!("{e:#}"));
-        let mut program = Program::spawn(&self.program, &self.library).map_err(ended)?;
+        let seat = self.seat.clone().lock_owned().await;
+        let mut program = Program::spawn(&self.program, &self.library, seat).map_err(ended)?;
         let hello = timeout(self.timeout, program.line())
             .await
             .map_err(|_elapsed| NotStarted::Late(self.timeout))?
             .map_err(ended)?;
         match hello {
             Hello::Ready(parity) => Ok((program, parity)),
-            Hello::Failed { .. } if !self.library.exists() => Err(NotStarted::NoLibrary {
-                script: CONTRACT.fetch.script.clone(),
-                folder: (self.library.parent()).map_or_else(PathBuf::new, Path::to_owned),
-            }),
-            Hello::Failed { reason, .. } => Err(NotStarted::Refused(reason)),
+            Hello::Failed { .. } if !self.library.exists() => Err(NotStarted::NoLibrary),
+            Hello::Failed { fault, reason } => Err(NotStarted::Refused { fault, reason }),
         }
     }
 }
@@ -202,10 +289,12 @@ struct Program {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// Given back after [`Drop::drop`] waited for the end of `child`.
+    _seat: OwnedMutexGuard<()>,
 }
 
 impl Program {
-    fn spawn(program: &Path, library: &Path) -> Result<Program> {
+    fn spawn(program: &Path, library: &Path, seat: OwnedMutexGuard<()>) -> Result<Program> {
         let mut child = Command::new(program)
             .arg(library)
             .stdin(Stdio::piped())
@@ -220,6 +309,7 @@ impl Program {
             child,
             input: ChildStdin::from_std(input)?,
             output: BufReader::new(ChildStdout::from_std(output)?),
+            _seat: seat,
         })
     }
 
