@@ -20,6 +20,13 @@ impl Core {
         self.blocked().as_ref().map(refusal)
     }
 
+    /// Puts what holds the work back in the snapshot, with how a message is refused for it.
+    pub(super) fn show_blocked(&mut self) {
+        let blocked = self.blocked();
+        self.snap.refuses = blocked.as_ref().map(|blocked| refusal(blocked).0);
+        self.snap.blocked = blocked;
+    }
+
     /// EVY does not take the prompt. A message of mine goes back to the app whole.
     pub(super) fn refuse_prompt(
         &self,
@@ -48,7 +55,7 @@ impl Core {
 }
 
 /// How a message is refused for `blocked`: for the app, and in words for the log.
-pub(super) fn refusal(blocked: &Blocked) -> (PromptRefusal, String) {
+fn refusal(blocked: &Blocked) -> (PromptRefusal, String) {
     let later = |what: String| format!("EVY is {what}. Try again in a moment.");
     match blocked {
         Blocked::Closing => (PromptRefusal::Closing, "EVY is closing.".to_owned()),
