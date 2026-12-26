@@ -21,6 +21,7 @@ mod drafts;
 pub mod format;
 mod gone;
 mod history;
+mod model_form;
 mod model_section;
 mod panel;
 pub mod settings;

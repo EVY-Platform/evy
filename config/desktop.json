@@ -217,7 +217,29 @@
       "both": "Pi and Hermes use {model}.",
       "own_copy": "EVY uses its own copy, {model}, which always has the room EVY needs.",
       "own_model": "EVY uses {model}.",
-      "use_evys": "Use EVY’s model in Pi and Hermes"
+      "use_evys": "Use EVY’s model in Pi and Hermes",
+      "choose": {
+        "open": "Change the model",
+        "close": "Close",
+        "address": "Address",
+        "address_set": "Address {address} · set by {variable}, change it there",
+        "model_set": "Model {model} · set by {variable}, change it there",
+        "list": "Show its models",
+        "asking": "Asking {address} for its models",
+        "none": "There is no model at {address}",
+        "default": "{model} (matches EVY’s default)",
+        "sent_there": "My messages, and the addresses and titles of the pages EVY names, are sent to this computer. EVY installs and changes nothing there.",
+        "measured": "Accuracy was measured only with EVY’s default model. A model I choose is checked for its answers’ shape and speed.",
+        "check": "Check and save",
+        "checking": "Checking {model} at {address}",
+        "failed": "EVY does not use {model} at {address}: {reason}",
+        "replaces": "This also changes the model Pi and Hermes use.",
+        "uses_at": "{agent} currently uses {model} at {address}.",
+        "uses_of": "{agent} currently uses {model} of {provider}.",
+        "uses_the_same": "{agent} currently uses the same.",
+        "confirm": "Change",
+        "cancel": "Cancel"
+      }
     }
   },
   "formatting": {

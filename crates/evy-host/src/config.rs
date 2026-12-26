@@ -227,6 +227,14 @@ pub struct SetBy {
     pub model: Option<&'static str>,
 }
 
+/// The server at `address`, which a profile names with the path the agents call.
+pub(crate) fn server_of(address: &str) -> &str {
+    let address = address.trim_end_matches('/');
+    address
+        .strip_suffix(&MODEL.runtime_api_path)
+        .unwrap_or(address)
+}
+
 /// EVY's default model: the one for this computer, then those for others.
 pub(crate) fn default_models() -> impl Iterator<Item = &'static str> {
     let here = Os::current().ok();

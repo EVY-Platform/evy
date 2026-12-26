@@ -1,5 +1,6 @@
 //! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one, below the section of the model. The host decides which of those it offers; the panel draws them.
+//! to install, update or remove one, below the section of the model. The host decides which of those
+//! it offers; the panel draws them.
 
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
@@ -7,8 +8,8 @@ use evy_host::api::{Command, Commands, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -30,6 +31,7 @@ pub struct ToolsPanel {
     model: Entity<ModelSection>,
     /// The tool whose removal I have to confirm.
     removing: Option<String>,
+    scroll: ScrollHandle,
     /// The last command found no engine.
     engine_gone: bool,
 }
@@ -42,6 +44,7 @@ impl ToolsPanel {
             commands,
             tools: snapshot.tools.clone(),
             removing: None,
+            scroll: ScrollHandle::new(),
             engine_gone: false,
         }
     }
@@ -65,9 +68,21 @@ impl ToolsPanel {
         cx.notify();
     }
 
-    pub fn cancel_removal(&mut self, cx: &mut Context<Self>) {
+    fn cancel_removal(&mut self, cx: &mut Context<Self>) {
         self.removing = None;
         cx.notify();
+    }
+
+    /// Takes back what waits for me to confirm it.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| model.cancel(cx));
+        self.cancel_removal(cx);
+    }
+
+    /// Opens the form that chooses another address and model, in sight.
+    pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Point::default());
+        self.model.update(cx, |model, cx| model.choose(window, cx));
     }
 
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -303,6 +318,7 @@ impl Render for ToolsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .child(self.model.clone())
                     .children(tools),
             )

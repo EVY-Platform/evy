@@ -1,6 +1,7 @@
 //! Which fixes of the server and of the model are made: that follows from why the check of the model
 //! failed. What each does is tested where the model is managed.
 
+use evy_contracts::messages::SettingsPage;
 use evy_contracts::model_failure::ModelQuestion;
 use evy_host::api::ModelState;
 use evy_host::config::Environment;
@@ -158,11 +159,19 @@ async fn a_wrong_shaped_answer_is_broken_and_opens_the_fixes() {
     scene.end(host).await;
 }
 
+/// The last button of `message` opens the form of the address and the model.
+fn assert_opens_the_model(message: &EvyMessage) {
+    let last = message.buttons.last().unwrap();
+    assert_eq!(last.opens, Some(SettingsPage::Model));
+    assert_eq!(last.label, "Change the model");
+}
+
 #[tokio::test]
 async fn too_slow_downloads_nothing_and_runs_no_fix() {
     let scene = Scene::broken(MODEL, too_slow(), Program::Found);
     let mut host = scene.bench.start();
-    let message = host.offers(&["try_again"]).await;
+    let message = host.offers(&["try_again", "model"]).await;
+    assert_opens_the_model(&message);
     assert_eq!(
         message.text,
         "EVY can’t fix this by itself. The model answers on this computer, but too slowly: reading a \
@@ -238,7 +247,8 @@ async fn nothing_is_repaired_on_another_computer() {
             settings: Some(settings.clone()),
             ..scene.bench.opts()
         });
-        let told = host.offers(&["try_again"]).await;
+        let told = host.offers(&["try_again", "model"]).await;
+        assert_opens_the_model(&told);
         assert!(told.text.contains(&why), "{}", told.text);
         if part == MODEL {
             let trouble = fill(&texts().elsewhere, &[("reason", &why)]);

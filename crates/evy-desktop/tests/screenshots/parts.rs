@@ -8,13 +8,14 @@ use evy_contracts::parts::{
 };
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::settings::desktop;
+use evy_host::api::model::{Found, ListedModels};
 use evy_host::api::{Event, RuntimeState, TurnStage};
 use evy_host::config::Settings;
 use evy_host::fresh::now_ms;
 use evy_host::runtime::profiles;
 use gpui_kit::test::TestWindowExt as _;
 
-use crate::{Scene, ferry, replying};
+use crate::{FX, Scene, ferry, replying};
 
 /// The parts of a first start, two of them not ready.
 fn parts_getting_ready() -> Vec<PartStatus> {
@@ -192,4 +193,44 @@ pub(super) fn scene_model(scene: &mut Scene) -> Result<()> {
     });
     scene.cx.run_until_parked();
     scene.click("toggle-tools")
+}
+
+/// A server on another computer, and what is there.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OtherModel {
+    address: String,
+    models: Vec<String>,
+    default: String,
+}
+
+/// I choose a model on another computer: its server told which it has.
+pub(super) fn scene_model_form(scene: &mut Scene) -> Result<()> {
+    let there = &FX.other_model;
+    scene_model(scene)?;
+    // The address in the box is the one in use when the form opens.
+    scene.set_snapshot(|s| {
+        s.model_use.pair.address.clone_from(&there.address);
+        s.model_use.profiles = s.model_use.others.clone();
+        let named = s.model_use.profiles.values_mut();
+        named.for_each(|named| named.address = Some(s.model.endpoint.clone()));
+        s.model_use.listed = Some(ListedModels {
+            asked: there.address.clone(),
+            address: there.address.clone(),
+            elsewhere: true,
+            found: Found::Models {
+                models: there.models.clone(),
+                defaults: vec![there.default.clone()],
+                proposed: Some(there.default.clone()),
+            },
+        });
+    });
+    scene.cx.run_until_parked();
+    scene.click("change-model")
+}
+
+/// What the change replaces, before I confirm it.
+pub(super) fn scene_model_dialog(scene: &mut Scene) -> Result<()> {
+    scene_model_form(scene)?;
+    scene.click("check-model")
 }

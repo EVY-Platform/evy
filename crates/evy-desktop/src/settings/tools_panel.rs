@@ -47,6 +47,86 @@ pub struct ModelTexts {
     pub own_model: String,
     /// The button that puts EVY's in both profiles.
     pub use_evys: String,
+    pub choose: ChooseTexts,
+}
+
+/// The form that chooses another address and model.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseTexts {
+    /// The buttons that open and close it.
+    pub open: String,
+    pub close: String,
+    /// Above the box I type it in.
+    pub address: String,
+    /// `{address}` and the `{variable}` that sets it, in place of the box.
+    pub address_set: String,
+    /// `{model}` and the `{variable}` that sets it, in place of the list.
+    pub model_set: String,
+    /// The button that asks the address for its models.
+    pub list: String,
+    /// `{address}`.
+    pub asking: String,
+    /// `{address}`, whose list is empty.
+    pub none: String,
+    /// `{model}`, in the list.
+    pub default: String,
+    /// What a model on another computer gets to see.
+    pub sent_there: String,
+    pub measured: String,
+    /// The button that starts a change.
+    pub check: String,
+    /// `{model}` and `{address}`, while the full check runs.
+    pub checking: String,
+    /// `{model}`, `{address}` and the `{reason}`, which has no full stop.
+    pub failed: String,
+    /// Before what each profile names now.
+    pub replaces: String,
+    /// `{agent}`, `{model}` and `{address}`.
+    pub uses_at: String,
+    /// `{agent}`, `{model}` and `{provider}`: its profile names no address.
+    pub uses_of: String,
+    /// `{agent}`, after the other one.
+    pub uses_the_same: String,
+    pub confirm: String,
+    pub cancel: String,
+}
+
+impl ChooseTexts {
+    fn validate(&self) -> Result<()> {
+        let texts = [
+            ("open", &self.open),
+            ("close", &self.close),
+            ("address", &self.address),
+            ("list", &self.list),
+            ("sent there", &self.sent_there),
+            ("measured", &self.measured),
+            ("check", &self.check),
+            ("replaces", &self.replaces),
+            ("confirm", &self.confirm),
+            ("cancel", &self.cancel),
+        ];
+        for (what, text) in texts {
+            ensure!(!text.is_empty(), "the model form {what} text is empty");
+        }
+        let pair = &["model", "address"];
+        let templates: [(&str, &String, &[&str]); 10] = [
+            ("address set", &self.address_set, &["address", "variable"]),
+            ("model set", &self.model_set, &["model", "variable"]),
+            ("asking", &self.asking, &["address"]),
+            ("none", &self.none, &["address"]),
+            ("default", &self.default, &["model"]),
+            ("checking", &self.checking, pair),
+            ("failed", &self.failed, &["model", "address", "reason"]),
+            ("uses at", &self.uses_at, &["agent", "model", "address"]),
+            ("uses of", &self.uses_of, &["agent", "model", "provider"]),
+            ("uses the same", &self.uses_the_same, &["agent"]),
+        ];
+        for (what, template, names) in templates {
+            placeholders(template, names).with_context(|| format!("the model form {what} text"))?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -160,6 +240,6 @@ impl ToolsPanelSettings {
             placeholders(template, names)
                 .with_context(|| format!("the tools panel {what} text"))?;
         }
-        Ok(())
+        self.model.choose.validate()
     }
 }

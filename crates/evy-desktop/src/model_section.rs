@@ -1,17 +1,22 @@
-//! The model's part of the Tools panel: which model EVY calls, which the agents name instead, and the
-//! button that gives them EVY's.
+//! The model's part of the Tools panel: which model EVY calls, which the agents name instead, the
+//! button that gives them EVY's, and the one that opens the form to choose another.
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::model::ModelUse;
 use evy_host::api::{Command, Commands, HostSnapshot, ModelStatus};
 use gpui::{
-    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{Disableable as _, Sizable as _, button::Button, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants},
+    h_flex, v_flex,
+};
 
+use crate::model_form::ModelForm;
 use crate::panel::line;
 use crate::settings::{DesktopSettings, current};
 
@@ -21,6 +26,8 @@ pub(crate) struct ModelSection {
     commands: Commands,
     status: ModelStatus,
     agents: ModelUse,
+    /// Open while I choose another pair.
+    form: Option<Entity<ModelForm>>,
 }
 
 impl ModelSection {
@@ -30,6 +37,7 @@ impl ModelSection {
             commands,
             status: snapshot.model.clone(),
             agents: snapshot.model_use.clone(),
+            form: None,
         }
     }
 
@@ -37,8 +45,74 @@ impl ModelSection {
         if self.status != snapshot.model || self.agents != snapshot.model_use {
             self.status = snapshot.model.clone();
             self.agents = snapshot.model_use.clone();
+            let agents = &self.agents;
+            self.form.take_if(|form| {
+                form.update(cx, |form, cx| {
+                    form.set_agents(agents, cx);
+                    form.is_done()
+                })
+            });
             cx.notify();
         }
+    }
+
+    /// Opens the form, unless it is open.
+    pub(crate) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_none() {
+            let (commands, agents) = (self.commands.clone(), self.agents.clone());
+            self.form = Some(cx.new(|cx| ModelForm::new(commands, agents, window, cx)));
+            cx.notify();
+        }
+    }
+
+    /// Takes back **Check and save**, until I confirm it.
+    pub(crate) fn cancel(&self, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form {
+            form.update(cx, ModelForm::cancel);
+        }
+    }
+
+    /// The change I confirmed, with why it was not made.
+    fn render_change(&self) -> Option<AnyElement> {
+        let palette = &self.settings.theme.palette;
+        let texts = &self.settings.tools_panel.model.choose;
+        let change = self.agents.change.as_ref()?;
+        let (model, address) = (&change.pair.model, &change.pair.address);
+        let mut values = vec![("model", model.as_str()), ("address", address)];
+        let shown = match &change.failed {
+            None => line(
+                "model-checking",
+                &fill(&texts.checking, &values),
+                palette.yellow,
+            ),
+            Some(reason) => {
+                values.push(("reason", reason));
+                line("model-not-used", &fill(&texts.failed, &values), palette.red)
+            }
+        };
+        Some(shown.into_any_element())
+    }
+
+    fn render_toggle(&self, cx: &Context<Self>) -> Button {
+        let texts = &self.settings.tools_panel.model.choose;
+        let is_open = self.form.is_some();
+        let (id, label) = if is_open {
+            ("close-model-form", &texts.close)
+        } else {
+            ("change-model", &texts.open)
+        };
+        Button::new(id)
+            .small()
+            .when(is_open, ButtonVariants::ghost)
+            .label(label.as_str())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if is_open {
+                    this.form = None;
+                    cx.notify();
+                } else {
+                    this.choose(window, cx);
+                }
+            }))
     }
 
     /// What the agents use, when it is not EVY's model.
@@ -114,5 +188,8 @@ impl Render for ModelSection {
                 (self.agents.failed.as_deref())
                     .map(|failed| line("model-failed", failed, t.palette.red)),
             )
+            .children(self.form.clone())
+            .children(self.render_change())
+            .child(h_flex().child(self.render_toggle(cx)))
     }
 }

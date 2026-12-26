@@ -79,6 +79,7 @@
     "elsewhere": "The model on the other computer does not work: {reason}. EVY installs and changes nothing there",
     "tried": "What EVY tried: {tried}.",
     "try_again": "Try again",
+    "change_model": "Change the model",
     "held": {
       "stopped": { "text": "{stopped}. EVY can’t work until {name} does.", "tool": "{stopped}. EVY can’t use it until it is installed.", "button": "Install now" },
       "download": { "text": "I stopped the model download. EVY can’t work without the model.", "text_at": "I stopped the model download at {got}. EVY can’t work without the model.", "button": "Continue the download" },

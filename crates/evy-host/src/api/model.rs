@@ -21,7 +21,8 @@ pub struct ModelUse {
     /// What EVY uses.
     pub pair: ModelPair,
     pub set_by: SetBy,
-    /// What the profile of each agent names, as last read. An agent without one is not here.
+    /// What the profile of each agent names, as last read, with the address of its server. An agent
+    /// without a profile is not here.
     pub profiles: BTreeMap<RuntimeKind, ModelBinding>,
     /// The agents whose profile names another model than EVY's, each with what it names.
     pub others: BTreeMap<RuntimeKind, ModelBinding>,
@@ -38,10 +39,15 @@ pub struct ModelUse {
     pub no_pair_change: Option<String>,
 }
 
-/// The models of the server at `address`.
+/// What I asked with [`Command::ListModels`](super::Command::ListModels).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListedModels {
+    /// The address as I typed it.
+    pub asked: String,
+    /// The one EVY asks, and uses if I choose it.
     pub address: String,
+    /// It is of another computer, so what EVY asks of a model there leaves this one.
+    pub elsewhere: bool,
     pub found: Found,
 }
 

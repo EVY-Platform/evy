@@ -69,6 +69,8 @@ pub struct FixTexts {
     pub tried: String,
     /// The label of the button that starts the list again.
     pub try_again: String,
+    /// The label of the button that opens the form of the address and the model.
+    pub change_model: String,
     pub held: HeldTexts,
     /// The update of a tool that works, and needs my password.
     pub update_closed: String,

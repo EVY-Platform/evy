@@ -167,7 +167,11 @@ impl Host {
                     .is_some_and(|l| l.address == address && l.found != Found::Asking)
             })
             .await;
-        snap.model_use.listed.unwrap().found
+        let listed = snap.model_use.listed.unwrap();
+        if matches!(listed.found, Found::Models { .. }) {
+            assert_eq!(listed.elsewhere, address != packaged().address);
+        }
+        listed.found
     }
 
     fn choose(&self, pair: &ModelPair) {
@@ -406,6 +410,13 @@ async fn a_change_writes_both_profiles_once_and_says_what_it_replaces() {
     host.lists(&wanted.address).await;
     let replaced = host.snap().model_use.profiles;
     let [pi, _] = choice.profiles();
+    // The path the agents call is not of the address.
+    let at = |named: ModelBinding, address: &str| ModelBinding {
+        address: Some(address.to_owned()),
+        ..named
+    };
+    let pi = at(pi, &packaged().address);
+    let mine = at(mine, &packaged().address);
     assert_eq!(
         replaced,
         BTreeMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, mine)])

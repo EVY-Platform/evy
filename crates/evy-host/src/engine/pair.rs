@@ -25,17 +25,31 @@ use crate::store::settings_keys;
 
 impl Core {
     /// I named an address: the models of its server are listed, and the profiles are read, for what a
-    /// change would replace.
+    /// change would replace. I choose anew, so why the last pair is not used is not said any longer.
     pub(super) fn list_models(&mut self, typed: &str) {
         self.read_profiles();
         self.choosing.listing = None;
+        let failed = |change: &mut PairChange| change.failed.is_some();
+        self.snap.model_use.change.take_if(failed);
+        let mut listed = ListedModels {
+            asked: typed.to_owned(),
+            address: typed.trim().to_owned(),
+            elsewhere: false,
+            found: Found::Asking,
+        };
         let origin = match self.address_of(typed) {
             Ok(origin) => origin,
-            Err(why) => return self.show_listed(typed.to_owned(), Found::Failed(why)),
+            Err(why) => {
+                listed.found = Found::Failed(why);
+                self.snap.model_use.listed = Some(listed);
+                return;
+            }
         };
         let op = self.next_op();
         let (checks, address) = (self.health.checks.clone(), origin.base());
-        self.show_listed(address.clone(), Found::Asking);
+        listed.address.clone_from(&address);
+        listed.elsewhere = origin.management() != OllamaManagement::Local;
+        self.snap.model_use.listed = Some(listed);
         self.choosing.listing = Some((op, origin));
         let listed = move |result| TaskMsg::Pair(PairMsg::Listed { op, result });
         let work = async move {
@@ -45,10 +59,6 @@ impl Core {
         self.spawn_task(work, move |panic| {
             listed(Err(CheckFault::Broke(panic).reason()))
         });
-    }
-
-    fn show_listed(&mut self, address: String, found: Found) {
-        self.snap.model_use.listed = Some(ListedModels { address, found });
     }
 
     /// The server at the address I typed, or the one of the variable that names it.
@@ -173,7 +183,9 @@ impl Core {
                     Ok(Err(e)) => return self.store_failed(StoreName::Chat, &e),
                     Err(why) => Found::Failed(why),
                 };
-                self.show_listed(origin.base(), found);
+                if let Some(listed) = &mut self.snap.model_use.listed {
+                    listed.found = found;
+                }
             }
             PairMsg::Checked { op, result } => {
                 let Some(change) = self.choosing.checking(op) else {

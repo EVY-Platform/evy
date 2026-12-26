@@ -11,7 +11,7 @@ use super::fixes_state::{Mend, Target};
 use super::switch_state::Held;
 use super::{Core, Runtime};
 use crate::api::ModelState;
-use crate::config::{Component, ModelSettings};
+use crate::config::{Component, ModelSettings, server_of};
 use crate::runtime::{PutBack, profiles};
 
 impl Core {
@@ -32,6 +32,9 @@ impl Core {
         let mut others = profiles.clone();
         others.retain(|kind, named| *named != evys(*kind));
         self.snap.model_use.others = others;
+        for address in (profiles.values_mut()).filter_map(|named| named.address.as_mut()) {
+            *address = server_of(address).to_owned();
+        }
         self.snap.model_use.profiles = profiles;
     }
 

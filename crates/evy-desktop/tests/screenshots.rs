@@ -65,6 +65,7 @@ struct Fixture {
     peer_direct_addr: String,
     log_lines: LogLines,
     model: String,
+    other_model: parts::OtherModel,
     /// The version found of each tool Pi runs from.
     versions_found: BTreeMap<String, String>,
 }
@@ -128,10 +129,12 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 20] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 22] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("model", parts::scene_model, default),
+        ("model-form", parts::scene_model_form, default),
+        ("model-dialog", parts::scene_model_dialog, default),
         ("paused", parts::scene_paused, default),
         ("fixing", parts::scene_fixing, default),
         ("repeat-or-skip", parts::scene_repeat_or_skip, default),
