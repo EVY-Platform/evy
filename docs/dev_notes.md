@@ -61,6 +61,17 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 
 [`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, EVY takes no message: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
 
+**How long a check may take** is `checks` in [`config/timing.json`](../config/timing.json). A part that works answers far sooner, so a limit is only how long a broken part shows as being checked before EVY says it failed.
+
+| Check | Slowest seen (Apple M4 Pro, 26 December 2026) | Limit |
+| --- | --- | --- |
+| Ollama answers | 3.5 ms | 1 s |
+| The model loads, then answers a plain question | 2.95 s from cold, 0.14 s loaded | 20 s: 15 s to load, and the 5 s a page's naming gets |
+| A session opens on Pi and its hook attaches | 0.56 s | 10 s |
+| A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
+
+A computer that needs longer than this fails the check. Raise the limit there, and send the times.
+
 ## Permissions
 
 Pi and Hermes start with EVY's time and schedule tools and their [native file, command and browser tools](architecture.html#native-tools). `native_tools.pi` and `native_tools.hermes` in [config/host.json](../config/host.json) are `["files", "shell", "browser"]` by default.

@@ -66,13 +66,13 @@
     "needs": [],
     "quick": {
       "limit": [
-        "model.request_timeout_ms"
+        "checks.server_answer_ms"
       ]
     },
     "full": {
       "check": "ollama",
       "limit": [
-        "model.request_timeout_ms"
+        "checks.server_answer_ms"
       ]
     },
     "fixes": [
@@ -92,13 +92,13 @@
     ],
     "quick": {
       "limit": [
-        "model.request_timeout_ms"
+        "checks.server_answer_ms"
       ]
     },
     "full": {
       "check": "model",
       "limit": [
-        "model.pull_idle_timeout_ms",
+        "checks.model_load_ms",
         "page_subject.timeout_ms"
       ]
     },
@@ -136,8 +136,7 @@
     "full": {
       "check": "agent_session",
       "limit": [
-        "acp.initialize_timeout_ms",
-        "approvals.attach_wait_ms"
+        "checks.agent_session_ms"
       ]
     },
     "fixes": [
@@ -161,8 +160,7 @@
     "full": {
       "check": "agent_session",
       "limit": [
-        "acp.initialize_timeout_ms",
-        "approvals.attach_wait_ms"
+        "checks.agent_session_ms"
       ]
     },
     "fixes": [

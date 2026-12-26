@@ -84,7 +84,7 @@ impl ModelChecks {
         let model = settings.model();
         ModelChecks {
             http: http_client(&model.timing(), model.use_proxy()),
-            short: model.timing().request_timeout,
+            short: settings.timing().checks.server_answer,
             answer_limit: settings.engine().page_subject.timeout,
         }
     }
