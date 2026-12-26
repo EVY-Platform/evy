@@ -8,7 +8,6 @@
 //! Only a message that arrives from me during the turn is ever read. One that a restart put back in
 //! line ([`super::waiting_state::WaitingLine::open`]) is not, and so never steers.
 
-use evy_contracts::record::said;
 use evy_contracts::runtime_names::Feature;
 
 use super::intent::Failure;
@@ -80,7 +79,8 @@ impl Core {
 
     /// Gives the running agent the next message about its task. Called after every input, so a
     /// message waits for the prompt to be sent, for the one before it, and for me to answer every
-    /// permission question: it is never itself such an answer.
+    /// permission question: it is never itself such an answer. One that would make all I asked for
+    /// longer than EVY can check stays in line, for a turn of its own.
     pub(super) fn steer_next(&mut self) {
         let Some(conn) = self.conn().cloned() else {
             return;
@@ -94,11 +94,13 @@ impl Core {
         let Some(session_id) = turn.streaming_session().map(str::to_owned) else {
             return;
         };
-        let Some(message_id) = turn.steering.send_next() else {
-            return;
-        };
-        let prompt = self.waiting.get(&message_id);
-        if !prompt.is_some_and(|prompt| conn.steer(&session_id, &prompt.text)) {
+        let max = self.config.settings.engine().limits.max_message_bytes;
+        while let Some(message_id) = turn.steering.send_next() {
+            let prompt = self.waiting.get(&message_id);
+            let fits = prompt.filter(|prompt| turn.said_with(&prompt.text).len() <= max);
+            if fits.is_some_and(|prompt| conn.steer(&session_id, &prompt.text)) {
+                return;
+            }
             turn.steering.landed();
         }
     }
@@ -132,7 +134,7 @@ impl Core {
         let message = turn.steering_message(prompt.text);
         turn.steering.taken.push(message.clone());
         let turn_id = turn.turn_id.clone();
-        let asked = (!turn.cancelling).then(|| said(&turn.user_text, &turn.steering.taken));
+        let asked = (!turn.cancelling).then(|| turn.said());
         let line = format!("turn {turn_id} took a message sent while it ran");
         self.log.info(Component::Engine, line);
         self.emit(Event::PromptSteered {

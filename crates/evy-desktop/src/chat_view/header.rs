@@ -78,23 +78,9 @@ impl ChatView {
             RuntimeState::Draining => "Finishing the current reply…".into(),
             RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
         };
-        // Until EVY can read what I ask for, my words cannot spare me a question.
-        let text = match &s.runtime.state {
-            RuntimeState::Ready | RuntimeState::Busy if !s.model.reads_requests() => {
-                if s.model.local {
-                    format!("{text} · EVY may ask me more often until the model is ready")
-                } else {
-                    format!(
-                        "{text} · EVY may ask me more often while the model is on another computer"
-                    )
-                }
-            }
-            _ => text,
-        };
-        // EVY's own second look at each step could not start: its rules decide alone.
         let text = match (&s.runtime.state, &s.classifier) {
-            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Unavailable(_)) => {
-                format!("{text} · EVY is checking each step with its rules alone")
+            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Failed(reason)) => {
+                format!("EVY can’t check steps, so no task can use a tool: {reason}")
             }
             _ => text,
         };
@@ -118,6 +104,11 @@ impl ChatView {
             None => {}
         }
         match &s.runtime.state {
+            RuntimeState::Ready | RuntimeState::Busy
+                if matches!(s.classifier, ClassifierStatus::Failed(_)) =>
+            {
+                t.palette.red
+            }
             RuntimeState::Ready => match s.model.state {
                 ModelState::Failed(_) => t.palette.red,
                 ModelState::Ready | ModelState::Checking => t.palette.green,

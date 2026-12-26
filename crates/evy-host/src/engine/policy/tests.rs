@@ -356,7 +356,7 @@ fn policy_joins_the_table_with_a_prediction() {
         let decisions = RuntimeKind::ALL.map(|runtime| {
             let op = operation(name, &case.operation, &serde_json::Value::Null, runtime);
             let table = case.table.clone().unwrap_or_else(|| assess(&op));
-            let joined = join(&table, Some(&case.prediction));
+            let joined = join(&table, &case.prediction);
             assert_eq!(joined.table, table, "{name}: the table's answer is kept");
             assert_eq!(
                 joined.assessment.category, table.category,
@@ -429,11 +429,6 @@ fn policy_join_never_removes_a_check() {
             ];
             for (coverage, grants) in &situations {
                 let alone = decide_check(&op, &Joined::table(&table), coverage, grants);
-                assert_eq!(
-                    decide_check(&op, &join(&table, None), coverage, grants),
-                    alone,
-                    "{name}: no prediction"
-                );
                 for access in Opinion::ALL {
                     for action in Opinion::ALL {
                         for risk in &risks {
@@ -446,7 +441,7 @@ fn policy_join_never_removes_a_check() {
                                         category: predicted.clone(),
                                         verified,
                                     };
-                                    let joined = join(&table, Some(&prediction));
+                                    let joined = join(&table, &prediction);
                                     let ruling = decide_check(&op, &joined, coverage, grants);
                                     let why = format!("{name} on {runtime}: {prediction:?}");
                                     compared += 1;

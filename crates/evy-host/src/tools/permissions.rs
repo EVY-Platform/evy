@@ -23,6 +23,7 @@ use evy_contracts::{Denial, Outcome, PREFLIGHT, Verb, denial};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use super::ingress::{IngressSlot, Refused, Stamp, hook_caller, read_body};
 use crate::config::{Component, ToolSettings};
@@ -44,6 +45,9 @@ pub(crate) enum HookRequest {
     /// waiting.
     Check {
         stamp: Stamp,
+        /// When its answer is due: `approvals.timeout_ms` after it arrived, time spent queued
+        /// included. Nothing adds to it.
+        deadline: Instant,
         request: CheckRequest,
         reply: oneshot::Sender<CheckReply>,
     },
@@ -197,6 +201,7 @@ impl Body {
 /// A request with an `Origin` header, a wrong token, an oversized or slow body, an unknown verb or
 /// an unknown field is refused with an HTTP error and reaches nothing.
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
+    let deadline = state.check_deadline();
     let stamp = match hook_caller(&state.ingress, request.headers()) {
         Ok(stamp) => stamp,
         Err(refused) => return state.refuse(&refused),
@@ -235,6 +240,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
             let answer = state
                 .ask(state.tools.check_wait, |reply| HookRequest::Check {
                     stamp,
+                    deadline,
                     request,
                     reply,
                 })
@@ -261,6 +267,12 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
 }
 
 impl PermissionState {
+    /// When a check that arrives now must have its answer: the reply margin before the hook gives up.
+    fn check_deadline(&self) -> Instant {
+        let now = (self.ingress.lock().expect("ingress lock").now)();
+        now + (self.tools.check_wait).saturating_sub(self.tools.reply_margin)
+    }
+
     /// Refuses a call the engine never sees.
     fn refuse(&self, refused: &Refused) -> Response {
         self.log_refusal(refused.status, refused.why);

@@ -333,7 +333,7 @@ async fn approval_a_switch_drain_keeps_the_question_answerable() {
 async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() {
     let (script, intent_calls) = counted_intent(|_| None);
     let opts = Opts {
-        intent: Some(script),
+        intent: script,
         ..short_approvals()
     };
     let (fixture, mut host) = approval_host(opts).await;

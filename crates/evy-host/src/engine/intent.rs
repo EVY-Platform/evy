@@ -7,9 +7,8 @@
 //! candidates are parsed strictly (no extra fields, no unsupported kinds) and every quoted piece
 //! of evidence must occur in the owner's own text, outside anything the owner merely quoted.
 //!
-//! A missing, failed or late extraction supplies no candidates, and so no coverage: the ordinary
-//! permission rules then decide ([`Unavailable`] is that case as an extractor). The real
-//! extractor is [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama per turn.
+//! A step whose turn could not be read does not run. The extractor is
+//! [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama for each reading.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
@@ -74,7 +73,7 @@ pub(crate) struct Exclusion {
 impl Exclusion {
     /// Whether the evidence has any word that forbids. The extractor can list a request as an
     /// exclusion, and such an entry must not refuse what the owner asked for.
-    pub(crate) fn forbids(&self) -> bool {
+    fn forbids(&self) -> bool {
         let said = format!(" {} ", spoken(&self.evidence));
         (INTENT.matching.forbidding_phrases.iter())
             .any(|phrase| said.contains(&format!(" {phrase} ")))
@@ -87,7 +86,9 @@ impl Candidates {
     }
 
     /// Every piece of evidence must be the owner's own words: present in `message`, the
-    /// authenticated text, and not only inside something the owner quoted.
+    /// authenticated text, and not only inside something the owner quoted. That of an exclusion must
+    /// also forbid. One that does not contradicts itself, and then nothing of the reading counts:
+    /// without the exclusion a request beside it could cover what it is about.
     pub(crate) fn validate(&self, message: &str) -> Result<()> {
         let quoted = quoted_spans(message);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
@@ -101,6 +102,10 @@ impl Candidates {
                 bail!("a candidate's evidence is not in the owner's own words");
             }
         }
+        ensure!(
+            self.exclusions.iter().all(Exclusion::forbids),
+            "an exclusion's evidence forbids nothing"
+        );
         Ok(())
     }
 }
@@ -146,24 +151,14 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Proposes what the owner asked for. Runs once per authenticated interactive owner turn, at
-/// its first native step, off the engine loop; neither runtime can supply or change its result.
+/// Proposes what the owner asked for. Runs off the engine loop for each reading of an authenticated
+/// interactive owner turn: at its first native step, once more after a failure, and when a message
+/// joins the turn. Neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
     /// `message` is authenticated owner text: never runtime summaries, web content, synced history
     /// or anything a model wrote.
     async fn extract(&self, message: String) -> Result<Candidates, Failure>;
-}
-
-/// No local extractor: every turn gets no candidates, so nothing is covered by inference.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Unavailable;
-
-#[async_trait]
-impl IntentExtractor for Unavailable {
-    async fn extract(&self, _message: String) -> Result<Candidates, Failure> {
-        Ok(Candidates::default())
-    }
 }
 
 /// A web page whose subject EVY asks the local model for: its address (without query or
@@ -189,13 +184,6 @@ pub(crate) trait PageNamer: Send + Sync {
     async fn name(&self, page: PageQuestion) -> Result<String, Failure>;
 }
 
-#[async_trait]
-impl PageNamer for Unavailable {
-    async fn name(&self, _page: PageQuestion) -> Result<String, Failure> {
-        Err(Failure::Unreachable)
-    }
-}
-
 /// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
 /// recorded about a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -218,7 +206,7 @@ pub enum Failure {
     Timeout,
     OversizedReply,
     InvalidReply,
-    /// A piece of evidence is not the owner's own words.
+    /// A piece of evidence is not the owner's own words, or an exclusion's forbids nothing.
     InvalidEvidence,
     /// The prompt and reply may not have fitted the model's context.
     Truncated,

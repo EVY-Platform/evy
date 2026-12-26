@@ -71,6 +71,7 @@ fn a_queued_message_shows_under_the_reply_in_progress(cx: &mut TestAppContext) {
         conversation_id: "c1".into(),
         error: "Stopped.".into(),
         cancelled: true,
+        returned: None,
     });
     let second = waiting("m1", "c1", "second");
     fx.start_turn_of(&second, "t3", RuntimeKind::Pi);
@@ -389,6 +390,11 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
             PromptRefusal::Switching { to },
             "EVY is switching to Hermes. You can send once it's done.",
         ),
+        (
+            PromptRefusal::TooLong,
+            "This message is too long for EVY to check. EVY didn't send it to the agent. My \
+             message is back in the box.",
+        ),
         (PromptRefusal::Closing, "EVY is closing."),
         (
             PromptRefusal::Updating,
@@ -427,6 +433,7 @@ fn a_reply_that_ends_early_stays_above_the_next_one(cx: &mut TestAppContext) {
             conversation_id: "c1".into(),
             error: "the model stopped.".into(),
             cancelled: false,
+            returned: None,
         });
     };
     fail(&fx);
@@ -494,6 +501,7 @@ fn a_reply_that_failed_out_of_sight_is_there_when_i_look(cx: &mut TestAppContext
         conversation_id: "c1".into(),
         error: "the model stopped.".into(),
         cancelled: false,
+        returned: None,
     });
     fx.start_user_turn("c2", "t3", "milk", RuntimeKind::Pi);
     cx.run_until_parked();
@@ -615,4 +623,34 @@ fn a_message_shows_once_while_the_snapshots_are_behind(cx: &mut TestAppContext) 
     fx.set_snapshot(|s| s.waiting.push(second));
     cx.run_until_parked();
     assert_eq!(last(cx), [&saved[..], &["queued: second"]].concat());
+}
+
+/// EVY stopped the task because it could not read what I asked for: all of it is back in the box,
+/// before what I typed since.
+#[gpui::test]
+fn the_text_of_a_stopped_task_returns_to_the_box(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    let chat = fx.send_in_new_chat(cx, "book it");
+    fx.start_user_turn(&chat, "t1", "book it", RuntimeKind::Pi);
+    cx.run_until_parked();
+    cx.simulate_input("and this");
+    let failed = |returned: Option<String>| Event::TurnFailed {
+        conversation_id: chat.clone(),
+        error: "EVY stopped the task.".into(),
+        cancelled: false,
+        returned,
+    };
+    fx.send(failed(Some("book it".into())));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&app, cx), "book it\nand this");
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: book it",
+            "notice: EVY couldn't finish this reply: EVY stopped the task."
+        ]
+    );
+    fx.send(failed(None));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&app, cx), "book it\nand this");
 }

@@ -25,6 +25,7 @@ use tokio::time::timeout;
 
 use super::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use super::live::{Dir, LIVE, host_config, refuse_approval_log};
+use super::scripted_model::finds_nothing;
 
 pub(crate) enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
@@ -105,11 +106,12 @@ impl Host {
                 let store = Arc::new(Store::open(&config.layout().db(), busy).unwrap());
                 let owner = HostEnvironment::from_process();
                 let model = Arc::new(OllamaManager::for_host(&config, &owner, store).unwrap());
-                // The scripted model reads no message: whatever is sent during a task is about it.
-                let parts =
-                    EngineParts::new(adapters, model, *sync).with_steer_script(Arc::new(|_, _| {
-                        Box::pin(std::future::ready(Some("now".to_owned())))
-                    }));
+                // The scripted model reads no message: whatever is sent during a task is about it,
+                // and a task's own message forbids nothing.
+                let answer = |answer: String| Box::pin(std::future::ready(Some(answer)));
+                let parts = EngineParts::new(adapters, model, *sync)
+                    .with_intent_script(Arc::new(move |_| answer(finds_nothing())))
+                    .with_steer_script(Arc::new(move |_, _| answer("now".to_owned())));
                 Engine::start_with_observed(config, parts).expect("engine start")
             }
         };

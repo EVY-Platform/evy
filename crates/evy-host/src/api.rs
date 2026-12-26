@@ -157,6 +157,9 @@ pub enum Event {
         conversation_id: String,
         error: String,
         cancelled: bool,
+        /// All I asked for in it, when EVY could not read it or nothing is wrong with EVY: I can send it
+        /// again, or word it another way.
+        returned: Option<String>,
     },
     /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
@@ -177,6 +180,8 @@ pub enum Event {
 pub enum PromptRefusal {
     /// As many messages wait as the line holds (`engine.max_waiting`).
     LineFull,
+    /// Its text is over `engine.max_message_bytes`: too long to check what it asks for.
+    TooLong,
     Closing,
     Switching {
         to: RuntimeKind,
@@ -516,15 +521,16 @@ pub struct HostSnapshot {
 }
 
 /// The local permission classifier, which can add a check to any native step and never remove
-/// one. While it is not ready the decision table alone decides every step.
+/// one. No native step runs before it is ready, nor once it failed.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 pub enum ClassifierStatus {
     #[default]
     Starting,
     Ready,
-    /// Why it could not start (for the log and diagnostics; not shown to the owner as is).
-    Unavailable(String),
+    /// Why it did not start, or that it failed to score a step twice, and what I can do. The app shows
+    /// it.
+    Failed(String),
 }
 
 impl HostSnapshot {
@@ -663,12 +669,6 @@ impl ModelStatus {
     pub fn for_settings(settings: &Settings) -> Self {
         let model = settings.model();
         ModelStatus::new(model.ollama(), model.id())
-    }
-
-    /// Whether EVY can read what I ask for, so that my own words can spare me a question: the
-    /// model is ready on this machine. Until then EVY may ask me more often.
-    pub fn reads_requests(&self) -> bool {
-        self.local && self.state == ModelState::Ready
     }
 }
 
@@ -821,39 +821,4 @@ pub struct StoreCounts {
     pub turns: u64,
     pub records: u64,
     pub runtime_sessions: u64,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fixture {
-        remote_origin: String,
-    }
-
-    #[test]
-    fn model_status_reads_requests_only_when_ready_on_this_machine() {
-        let fixture: Fixture =
-            serde_json::from_str(include_str!("../../../config/fixtures/host/api.json")).unwrap();
-        let mut local = ModelStatus::default();
-        assert!(local.local);
-        assert!(!local.reads_requests(), "still checking");
-        local.state = ModelState::Ready;
-        assert!(local.reads_requests());
-        for waiting in [ModelState::Starting, ModelState::Failed(String::new())] {
-            local.state = waiting;
-            assert!(!local.reads_requests());
-        }
-        let origin =
-            crate::config::endpoints::parse_ollama_origin("remote origin", &fixture.remote_origin)
-                .unwrap();
-        let remote = ModelStatus {
-            state: ModelState::Ready,
-            ..ModelStatus::new(&origin, Settings::defaults().model().id())
-        };
-        assert!(!remote.local);
-        assert!(!remote.reads_requests());
-    }
 }

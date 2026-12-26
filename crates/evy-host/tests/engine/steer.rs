@@ -414,10 +414,11 @@ async fn what_i_asked_for_is_read_again_after_a_steer() {
     let intent: IntentScript = Arc::new(move |text: &str| {
         let (reply, answer) = oneshot::channel::<()>();
         started.send((text.to_owned(), reply)).unwrap();
-        Box::pin(async move { answer.await.ok().and(None) })
+        let nothing = neutral_intent()(text);
+        Box::pin(async move { answer.await.ok().and(nothing.await) })
     });
     let mut w = Working::steered(Opts {
-        intent: Some(intent),
+        intent,
         ..Opts::default()
     })
     .await;
@@ -452,7 +453,7 @@ async fn steered_request(after: &str) -> (HostFixture, Host, Hook, String) {
     let all = &FX.approvals.intents[after].text;
     let correction = all.strip_prefix(&taxes.text).unwrap().trim();
     let (fixture, mut host) = approval_host(Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         steer: reader("now").0,
         ..Opts::default()
     })
@@ -536,5 +537,27 @@ async fn a_steered_turn_is_handed_to_the_other_agent_whole() {
     let handed = &imported[0].turns[0].user_text;
     assert_eq!(*handed, said(TASK, &turn.steering));
     assert!(handed.starts_with(TASK) && handed.ends_with(CORRECTION));
+    w.end().await;
+}
+
+/// With the task's text and the separator, the message is one byte over what EVY can check, and the
+/// one after it, which fits, still steers.
+#[tokio::test]
+async fn a_message_that_would_pass_the_limit_with_the_task_stays_in_the_line() {
+    let limit = usize::try_from(LIMITS["engine"]["max_message_bytes"].as_u64().unwrap()).unwrap();
+    let mut w = Working::steered(Opts::default()).await;
+    let room = limit - said(TASK, &[]).len() - "\n\n".len();
+    let long = w.send(&"a".repeat(room + 1));
+    let fits = w.send(CORRECTION);
+    assert_eq!(w.wait_steered().await.0, fits.message_id);
+    w.host.wait_line(&[&long]).await;
+    assert_eq!(w.fake().steered().unwrap(), [CORRECTION]);
+    w.finish().await;
+    w.host.echoes_next(&long).await;
+    w.end().await;
+
+    let mut w = Working::steered(Opts::default()).await;
+    w.steer(&"a".repeat(room)).await;
+    w.finish().await;
     w.end().await;
 }

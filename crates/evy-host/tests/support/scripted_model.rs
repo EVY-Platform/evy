@@ -42,6 +42,17 @@ struct Server {
     origin_target: String,
     ollama: Ollama,
     completion: Completion,
+    reading: Reading,
+}
+
+/// EVY's reading of what the owner asked for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reading {
+    /// What only a reading's request has, as a JSON pointer.
+    schema: String,
+    /// The reply that finds nothing.
+    nothing: Value,
 }
 
 #[derive(Deserialize)]
@@ -221,8 +232,9 @@ impl Hold {
 pub(crate) trait Script: Send + Sync + 'static {
     fn reply(&self, turn: &Turn<'_>) -> Reply;
 
-    /// The content of EVY's own `/api/chat` call (the whole request body in), or `None` to
-    /// answer as an Ollama without the model would.
+    /// The content of EVY's own `/api/chat` call (the whole request body in). `None`: a reading of
+    /// what the owner asked for finds nothing in it, and any other call is answered as an Ollama
+    /// without the model would.
     fn chat(&self, _request: &Value) -> Option<String> {
         None
     }
@@ -491,12 +503,20 @@ async fn completion(
     )
 }
 
-/// EVY's own call: answered from the script, as Ollama's native chat answers.
+/// A valid reading of any message that finds nothing in it: no request and no prohibition.
+pub(crate) fn finds_nothing() -> String {
+    SERVER.reading.nothing.to_string()
+}
+
+/// EVY's own call: answered from the script, as Ollama's native chat answers. A reading the script
+/// does not answer finds nothing.
 async fn native_chat(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
-    match state.script.chat(&request) {
+    let reads = request.pointer(&SERVER.reading.schema).is_some();
+    let content = state.script.chat(&request);
+    match content.or_else(|| reads.then(finds_nothing)) {
         Some(content) => Json(json!({
             "model": state.model,
             "message": {"role": "assistant", "content": content},

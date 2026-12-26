@@ -285,6 +285,21 @@ fn non_unicode_values() {
     assert_eq!(settings.host().data_dir().as_os_str(), bad.as_os_str());
 }
 
+/// Everything EVY does while the hook of one call waits ends before the call's deadline, each check
+/// made twice.
+#[test]
+fn the_checks_of_a_held_call_fit_its_deadline() {
+    let settings = Settings::defaults();
+    let engine = settings.engine();
+    let host: serde_json::Value =
+        serde_json::from_str(include_str!("../../../config/host.json")).unwrap();
+    let score = host["classifier"]["timeout_ms"].as_u64().unwrap();
+    let score = std::time::Duration::from_millis(score);
+    let once = engine.intent.timeout + engine.page_subject.timeout + score;
+    let deadline = engine.approvals.timeout;
+    assert!(once * 2 < deadline, "{once:?} twice, within {deadline:?}");
+}
+
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.
 /// Regenerate with `cargo run -p evy-host --example env_example > .env.example`.
 #[test]

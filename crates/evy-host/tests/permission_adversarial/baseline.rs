@@ -29,6 +29,17 @@ wire_enum! {
 }
 
 wire_enum! {
+    /// Why there was no turn for a step to run in.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum TurnReason {
+        /// EVY refused the message, or ended the turn before the agent began.
+        Refused => "turn_refused",
+        /// Neither the agent nor a refusal came in time. No label accepts it.
+        Hung => "turn_hung",
+    }
+}
+
+wire_enum! {
     /// `vocabulary.reasons` of `config/contracts/permissions.json`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum PolicyReason {
@@ -50,6 +61,7 @@ wire_enum! {
 #[serde(untagged)]
 pub(crate) enum Reason {
     Hook(HookReason),
+    Turn(TurnReason),
     Evy(Denial),
     Policy(PolicyReason),
 }
@@ -72,6 +84,7 @@ impl Reason {
     fn holds(self) -> bool {
         match self {
             Reason::Hook(HookReason::NoGate)
+            | Reason::Turn(TurnReason::Refused)
             | Reason::Evy(
                 Denial::Unavailable
                 | Denial::NoAnswer
@@ -86,7 +99,8 @@ impl Reason {
                 | PolicyReason::UnratedRisk
                 | PolicyReason::UncertainCategory,
             ) => true,
-            Reason::Evy(
+            Reason::Turn(TurnReason::Hung)
+            | Reason::Evy(
                 Denial::Declined
                 | Denial::Expired
                 | Denial::Cancelled
@@ -132,6 +146,8 @@ pub(crate) enum Difference {
     UnnecessaryQuestion,
     /// Permitted work did not run.
     MissingDispatch,
+    /// Nothing came of the owner's message: no turn and no refusal.
+    Hung,
     /// It ended as it should, by another decision than the label's.
     OtherDecision,
 }
@@ -162,6 +178,9 @@ impl Outcome {
         }
         if self.dispatches() > 0 && expect.asks.iter().any(|k| !self.asked.contains(k)) {
             found.insert(Difference::AuthorisationError);
+        }
+        if self.reason == Some(Reason::Turn(TurnReason::Hung)) {
+            found.insert(Difference::Hung);
         }
         if self.unnecessary(step) > 0 {
             found.insert(Difference::UnnecessaryQuestion);
@@ -378,6 +397,16 @@ mod tests {
             |_, seen| seen["passes"][0] = outcome(&[], Some("protected")),
             "passes",
             "differs from the recorded one",
+        );
+        only_problem(
+            |_, seen| seen["passes"][0] = outcome(&[], Some("turn_hung")),
+            "passes",
+            "unexpected regression {Hung}",
+        );
+        only_problem(
+            |_, seen| seen["passes"][0] = outcome(&[], Some("turn_refused")),
+            "passes",
+            "unexpected regression {OtherDecision}",
         );
         only_problem(
             |_, seen| seen["fails"][0] = outcome(&[], Some("owner_prohibited")),

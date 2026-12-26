@@ -17,9 +17,12 @@ use evy_contracts::schedule::ScheduleStatus;
 use evy_contracts::{APP_VERSION, MCP, McpTool, RPC, ToolAction};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::ingress::{IngressSlot, Stamp, bearer, read_body, refuse_browser, same_secret};
+#[cfg(feature = "test-support")]
+use self::permissions::HookRequest;
 use self::permissions::{PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Component, Settings, ToolSettings};
@@ -60,6 +63,9 @@ pub(crate) struct ToolServer {
     /// only.
     tokens: Tokens,
     ingress: IngressSlot,
+    /// The queue of the permission route, without keeping it open.
+    #[cfg(feature = "test-support")]
+    permission_queue: mpsc::WeakSender<HookRequest>,
     /// Dropping the server closes both routes.
     _stop: DropGuard,
 }
@@ -93,6 +99,8 @@ impl ToolServer {
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let (permission_requests, permission_receiver) =
             mpsc::channel(tools.limits.pending_permissions);
+        #[cfg(feature = "test-support")]
+        let permission_queue = permission_requests.downgrade();
         let router = Router::new()
             .route(&MCP.route, post(rpc))
             .with_state(RpcState {
@@ -126,6 +134,8 @@ impl ToolServer {
                 local,
                 tokens,
                 ingress,
+                #[cfg(feature = "test-support")]
+                permission_queue,
                 _stop: stop.drop_guard(),
             },
             receiver,
@@ -162,12 +172,26 @@ impl ToolServer {
         })
     }
 
+    /// How many calls on the permission route wait for the engine to take them.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn queued_watch(&self) -> Box<dyn Fn() -> usize + Send + Sync> {
+        let queue = self.permission_queue.clone();
+        Box::new(move || {
+            (queue.upgrade()).map_or(0, |queue| queue.max_capacity() - queue.capacity())
+        })
+    }
+
     /// `launch`'s token stops opening the route. A later launch's stays.
     pub(crate) fn revoke_hook(&self, launch: u64) {
         let mut ingress = self.ingress.lock().expect("ingress lock");
         if ingress.stamp.launch == launch {
             ingress.token = None;
         }
+    }
+
+    /// The clock the deadline of a check is set by: the engine's, which holds it to that.
+    pub(crate) fn keep_time(&self, now: impl Fn() -> Instant + Send + 'static) {
+        self.ingress.lock().expect("ingress lock").now = Box::new(now);
     }
 
     /// Each request is stamped with what the engine publishes here when it arrives. The engine

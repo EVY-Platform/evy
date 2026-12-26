@@ -72,6 +72,7 @@ impl Core {
                 conversation_id,
                 error: why,
                 cancelled: false,
+                returned: None,
             },
         });
     }

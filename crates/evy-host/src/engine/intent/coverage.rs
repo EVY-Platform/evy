@@ -131,14 +131,12 @@ pub(crate) fn spent_in(candidates: &Candidates, spent: &[Candidate]) -> BTreeSet
 /// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
 /// or a condition on an action the host cannot check cover nothing. An exclusion or correction
 /// prohibits, also when its target only shares a distinguishing word with a vouched name, or
-/// names only a sort of thing and no request asks for the same effect. One whose evidence forbids
-/// nothing prohibits nothing, but leaves the operation unclear, so that nothing is covered. A
-/// workspace file a hook asks about has a resolved path and no vouched
-/// name, so an exclusion prohibits it when the target is that exact relative path, absolute path
-/// or basename, and when the name might be that file. A different concrete file is not this
-/// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
-/// nothing. The requests whose index is in `spent` were already used for another operation and
-/// are skipped.
+/// names only a sort of thing and no request asks for the same effect. A workspace file a hook asks
+/// about has a resolved path and no vouched name, so an exclusion prohibits it when the target is
+/// that exact relative path, absolute path or basename, and when the name might be that file. A
+/// different concrete file is not this operation. Path wording never covers a request. Invalid
+/// candidates and scheduled runs cover nothing. The requests whose index is in `spent` were already
+/// used for another operation and are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
     message: &str,
@@ -180,7 +178,7 @@ pub(crate) fn match_intent(
             // A different concrete file. Later exclusions can still name this one.
             continue;
         }
-        if (named || file == Some(true)) && exclusion.forbids() {
+        if named || file == Some(true) {
             coverage.prohibited = true;
             return coverage;
         }

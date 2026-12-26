@@ -38,6 +38,10 @@ pub struct EngineLimits {
     pub max_tool_activities: usize,
     /// The most messages that wait in line while a turn runs.
     pub max_waiting: usize,
+    /// Largest message of mine that EVY takes, and most that a task and the messages that join it say
+    /// together. Counts the text alone; the request that carries it to the model is
+    /// [`IntentLimits::max_request_bytes`].
+    pub max_message_bytes: usize,
     /// Characters of a conversation title derived from its first prompt.
     pub title_chars: usize,
 }
@@ -135,7 +139,8 @@ pub struct PermissionLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntentLimits {
-    /// Largest request sent to the local model for intent extraction (the owner's text).
+    /// Largest request sent to the local model for intent extraction: the prompt, the schema and
+    /// the owner's text with its escapes. The text itself is never shortened to fit.
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
 }
@@ -183,6 +188,7 @@ impl Limits {
                 self.engine.max_tool_activities,
             ),
             ("waiting message limit", self.engine.max_waiting),
+            ("message size limit", self.engine.max_message_bytes),
             ("conversation title length", self.engine.title_chars),
             ("missed run listing limit", self.scheduler.missed_listed),
             ("ACP list page limit", self.acp.list_pages),

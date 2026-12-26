@@ -2,6 +2,7 @@
   "engine": {
     "max_tool_activities": 32,
     "max_waiting": 20,
+    "max_message_bytes": 32768,
     "title_chars": 60
   },
   "scheduler": {

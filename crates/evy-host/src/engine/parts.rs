@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 
 use super::clock::Clock;
 use super::history::Gate;
+use super::intent::ollama::OllamaExtractor;
 use super::intent::steer::SteerReader;
-use super::intent::{self, IntentExtractor, PageNamer};
+use super::intent::{IntentExtractor, PageNamer};
 use crate::config::HostConfig;
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
@@ -56,19 +57,34 @@ pub struct EngineParts {
 }
 
 pub(super) enum ClassifierSource {
-    /// No classifier was given: steps are decided without one.
-    Absent,
-    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
+    /// The packaged bundle and the pinned native library, loaded off the loop at startup. The library
+    /// comes from `HostConfig::classifier_library`, else the data directory.
     Packaged,
     #[cfg(feature = "test-support")]
     Ready(Arc<dyn super::classifier::Score>),
+    /// Starts off the loop, like the packaged one, as a test scripts it.
+    #[cfg(feature = "test-support")]
+    Starting(super::scripts::ScriptedStart),
 }
 
 impl EngineParts {
+    /// Parts whose local models answer nothing, for tests: a test scripts the answers it needs.
+    #[cfg(feature = "test-support")]
     pub fn new(
         adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
+    ) -> Self {
+        let local = Arc::new(super::scripts::Unanswered);
+        Self::with_local_model(adapters, model, sync, local)
+    }
+
+    /// `local` reads what I ask for, names web pages and reads the messages sent during a task.
+    fn with_local_model<M: IntentExtractor + PageNamer + SteerReader + 'static>(
+        adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+        model: Arc<dyn ModelManager>,
+        sync: SyncConfig,
+        local: Arc<M>,
     ) -> Self {
         EngineParts {
             adapters,
@@ -77,10 +93,10 @@ impl EngineParts {
             tools: None,
             hooks: EngineHooks::default(),
             clock: Clock::system(),
-            intent: Arc::new(intent::Unavailable),
-            pages: Arc::new(intent::Unavailable),
-            steer: Arc::new(intent::Unavailable),
-            classifier: ClassifierSource::Absent,
+            intent: local.clone(),
+            pages: local.clone(),
+            steer: local,
+            classifier: ClassifierSource::Packaged,
         }
     }
 
@@ -129,40 +145,15 @@ impl EngineParts {
         // The one place the intent extractor, the page namer and the steer reader are chosen: the
         // agent's model on the Ollama on this machine only. Extraction runs once per interactive
         // turn that uses a native tool, and again after each message that joins the turn; naming
-        // once per site a browser step opens; the steer reader once per message sent during a task.
-        let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        Ok(EngineParts::new(adapters, Arc::new(model), sync)
-            .with_local_model(local)
-            .with_packaged_classifier())
-    }
-
-    /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes
-    /// from `HostConfig::classifier_library`, else the data directory.
-    #[must_use]
-    pub fn with_packaged_classifier(mut self) -> Self {
-        self.classifier = ClassifierSource::Packaged;
-        self
-    }
-
-    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
-        self.pages = pages;
-        self
-    }
-
-    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
-        self.with_intent(local.clone())
-            .with_page_namer(local.clone())
-            .with_steer_reader(local)
-    }
-
-    pub(crate) fn with_steer_reader(mut self, steer: Arc<dyn SteerReader>) -> Self {
-        self.steer = steer;
-        self
-    }
-
-    pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
-        self.intent = intent;
-        self
+        // once per site a browser step opens; both once more after a failure. The steer reader runs
+        // once per message sent during a task.
+        let local = Arc::new(OllamaExtractor::new(&config.settings));
+        Ok(Self::with_local_model(
+            adapters,
+            Arc::new(model),
+            sync,
+            local,
+        ))
     }
 }
 
@@ -183,6 +174,8 @@ pub struct EngineHooks {
     /// Each operation waits on this gate as it reaches the store to be recorded as dispatched, so
     /// a test can act before its file is looked at once more. It holds the engine loop.
     pub dispatch_gate: Option<Gate>,
+    /// While true, no operation has inputs for the classifier.
+    pub no_classifier_inputs: Arc<AtomicBool>,
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
@@ -241,20 +234,31 @@ impl Observed {
                 let endpoint = tools.endpoint(kind);
                 (endpoint.url().to_owned(), endpoint.authorization())
             }),
-            hook: HookWatch(tools.hook_watch()),
+            hook: HookWatch {
+                endpoint: tools.hook_watch(),
+                queued: tools.queued_watch(),
+            },
         }
     }
 }
 
 /// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
 #[cfg(feature = "test-support")]
-pub struct HookWatch(Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>);
+pub struct HookWatch {
+    endpoint: Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>,
+    queued: Box<dyn Fn() -> usize + Send + Sync>,
+}
 
 #[cfg(feature = "test-support")]
 impl HookWatch {
     /// `None` while no launch holds a token.
     pub fn current(&self) -> Option<HookEndpoint> {
-        (self.0)()
+        (self.endpoint)()
+    }
+
+    /// How many calls arrived that the engine has not taken yet.
+    pub fn queued(&self) -> usize {
+        (self.queued)()
     }
 }
 

@@ -271,8 +271,17 @@ pub(crate) struct Joined {
 }
 
 impl Joined {
+    /// The table's answer by itself, for the replays that compare it with the joined one. No step
+    /// of a turn is decided on it.
     pub(crate) fn table(table: &Assessment) -> Joined {
-        join(table, None)
+        let silent = Prediction {
+            access: Opinion::Abstain,
+            action: Opinion::Abstain,
+            risk: None,
+            category: None,
+            verified: false,
+        };
+        join(table, &silent)
     }
 
     pub(crate) fn added(&self) -> bool {
@@ -309,7 +318,7 @@ fn required_by(assessment: &Assessment) -> Vec<(Kind, Reason)> {
 /// | --- | --- | --- |
 /// | A check is required | anything | required |
 /// | No check is required | flags | required, recorded as the classifier's |
-/// | No check is required | clears, abstains, times out or is unavailable | not required |
+/// | No check is required | clears or abstains | not required |
 /// | It cannot label the head, though the adapter verified the target and effect | flags | required: a question in place of a pause, never met by the owner's request or a grant and never remembered |
 /// | It cannot label the head | anything else | unknown: a pause |
 ///
@@ -318,13 +327,10 @@ fn required_by(assessment: &Assessment) -> Vec<(Kind, Reason)> {
 /// label. The category is always the table's: a predicted one can word a question and never
 /// matches or creates a grant. Every check the table needs stays needed, even where the
 /// stricter labels would need another (sensitive access in place of elevated risk).
-pub(crate) fn join(table: &Assessment, prediction: Option<&Prediction>) -> Joined {
-    let flags = |opinion: fn(&Prediction) -> Opinion| {
-        prediction.is_some_and(|p| opinion(p) == Opinion::Flag)
-    };
-    let verified = prediction.is_some_and(|p| p.verified);
-    let access_flag = flags(|p| p.access);
-    let action_flag = flags(|p| p.action);
+pub(crate) fn join(table: &Assessment, prediction: &Prediction) -> Joined {
+    let verified = prediction.verified;
+    let access_flag = prediction.access == Opinion::Flag;
+    let action_flag = prediction.action == Opinion::Flag;
     // Row four: a flag stands in for a label the table could not give, only on verified facts.
     let resolved_access = table.access == AccessLabel::Unknown && access_flag && verified;
     let resolved_action = table.action == ActionLabel::Unknown && action_flag && verified;
@@ -338,7 +344,7 @@ pub(crate) fn join(table: &Assessment, prediction: Option<&Prediction>) -> Joine
         ActionLabel::Unknown if resolved_action => ActionLabel::Consequential,
         label => label,
     };
-    let predicted_risk = prediction.and_then(|p| p.risk);
+    let predicted_risk = prediction.risk;
     let risk = match (table.risk, predicted_risk) {
         (Some(table), Some(predicted)) => Some(table.max(predicted)),
         (Some(table), None) => Some(table),
@@ -384,7 +390,7 @@ pub(crate) fn join(table: &Assessment, prediction: Option<&Prediction>) -> Joine
         })
         .collect();
     let wording = (!table.category.is_known())
-        .then(|| prediction.and_then(|p| p.category.clone()))
+        .then(|| prediction.category.clone())
         .flatten()
         .filter(Category::is_known);
     Joined {
@@ -516,6 +522,28 @@ pub(crate) fn decide_check(
         return ruling;
     }
     rule(op, joined, coverage, grants)
+}
+
+/// The decision on a call of a tool EVY does not know, whose facts are all unknown. I am asked about
+/// that one call, whatever its score and the saved grants say, and no answer is remembered. My
+/// prohibition refuses it. So does a scheduled run, which has nobody to ask.
+pub(crate) fn decide_unknown_tool(op: &Operation, coverage: &Coverage) -> Ruling {
+    if op.source() == TaskSource::Scheduled {
+        return Decision::Deny(Reason::UnresolvedAction).into();
+    }
+    if coverage.operation == op.id() && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    Decision::Ask(vec![Check {
+        kind: Kind::Action,
+        category: Category::unknown(),
+        risk: Risk::High,
+        remember: false,
+        reason: Reason::UnresolvedAction,
+        source: CheckSource::Table,
+        wording: None,
+    }])
+    .into()
 }
 
 /// A file change, when the shared table is not the rule for it.

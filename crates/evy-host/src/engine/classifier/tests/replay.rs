@@ -201,6 +201,12 @@ fn manifest_digest() -> String {
     crate::digest::sha256_hex(&manifest)
 }
 
+/// The host's answer, and the table's by itself where the worker gave none: the recorded counts have
+/// no failure and no timeout.
+fn joined(table: &policy::Assessment, prediction: Option<&policy::Prediction>) -> Joined {
+    prediction.map_or_else(|| Joined::table(table), |p| join(table, p))
+}
+
 /// Score one vector and count what its heads did. Returns the prediction, if there is one.
 async fn score(
     classifier: &Classifier,
@@ -263,7 +269,7 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
         let vector =
             projection::project(op.facts()).unwrap_or_else(|e| panic!("{}: {e:#}", case.name));
         let prediction = score(classifier, vector, &mut counts.scored).await;
-        let joined = join(&table, prediction.as_ref());
+        let joined = joined(&table, prediction.as_ref());
         let ruled = decide_check(&op, &joined, &coverage, &grants).decision;
         *counts.scored.table.entry(Outcome::of(&alone)).or_default() += 1;
         *counts.joined.entry(Outcome::of(&ruled)).or_default() += 1;
@@ -420,7 +426,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
             }
             let mut coverage = Coverage::of(&op, step.requested.iter().copied());
             coverage.mismatch = step.mismatch.is_some();
-            let joined = join(&table, prediction.as_ref());
+            let joined = joined(&table, prediction.as_ref());
             let ruling = decide_check(&op, &joined, &coverage, &grants);
             let decision = ruling.decision;
             let asked = asked(&decision);

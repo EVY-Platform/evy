@@ -233,19 +233,12 @@ impl OllamaExtractor {
             .await?)
     }
 
-    /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
-    /// choice and is never shortened. Every piece of evidence in the reply must be the owner's own
-    /// words. Any other failure is its reason code: no candidates, and so no inferred coverage.
+    /// Extract the owner's request. A message that cannot be sent whole is a failure
+    /// ([`Failure::OversizedRequest`]) and is never shortened. Every piece of evidence in the reply must
+    /// be the owner's own words. A failure is its reason code only.
     pub(crate) async fn run(&self, message: &str) -> Result<Candidates, Failure> {
         let chat = INTENT.chat();
-        let Some(request) =
-            self.request(&chat, user_turn(message), self.limits.max_request_bytes)?
-        else {
-            return Ok(Candidates {
-                unresolved: vec![INTENT.over_budget.clone()],
-                ..Candidates::default()
-            });
-        };
+        let request = self.request(&chat, user_turn(message), self.limits.max_request_bytes)?;
         let reply = self
             .chat(&request, self.timeout, self.limits.max_response_bytes)
             .await?;
@@ -284,7 +277,7 @@ impl OllamaExtractor {
         timeout: Duration,
     ) -> Result<T, Failure> {
         let (max_request, max_response) = max_bytes;
-        let request = (self.request(chat, user, max_request)?).ok_or(Failure::OversizedRequest)?;
+        let request = self.request(chat, user, max_request)?;
         let reply = self.chat(&request, timeout, max_response).await?;
         if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
@@ -292,8 +285,8 @@ impl OllamaExtractor {
         serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
     }
 
-    /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. `None` when the request is
-    /// over `max_bytes` or, with room for the reply, the model's context (a token is never
+    /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
+    /// when it is over `max_bytes` or, with room for the reply, the model's context (a token is never
     /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
     /// own loopback.
     fn request<'a>(
@@ -301,7 +294,7 @@ impl OllamaExtractor {
         chat: &Chat<'a>,
         user: String,
         max_bytes: usize,
-    ) -> Result<Option<ChatRequest<'a>>, Failure> {
+    ) -> Result<ChatRequest<'a>, Failure> {
         if !self.verified_loopback() {
             return Err(Failure::NotLoopback);
         }
@@ -326,7 +319,7 @@ impl OllamaExtractor {
         let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
         let context = (chat.options.num_ctx).saturating_sub(chat.options.num_predict);
         let fits = bytes <= max_bytes && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
-        Ok(fits.then_some(request))
+        fits.then_some(request).ok_or(Failure::OversizedRequest)
     }
 
     async fn chat(

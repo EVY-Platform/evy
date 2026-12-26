@@ -268,6 +268,8 @@ fn start_inner<T>(
         ToolServer::start(&config.settings, log.clone())
             .context("starting the host tool server")?;
     let (parts, extra) = make_parts(&config, &tool_server, &store)?;
+    let clock = parts.clock.clone();
+    tool_server.keep_time(move || clock.now());
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -414,14 +416,7 @@ enum TaskMsg {
         op: u64,
         result: std::result::Result<SessionReady, turn::OpenFailed>,
     },
-    /// The owner's message in the turn `generation` and what it asked for. Errors provide no
-    /// coverage.
-    Intent {
-        generation: u64,
-        conn_id: Option<u64>,
-        /// An error is a failure's reason code only.
-        result: Result<(String, intent::Candidates), String>,
-    },
+    Intent(approval::Reading),
     /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
     SteerRead {
         generation: u64,
@@ -429,22 +424,17 @@ enum TaskMsg {
         message_id: String,
         result: intent::steer::SteerReading,
     },
-    /// What the local model named a site's subject. An error is a failure's reason code only.
+    /// What the local model named a site's subject, asked for the `attempt`th time.
     PageSubject {
         site: String,
-        result: Result<String, String>,
+        attempt: u32,
+        result: Result<String, intent::Failure>,
     },
     /// The classifier loaded (with a line for the log) or why it could not.
     ClassifierStarted {
         result: Result<(Arc<dyn classifier::Score>, String), String>,
     },
-    /// The classifier's answer about operation `operation` of turn `generation`. An error is
-    /// the reason there is none, for the log only.
-    Classified {
-        generation: u64,
-        operation: String,
-        result: Result<policy::Prediction, String>,
-    },
+    Classified(approval::Classified),
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
     /// end within `tools.observe_wait`.
     Observed {
@@ -773,24 +763,20 @@ impl Core {
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
-            TaskMsg::Intent {
-                generation,
-                conn_id,
-                result,
-            } => self.on_intent(generation, conn_id, result),
+            TaskMsg::Intent(reading) => self.on_intent(reading),
             TaskMsg::SteerRead {
                 generation,
                 conn_id,
                 message_id,
                 result,
             } => self.on_steer_read(generation, conn_id, &message_id, result),
-            TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
-            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
-            TaskMsg::Classified {
-                generation,
-                operation,
+            TaskMsg::PageSubject {
+                site,
+                attempt,
                 result,
-            } => self.on_classified(generation, &operation, result),
+            } => self.on_page_subject(&site, attempt, result),
+            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
+            TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {
                 generation,
                 key,

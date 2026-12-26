@@ -557,6 +557,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         stamp,
         request,
         reply,
+        ..
     }) = h.engine.recv().await
     else {
         panic!("expected the check");

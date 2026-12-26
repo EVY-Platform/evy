@@ -3,6 +3,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use evy_contracts::wire_name;
+use futures::FutureExt as _;
+use futures::future::{BoxFuture, Shared};
 
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
@@ -10,55 +13,102 @@ use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestio
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
 
-/// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
-pub type IntentScript =
-    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+/// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
+/// `oversized_request`: its request cannot be built; `not_loopback`: its model is not on this computer).
+pub type IntentScript = Arc<dyn Fn(&str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
 /// fails).
 pub type ClassifierScript =
-    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+    Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// What a classifier that starts answers with, or why it did not start.
+pub type ClassifierStart = BoxFuture<'static, Result<ClassifierScript, String>>;
+
+/// A [`ClassifierStart`] as the engine takes it.
+pub(super) type ScriptedStart = Shared<BoxFuture<'static, Result<Arc<dyn Score>, String>>>;
 
 /// A page's address and title in, a subject word out (`None`: the naming fails).
-pub type PageScript = Arc<
-    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
->;
+pub type PageScript =
+    Arc<dyn Fn(&str, Option<&str>) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// The message that started the task and the new message in, a word of `config/contracts/steer.json`
 /// out (`None`: the reading fails).
-pub type SteerScript =
-    Arc<dyn Fn(&str, &str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
-    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
-    /// table's answer stands).
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails).
     #[must_use]
     pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
         self.classifier = ClassifierSource::Ready(Arc::new(ScriptedClassifier(script)));
         self
     }
 
+    /// Start the classifier as `start` says, off the loop, for tests: until it resolves the
+    /// classifier is starting.
+    #[must_use]
+    pub fn with_classifier_start(mut self, start: ClassifierStart) -> Self {
+        let started = start.map(|script| -> Result<Arc<dyn Score>, String> {
+            Ok(Arc::new(ScriptedClassifier(script?)))
+        });
+        self.classifier = ClassifierSource::Starting(started.boxed().shared());
+        self
+    }
+
+    /// A classifier that does not start, for the reason `why`, for tests.
+    #[must_use]
+    pub fn with_classifier_start_failure(self, why: &str) -> Self {
+        self.with_classifier_start(std::future::ready(Err(why.to_owned())).boxed())
+    }
+
     /// Answer what each web page is about from a script instead of a model, for tests: the
     /// page's address (without query or fragment) and title in, a subject word out (`None`: the
-    /// naming fails, so the page is not established).
+    /// naming fails).
     #[must_use]
-    pub fn with_page_script(self, script: PageScript) -> Self {
-        self.with_page_namer(Arc::new(ScriptedPages(script)))
+    pub fn with_page_script(mut self, script: PageScript) -> Self {
+        self.pages = Arc::new(ScriptedPages(script));
+        self
     }
 
     /// Answer intent extraction from a script instead of a model, for tests: the owner's text
-    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    /// in, the extractor's JSON out (`None`: extraction fails).
     #[must_use]
-    pub fn with_intent_script(self, script: IntentScript) -> Self {
-        self.with_intent(Arc::new(Scripted(script)))
+    pub fn with_intent_script(mut self, script: IntentScript) -> Self {
+        self.intent = Arc::new(Scripted(script));
+        self
     }
 
     /// Answer whether a message sent during a task is about it from a script instead of a model,
     /// for tests.
     #[must_use]
-    pub fn with_steer_script(self, script: SteerScript) -> Self {
-        self.with_steer_reader(Arc::new(script))
+    pub fn with_steer_script(mut self, script: SteerScript) -> Self {
+        self.steer = Arc::new(script);
+        self
+    }
+}
+
+/// A local model that does not answer.
+pub(crate) struct Unanswered;
+
+#[async_trait]
+impl IntentExtractor for Unanswered {
+    async fn extract(&self, _message: String) -> Result<Candidates, Failure> {
+        Err(Failure::Unreachable)
+    }
+}
+
+#[async_trait]
+impl PageNamer for Unanswered {
+    async fn name(&self, _page: PageQuestion) -> Result<String, Failure> {
+        Err(Failure::Unreachable)
+    }
+}
+
+#[async_trait]
+impl SteerReader for Unanswered {
+    async fn read(&self, _question: SteerQuestion) -> SteerReading {
+        Err(Failure::Unreachable).into()
     }
 }
 
@@ -69,6 +119,11 @@ struct Scripted(IntentScript);
 impl IntentExtractor for Scripted {
     async fn extract(&self, message: String) -> Result<Candidates, Failure> {
         let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
+        for unsent in [Failure::OversizedRequest, Failure::NotLoopback] {
+            if json == wire_name(&unsent) {
+                return Err(unsent);
+            }
+        }
         Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }
 }

@@ -1,7 +1,8 @@
 //! The answers of the scripted local models.
 
-use evy_host::engine::scripts::{IntentScript, PageScript};
+use evy_host::engine::scripts::{ClassifierScript, ClassifierStart, IntentScript, PageScript};
 
+use super::support::scripted_model::finds_nothing;
 use super::*;
 
 /// The scripted page namer: each fixture site's subject, by the address's site; the slow site
@@ -24,6 +25,41 @@ pub(super) fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
         Box::pin(std::future::ready(answer))
     });
     (script, asked)
+}
+
+/// The classifier a test's host runs.
+pub(super) enum TestClassifier {
+    Scripted(ClassifierScript),
+    Starting(ClassifierStart),
+    /// The packaged one, with the native library from this folder.
+    Packaged(PathBuf),
+}
+
+impl TestClassifier {
+    pub(super) fn install(self, parts: EngineParts, config: &mut HostConfig) -> EngineParts {
+        match self {
+            TestClassifier::Scripted(script) => parts.with_classifier_script(script),
+            TestClassifier::Starting(start) => parts.with_classifier_start(start),
+            TestClassifier::Packaged(library) => {
+                config.classifier_library = Some(library);
+                parts
+            }
+        }
+    }
+}
+
+/// A classifier that gives every step the fixture's prediction `answer`.
+pub(super) fn scripted_classifier(answer: &'static str) -> TestClassifier {
+    TestClassifier::Scripted(Arc::new(move |_inputs| {
+        let json = FX.approvals.predictions[answer].to_string();
+        Box::pin(std::future::ready(Some(json)))
+    }))
+}
+
+/// A valid reading of any message that finds nothing in it: no request and no prohibition. It is the
+/// reading the live tests' scripted model answers, so every test on it holds that one to the host.
+pub(super) fn neutral_intent() -> IntentScript {
+    Arc::new(|_text| Box::pin(std::future::ready(Some(finds_nothing()))))
 }
 
 pub(super) fn scripted_intent() -> IntentScript {

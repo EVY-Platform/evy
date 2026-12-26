@@ -7,7 +7,7 @@ use super::*;
 
 impl Host {
     /// The reason the app was given for the last message EVY refused.
-    fn refusal(&self) -> PromptRefusal {
+    pub(super) fn refusal(&self) -> PromptRefusal {
         let reason = self.seen.iter().rev().find_map(|event| match event {
             Event::PromptRefused { reason, .. } => Some(*reason),
             _ => None,

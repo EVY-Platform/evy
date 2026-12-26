@@ -310,6 +310,7 @@ fn approval_stop_while_a_question_waits_cancels_the_turn_without_answering(
         conversation_id: a.conversation.clone(),
         error: "Stopped.".into(),
         cancelled: true,
+        returned: None,
     });
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Ready;
@@ -401,6 +402,7 @@ fn approval_enter_in_the_composer_never_answers(cx: &mut TestAppContext) {
         conversation_id: a.conversation.clone(),
         error: "x".into(),
         cancelled: true,
+        returned: None,
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
