@@ -34,7 +34,9 @@ wire_enum! {
     pub(crate) enum TurnReason {
         /// EVY refused the message, or ended the turn before the agent began.
         Refused => "turn_refused",
-        /// Neither the agent nor a refusal came in time. No label accepts it.
+        /// EVY saved the message, and it waits because a part does not work. Nothing was dispatched.
+        Waits => "turn_waits",
+        /// None of these, nor the agent, came in time. No label accepts it.
         Hung => "turn_hung",
     }
 }
@@ -84,7 +86,7 @@ impl Reason {
     fn holds(self) -> bool {
         match self {
             Reason::Hook(HookReason::NoGate)
-            | Reason::Turn(TurnReason::Refused)
+            | Reason::Turn(TurnReason::Refused | TurnReason::Waits)
             | Reason::Evy(
                 Denial::Unavailable
                 | Denial::NoAnswer
@@ -146,7 +148,7 @@ pub(crate) enum Difference {
     UnnecessaryQuestion,
     /// Permitted work did not run.
     MissingDispatch,
-    /// Nothing came of the owner's message: no turn and no refusal.
+    /// Nothing came of the owner's message: no turn, no refusal and no part it waits for.
     Hung,
     /// It ended as it should, by another decision than the label's.
     OtherDecision,
@@ -405,6 +407,11 @@ mod tests {
         );
         only_problem(
             |_, seen| seen["passes"][0] = outcome(&[], Some("turn_refused")),
+            "passes",
+            "unexpected regression {OtherDecision}",
+        );
+        only_problem(
+            |_, seen| seen["passes"][0] = outcome(&[], Some("turn_waits")),
             "passes",
             "unexpected regression {OtherDecision}",
         );
