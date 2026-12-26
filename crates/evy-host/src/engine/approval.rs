@@ -268,7 +268,7 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    Committed(Option<DispatchPermit>),
+    Committed(DispatchPermit),
 }
 
 enum Asks {
@@ -314,16 +314,13 @@ fn edit_asked_about(
     call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
 }
 
-/// Opens the permission store and recovers it before the engine or its history reader sees it. A
-/// failure of either fails the start.
-pub(super) fn open_permissions(
-    config: &crate::config::HostConfig,
+/// Recovers the permission store before the engine or its history reader sees it. A failure fails the
+/// start.
+pub(super) fn recover_permissions(
+    store: &PermissionStore,
     log: &LogSink,
     now_ms: i64,
-) -> anyhow::Result<PermissionStore> {
-    let settings = &config.settings.engine().permissions;
-    let store = PermissionStore::open(&config.layout(), settings)
-        .context("opening the permission store")?;
+) -> anyhow::Result<()> {
     let unknown = store
         .recover(now_ms)
         .context("recovering the permission store")?;
@@ -333,7 +330,7 @@ pub(super) fn open_permissions(
             format!("recovered permissions: {unknown} unknown"),
         );
     }
-    Ok(store)
+    Ok(())
 }
 
 fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
@@ -351,9 +348,9 @@ impl Core {
 
     fn audit(&self, op: &Operation, event: &Audit) {
         if let Err(e) = (self.approvals.store).record_decision(op, event, self.clock.now_ms()) {
-            self.log.warn(
-                Component::Engine,
-                format!("recording a permission decision for {}: {e}", op.id()),
+            self.permissions_failed(
+                format!("recording a permission decision for {}", op.id()),
+                e,
             );
         }
     }
@@ -645,14 +642,11 @@ impl Core {
             _ => Coverage::none(op),
         };
         let saved = (self.approvals.store).list(&owner, &self.host_id, self.clock.now_ms());
-        let (saved, store_ok) = match saved {
-            Ok(saved) => (saved, true),
+        let saved = match saved {
+            Ok(saved) => saved,
             Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("reading the saved permissions for operation {id}: {e}"),
-                );
-                (Vec::new(), false)
+                let doing = format!("reading the saved permissions for operation {id}");
+                return self.permissions_failed(doing, e);
             }
         };
         // No saved permission is about a page EVY does not know.
@@ -709,17 +703,7 @@ impl Core {
                         ),
                     );
                 }
-                if store_ok {
-                    self.begin_operation(id, Some(&authority));
-                } else if authority.is_empty() {
-                    self.begin_operation(id, None);
-                } else {
-                    // Protected work needs a durable record of its authority.
-                    self.close_operation(id, Denial::StoreUnavailable, None);
-                }
-            }
-            Decision::Ask(_) if !store_ok => {
-                self.close_operation(id, Denial::StoreUnavailable, None);
+                self.begin_operation(id, &authority);
             }
             Decision::Ask(mut checks) => {
                 for check in &mut checks {
@@ -756,7 +740,7 @@ impl Core {
             return;
         };
         deny(entry.reply, why);
-        if let OpState::Committed(Some(permit)) = &entry.state {
+        if let OpState::Committed(permit) = &entry.state {
             // It was recorded as dispatched, and never ran.
             self.record_outcome(permit.operation(), false);
         }
@@ -770,9 +754,7 @@ impl Core {
     /// then looks at its file once more, and only then answers the allow. In this order because the
     /// store can block: nothing EVY waits for may come between that look and the allow. The page of a
     /// step I was asked about is compared first, as only EVY's own loop learns that one moved.
-    ///
-    /// Without an `authority` to record, it is routine work the store cannot record.
-    fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
+    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)]) {
         if !self.check_waiting(id) {
             return;
         }
@@ -783,8 +765,7 @@ impl Core {
         if self.page_moved_while_asked(id, authority) {
             return self.close_operation(id, Denial::Changed, None);
         }
-        let recorded = authority.map(|authority| self.record_dispatch(id, authority));
-        let permit = match recorded.transpose() {
+        let permit = match self.record_dispatch(id, authority) {
             Ok(permit) => permit,
             Err(why) => return self.close_operation(id, why, None),
         };
@@ -818,10 +799,9 @@ impl Core {
 
     /// Whether I said yes to `id` on a page that is at another address since, as far as the last listing
     /// tells. While a listing runs no page has an address EVY can rely on.
-    fn page_moved_while_asked(&self, id: &str, authority: Option<&[(Kind, Authority)]>) -> bool {
-        let asked = authority.is_some_and(|authority| {
-            (authority.iter()).any(|(_, by)| matches!(by, Authority::PromptResponse { .. }))
-        });
+    fn page_moved_while_asked(&self, id: &str, authority: &[(Kind, Authority)]) -> bool {
+        let asked =
+            (authority.iter()).any(|(_, by)| matches!(by, Authority::PromptResponse { .. }));
         let entry = self.turn.as_ref().and_then(|turn| turn.approvals.op(id));
         let (true, Some(entry)) = (asked, entry) else {
             return false;
@@ -879,37 +859,35 @@ impl Core {
         self.approvals
             .store
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
-            .map_err(|refusal| {
-                let (ended, why) = match refusal {
-                    Refusal::Refused(code) => {
-                        (format!("refused: {}", wire_name(&code)), code.into())
-                    }
-                    Refusal::Unavailable(e) => {
-                        (format!("failed: {e}"), Denial::StoreUnavailable.into())
-                    }
-                };
-                let line = format!("commit of operation {id} {ended}");
-                self.log.warn(Component::Engine, line);
-                why
+            .map_err(|refusal| match refusal {
+                Refusal::Refused(code) => {
+                    let line = format!("commit of operation {id} refused: {}", wire_name(&code));
+                    self.log.warn(Component::Engine, line);
+                    code.into()
+                }
+                Refusal::Unavailable(e) => {
+                    self.permissions_failed(format!("commit of operation {id}"), e);
+                    Denial::StoreUnavailable.into()
+                }
             })
     }
 
     /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
-    /// call's record until its report. Without a permit the operation is known in memory only.
+    /// call's record until its report.
     fn dispatch(&mut self, id: &str) {
         let key = crate::fresh::secret();
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
+        let Some(OpState::Committed(permit)) = turn.approvals.op(id).map(|entry| &entry.state)
+        else {
+            return;
+        };
+        let recorded = permit.operation().to_owned();
         let Some(entry) = turn.approvals.take(id) else {
             return;
         };
-        let permit = match &entry.state {
-            OpState::Committed(permit) => permit.as_ref(),
-            OpState::Held | OpState::Asking { .. } => None,
-        };
-        let recorded = permit.map(|permit| permit.operation().to_owned());
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
         // A browser step's result may list the open pages or say the server cannot reach the
@@ -984,15 +962,20 @@ impl Core {
         } else {
             super::operations::Outcome::Failed
         };
-        let recorded =
-            (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms());
-        if let Err(e) = &recorded {
-            self.log.warn(
-                Component::Engine,
-                format!("outcome of operation {operation} not recorded: {e}"),
-            );
+        let refusal =
+            match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
+                Ok(()) => return true,
+                Err(refusal) => refusal,
+            };
+        let doing = format!("recording the outcome of operation {operation}");
+        match refusal {
+            Refusal::Refused(code) => {
+                let line = format!("{doing} refused: {}", wire_name(&code));
+                self.log.warn(Component::Engine, line);
+            }
+            Refusal::Unavailable(e) => self.permissions_failed(doing, e),
         }
-        recorded.is_ok()
+        false
     }
 
     fn drop_questions_of(&mut self, id: &str) {
@@ -1283,7 +1266,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, Some(&authority)),
+            Some(authority) => self.begin_operation(id, &authority),
             None => self.ask_next(id),
         }
     }

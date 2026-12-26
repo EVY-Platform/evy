@@ -3,7 +3,10 @@
 use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
 
+use evy_test_support::faults::{self, Write, WriteFault};
+
 use super::*;
+use crate::api::StartPart;
 use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
 use crate::deps::installs::InstallLock;
@@ -33,6 +36,7 @@ fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettin
         lock: InstallLock::new(dir.join("install.lock"), settings),
         installs: Installs::new(registry.label(name).unwrap(), provider, settings),
         store: Arc::new(store(dir)),
+        failures: Arc::default(),
     }
 }
 
@@ -304,6 +308,32 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     assert!(s.managed, "this host started it");
     assert_eq!(saved_source(tmp.path()), Some(Source::InstalledByEvy));
+    m.shutdown().await;
+}
+
+/// The next poll would find the server and never save whose it is: the engine is told at once.
+#[tokio::test]
+async fn a_server_whose_program_cannot_be_saved_is_a_failure_of_the_store() {
+    let computer = Computer::new(Os::Macos).await;
+    let fake = Fake {
+        up_marker: Some(computer.up()),
+        ..fake_with_model()
+    };
+    fake.up.store(false, Ordering::SeqCst);
+    let endpoint = serve(Arc::new(fake)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = server_tool(Arc::new(computer.tool()), tmp.path(), defaults().install());
+    let db = DataLayout::new(tmp.path()).db();
+    let _fault = WriteFault::on(&db, "installed_programs", &[Write::Insert]);
+    let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
+    let (failures, mut told) = mpsc::unbounded_channel();
+    m.report_to(failures);
+    m.start(LogSink::discard());
+    let failure = tokio::time::timeout(TIMING.timeout(), told.recv()).await;
+    let failure = failure.expect("no failure in time").unwrap();
+    assert_eq!(failure.part, StartPart::ChatStore);
+    assert_eq!(failure.path, Some(db));
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
     m.shutdown().await;
 }
 

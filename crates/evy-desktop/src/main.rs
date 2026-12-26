@@ -1,16 +1,16 @@
-//! `evy`: CLI → `HostConfig` → `Engine::start` → window → event pump.
+//! `evy`: CLI → `Engine::starter` → window → `HostConfig` → engine → event pump.
 //!
+//! - The window opens before the settings are resolved and before anything of EVY's is opened. What
+//!   then stops the start is shown in it.
 //! - The engine runs on a tokio runtime that lives for the whole process; GPUI owns the main
 //!   thread. The window talks to the engine only through the `EngineHandle`.
 //! - Quitting: the quit shortcut, closing the last window, SIGINT and SIGTERM all go through
-//!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
+//!   `StartView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
 //!   (capped), then quit.
 //! - Configuration: CLI flags win over the allowlisted environment (`config/env.json`), which
-//!   wins over the packaged defaults. The environment is read once, here. Desktop settings
+//!   wins over the packaged defaults. The environment is read here, for each start. Desktop settings
 //!   (`config/desktop.json`: window, theme, formats, this runtime's threads) come from
 //!   `evy_desktop::settings`.
-//! - If the configuration is invalid, or the engine cannot start (for example the data dir is
-//!   locked by another instance), print why and exit non-zero instead of opening a window.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,11 +18,12 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind};
+use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
 use tokio::sync::mpsc;
 
-#[derive(Debug, Parser)]
+#[derive(Clone, Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
 struct Cli {
     /// Data directory (default: `EVY_DATA_DIR`, else the per-user data directory).
@@ -59,16 +60,22 @@ fn parse_runtime(s: &str) -> Result<RuntimeKind> {
 }
 
 impl Cli {
+    /// The configuration of this start: the flags over the environment over the packaged defaults.
+    fn resolve(&self) -> Result<HostConfig> {
+        let settings = Settings::resolve(&Environment::from_process());
+        self.host_config(settings.context("invalid configuration")?)
+    }
+
     /// Flags over `settings` (already the environment over the packaged defaults).
-    fn host_config(&self, settings: Settings) -> HostConfig {
+    fn host_config(&self, settings: Settings) -> Result<HostConfig> {
         let name = self
             .name
             .clone()
             .unwrap_or_else(|| settings.host().name().to_owned());
-        let data_dir = self
-            .data_dir
-            .clone()
-            .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
+        let data_dir = match &self.data_dir {
+            Some(dir) => dir.clone(),
+            None => settings.host().data_dir()?.to_path_buf(),
+        };
         let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
         let mut config =
             HostConfig::new(name, data_dir, BrowserTarget::Owners).with_settings(settings);
@@ -83,7 +90,7 @@ impl Cli {
         config.runtime = self.runtime;
         config.no_relay = self.no_relay;
         config.sync_bind = sync_bind;
-        config
+        Ok(config)
     }
 }
 
@@ -98,19 +105,15 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<()> {
-    let settings =
-        Settings::resolve(&Environment::from_process()).context("invalid configuration")?;
-    let config = cli.host_config(settings);
-    let desktop = evy_desktop::settings::desktop();
     if cli.print_id {
-        let key = config
-            .layout()
+        let key = (cli.resolve()?.layout())
             .load_or_create_secret_key()
             .context("cannot read the host key")?;
         println!("{}", host_id(&key));
         return Ok(());
     }
 
+    let desktop = evy_desktop::settings::desktop();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(desktop.engine_runtime.worker_threads)
         .thread_name(desktop.engine_runtime.thread_name.as_str())
@@ -118,45 +121,32 @@ fn run(cli: &Cli) -> Result<()> {
         .build()
         .context("cannot start the async runtime")?;
 
-    let started = {
+    let (requests, results, drafts) = {
         let _enter = runtime.enter();
-        Engine::start(config.clone())
+        let cli = cli.clone();
+        Engine::starter(move || cli.resolve())
     };
-    let handle = match started {
-        Ok(handle) => handle,
-        Err(e) => {
-            // Dropping the runtime waits for its blocking work without limit; `main` has yet to
-            // print the error.
-            runtime.shutdown_background();
-            return Err(e.context(format!(
-                "could not start host {:?} in {}",
-                config.name,
-                config.data_dir.display()
-            )));
-        }
-    };
-    eprintln!(
-        "evy: host {} ({}) started; log at {}",
-        config.name,
-        handle.snapshot.borrow().host_id,
-        config.layout().host_log().display()
-    );
     let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
     runtime.spawn(forward_signals(signal_tx));
 
-    let name = config.name;
+    let name = cli.name.clone();
     let fullscreen = cli.fullscreen;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
             evy_desktop::init(cx);
-            let opening = evy_desktop::open_main_window(handle, &name, fullscreen, cx);
+            let starter = StarterEnds {
+                requests,
+                results,
+                drafts,
+            };
+            let opening = evy_desktop::open_main_window(starter, name.as_deref(), fullscreen, cx);
             cx.spawn(async move |cx| {
                 let view = match opening.await {
                     Ok((_, view)) => view,
                     Err(e) => {
-                        // The handle was dropped with the failed window: the engine stops.
+                        // The starter's channels were dropped with the failed window: it ends.
                         eprintln!("evy: could not open the window: {e:#}");
                         cx.update(|cx| cx.quit());
                         return;
@@ -164,7 +154,7 @@ fn run(cli: &Cli) -> Result<()> {
                 };
                 while let Some(signal) = signal_rx.recv().await {
                     eprintln!("evy: {signal}: shutting down");
-                    view.update(cx, evy_desktop::app_view::AppView::begin_shutdown);
+                    view.update(cx, StartView::begin_shutdown);
                 }
             })
             .detach();
@@ -242,7 +232,7 @@ mod tests {
             &format!("{id}={}", case.peer_addr),
             "--no-relay",
         ]);
-        let config = cli.host_config(Settings::defaults());
+        let config = cli.host_config(Settings::defaults()).unwrap();
         assert_eq!(config.name, case.name);
         assert_eq!(config.data_dir, PathBuf::from(&case.data_dir));
         assert_eq!(config.runtime, Some(RuntimeKind::Hermes));
@@ -257,9 +247,29 @@ mod tests {
         );
         assert!(config.no_relay);
 
-        let plain = Cli::parse_from(["evy"]).host_config(Settings::defaults());
+        let at_home = Settings::resolve(&Environment::from_pairs([("HOME", "/home/me")])).unwrap();
+        let plain = Cli::parse_from(["evy"]).host_config(at_home).unwrap();
         assert_eq!(plain.sync_bind, None);
         assert!(plain.peers.is_empty());
         assert_eq!(plain.name, Settings::defaults().host().name());
+    }
+
+    #[test]
+    fn no_home_folder_fails_the_start_unless_a_data_folder_is_given() {
+        let start = |args: &[&str], env: &[(&str, &str)]| {
+            let settings = Settings::resolve(&Environment::from_pairs(env.iter().copied()));
+            Cli::parse_from(args).host_config(settings.unwrap())
+        };
+        let error = start(&["evy"], &[])
+            .expect_err("there is no folder")
+            .to_string();
+        assert!(error.contains("no home folder"), "{error}");
+        let dir = FX.cli.data_dir.as_str();
+        for given in [
+            start(&["evy", "--data-dir", dir], &[]),
+            start(&["evy"], &[("EVY_DATA_DIR", dir)]),
+        ] {
+            assert_eq!(given.unwrap().data_dir, PathBuf::from(dir));
+        }
     }
 }

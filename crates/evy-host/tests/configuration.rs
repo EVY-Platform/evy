@@ -54,7 +54,7 @@ struct NonUnicode {
 #[serde(deny_unknown_fields)]
 struct Expect {
     name: Option<String>,
-    runtime_fallback: Option<RuntimeKind>,
+    default_runtime: Option<RuntimeKind>,
     ollama: Option<String>,
     management: Option<String>,
     runtime_base: Option<String>,
@@ -64,7 +64,6 @@ struct Expect {
     ollama_context: Option<u64>,
     pi_context: Option<u64>,
     data_dir: Option<String>,
-    data_dir_under_home: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -122,8 +121,8 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     if let Some(name) = &expect.name {
         assert_eq!(host.name(), name, "{why}");
     }
-    if let Some(kind) = expect.runtime_fallback {
-        assert_eq!(host.runtime_fallback(), kind, "{why}");
+    if let Some(kind) = expect.default_runtime {
+        assert_eq!(host.default_runtime(), kind, "{why}");
     }
     if let Some(ollama) = &expect.ollama {
         assert_eq!(&model.ollama().base(), ollama, "{why}");
@@ -155,14 +154,7 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
         assert_eq!(model.pi_context(), n, "{why}");
     }
     if let Some(dir) = &expect.data_dir {
-        assert_eq!(host.data_dir(), std::path::Path::new(dir), "{why}");
-    }
-    if let Some(rel) = &expect.data_dir_under_home {
-        assert!(
-            host.data_dir().ends_with(rel),
-            "{why}: {}",
-            host.data_dir().display()
-        );
+        assert_eq!(host.data_dir().unwrap(), std::path::Path::new(dir), "{why}");
     }
 }
 
@@ -282,7 +274,10 @@ fn non_unicode_values() {
         bad.clone(),
     )]))
     .unwrap();
-    assert_eq!(settings.host().data_dir().as_os_str(), bad.as_os_str());
+    assert_eq!(
+        settings.host().data_dir().unwrap().as_os_str(),
+        bad.as_os_str()
+    );
 }
 
 /// Everything EVY does while the hook of one call waits ends before the call's deadline, each check

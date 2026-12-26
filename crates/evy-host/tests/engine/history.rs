@@ -128,6 +128,44 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
     fixture.assert_intact();
 }
 
+/// The read that failed is answered, and then the store it was about is on the start screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_read_that_fails_stops_evy() {
+    for (part, broken) in [
+        (StartPart::ChatStore, "UPDATE records SET body = '{}'"),
+        (
+            StartPart::PermissionStore,
+            "UPDATE audit SET source = 'none'",
+        ),
+    ] {
+        let fixture = HostFixture::new();
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
+        let chat = host.plant().await;
+        fixture.fakes.pi.hold_turns().unwrap();
+        let (_, hook) = host.streaming(&FX.approvals.prompt).await;
+        let step = hook.check("step", call("workspace_write")).await;
+        assert!(allowed(&step), "{step}");
+        assert!(hook.report(&step).await.is_some());
+        let path = store_file(&fixture, part);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(broken).unwrap();
+        let failed = if part == StartPart::ChatStore {
+            answered("the chat", host.ask_open(&chat))
+                .await
+                .unwrap()
+                .is_err()
+        } else {
+            answered("what EVY did", host.ask_permissions())
+                .await
+                .unwrap()
+                .is_err()
+        };
+        assert!(failed);
+        let failure = host.failure().await;
+        assert_eq!((failure.part, failure.path), (part, Some(path)));
+    }
+}
+
 /// A held read delays only the queries behind it: the engine runs a whole turn meanwhile, the
 /// held read sees that turn once released, a request whose reply was dropped is never read,
 /// and later queries are answered.
@@ -237,6 +275,34 @@ async fn history_abort_awaits_a_held_read_and_refuses_the_queue() {
     history_exit_with_a_held_read(false).await;
 }
 
+/// The store of a read that was on its way when EVY closed is still named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_read_that_fails_as_evy_closes_is_told() {
+    let gate = Gate::new();
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        hooks: gate.hooks(),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let answer = host.ask_list();
+    gate.wait_held().await;
+    host.send(Command::Shutdown);
+    // The loop has ended by then.
+    let stopped = || fixture.fakes.pi.stops() == 1;
+    wait_until("the runtime is stopped", stopped).await;
+    let path = store_file(&fixture, StartPart::ChatStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE conversations").unwrap();
+
+    gate.release_one();
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(path));
+    let answer = answered("the held read", answer).await;
+    assert!(answer.expect("it answers").is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_senders_dropped_while_running_leave_prompts_working() {
     let fixture = HostFixture::new();
@@ -252,4 +318,45 @@ async fn history_senders_dropped_while_running_leave_prompts_working() {
     host.shutdown().await;
     lock_released(&fixture.dir, "the lock released").await;
     fixture.assert_intact();
+}
+
+/// A gate that holds each arrival until the test releases it, one per message.
+pub(super) struct Gate {
+    release: std::sync::mpsc::Sender<()>,
+    arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
+    pub(super) gate: evy_host::engine::Gate,
+}
+
+impl Gate {
+    pub(super) fn new() -> Gate {
+        let (release, held) = std::sync::mpsc::channel();
+        let (arrived, arrivals) = mpsc::unbounded_channel();
+        Gate {
+            release,
+            arrived: tokio::sync::Mutex::new(arrivals),
+            gate: evy_host::engine::Gate {
+                arrived,
+                release: Arc::new(Mutex::new(held)),
+            },
+        }
+    }
+
+    pub(super) fn hooks(&self) -> EngineHooks {
+        EngineHooks {
+            history_gate: Some(self.gate.clone()),
+            ..EngineHooks::default()
+        }
+    }
+
+    /// Waits until the next arrival is held at the gate.
+    pub(super) async fn wait_held(&self) {
+        timeout(TIMING.timeout(), self.arrived.lock().await.recv())
+            .await
+            .expect("nothing reached the gate")
+            .expect("the engine dropped the gate");
+    }
+
+    pub(super) fn release_one(&self) {
+        self.release.send(()).expect("the engine dropped the gate");
+    }
 }

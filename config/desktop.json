@@ -110,6 +110,44 @@
     "titlebar_leading_inset": 84,
     "new_chat_icon_size": 15
   },
+  "start": {
+    "save_draft_after_ms": 400,
+    "opening": "EVY is starting. You can send once it's done.",
+    "not_started": "You can send once EVY has started.",
+    "not_saved": "You can send once EVY has started. Until then this text is not saved.",
+    "titles": {
+      "settings": "EVY cannot use its settings.",
+      "data_folder": "EVY cannot use its data folder.",
+      "in_use": "Another EVY is already using this data folder.",
+      "chat_store": "EVY cannot open my chat history.",
+      "permission_store": "EVY cannot open my saved permissions.",
+      "agent_choice": "The saved agent choice is \"{saved}\", which is neither Pi nor Hermes.",
+      "sync": "EVY cannot share conversations with my other computers.",
+      "host": "EVY cannot start."
+    },
+    "file": "The file is {path}.",
+    "no_home": "This account has no home folder, so there is no place for EVY's data. Set EVY_DATA_DIR or use --data-dir to name a folder.",
+    "folder": "{path} cannot be used. Nothing I type can be saved until this is fixed.",
+    "actions": {
+      "try_again": "Try again",
+      "choose": "Use {agent}",
+      "copy": "Copy the details",
+      "copied": "Copied",
+      "cancel": "Cancel"
+    },
+    "fresh": {
+      "chat": {
+        "action": "Start with a new chat history",
+        "question": "Start with a new chat history?",
+        "effect": "This computer becomes a new one to my others: add it again on each of them, and the conversations they hold come back. Messages that were waiting and tasks that were paused are gone. The file {file} is kept: its new name ends in .broken- and the time."
+      },
+      "permissions": {
+        "action": "Start with no saved permissions",
+        "question": "Start with no saved permissions?",
+        "effect": "EVY will ask me about everything again. The file {file} is kept: its new name ends in .broken- and the time."
+      }
+    }
+  },
   "chat": {
     "switcher_segment_height": 22,
     "bubble_max_width_fraction": 0.8,

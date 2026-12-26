@@ -211,7 +211,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <text x="121" y="496" class="tl">SQLite, WAL</text>
         <rect x="46" y="504" width="206" height="78" rx="8" class="bx"/>
         <text x="58" y="526" class="t">Data folder</text>
-        <text x="58" y="545" class="ts">evy.db · secret.key · logs</text>
+        <text x="58" y="545" class="ts">evy.db · local.json · logs</text>
         <text x="58" y="563" class="ts">permissions/ · hooks/</text>
 
         <!-- sync to peer -->
@@ -317,11 +317,13 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/channel.rs"><code>channel.rs</code></a></td><td>Sends to a reader that may have stopped and wants nothing more.</td></tr>
         <tr><td><a href="../crates/evy-host/src/fresh.rs"><code>fresh.rs</code></a></td><td>What is new at each call: the time, IDs and secrets.</td></tr>
         <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types, and what the chat shows of a tool call. Imports the agent's and the runtime's descriptions from <code>acp.rs</code> and <code>runtime/mod.rs</code>.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup and snapshots.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/shutdown.rs"><code>engine/shutdown.rs</code></a></td><td>The graceful end of the engine and the abrupt one.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, what the engine does first and snapshots.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/opening.rs"><code>engine/opening.rs</code></a></td><td>The start: the starter behind the window, the data folder and its lock, the stores, and what a failure is.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/local_file.rs"><code>engine/local_file.rs</code></a></td><td><code>local.json</code>: which stores were made, drafts, saved stops and my other computers.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/shutdown.rs"><code>engine/shutdown.rs</code></a></td><td>The ends of the engine: graceful, abrupt, and because something it requires failed.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/parts.rs"><code>engine/parts.rs</code></a></td><td>The parts an engine is started with, and the test-only knobs and observations.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/supervise.rs"><code>engine/supervise.rs</code></a></td><td>The runtime's state: launches, stops and supervised restarts.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the saved peer list and of sync's allowlist.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the list of my computers and of sync's allowlist.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn_state.rs"><code>engine/turn_state.rs</code></a></td><td>Where a turn is, how it ends and the schedule occurrence it runs.</td></tr>
@@ -371,6 +373,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama startup, model downloads and status.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model/install.rs"><code>model/install.rs</code></a></td><td>The program to start when no server answers, and what the host remembers of it.</td></tr>
         <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/sync/frame.rs"><code>sync/frame.rs</code></a></td><td>What two hosts say to each other in a session, and how it is written on the stream.</td></tr>
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Configuration</th></tr>
@@ -415,10 +418,13 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-desktop/src/ · macOS app</th></tr>
-        <tr><td><a href="../crates/evy-desktop/src/main.rs"><code>main.rs</code></a></td><td>CLI, environment capture, Tokio runtime, engine startup and signals.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/main.rs"><code>main.rs</code></a></td><td>CLI, environment capture, Tokio runtime, the window and the starter, and signals.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/lib.rs"><code>lib.rs</code></a></td><td>GPUI initialization and window creation.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/actions.rs"><code>actions.rs</code></a></td><td>The actions the views and key bindings share.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/settings.rs"><code>settings.rs</code></a></td><td>Parses, validates and installs desktop settings, menus and shortcuts.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/start_view.rs"><code>start_view.rs</code></a></td><td>The window before the engine runs and after it failed: the box, the start screen and its buttons.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/drafts.rs"><code>drafts.rs</code></a></td><td>What is typed and not sent, saved while I type.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/composer.rs"><code>composer.rs</code></a></td><td>The box, which the start screen and the chat share.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/app_view.rs"><code>app_view.rs</code></a></td><td>Layout, panel resizing, native zoom, event and snapshot handling, and quit.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chrome.rs"><code>chrome.rs</code></a></td><td>Title bar dragging and double-click detection for <code>FitScreen</code>.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view.rs"><code>chat_view.rs</code></a></td><td>The open chat's state, events and history requests, missed runs and the composer.</td></tr>
@@ -455,7 +461,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Settings</th><th>What they control</th></tr></thead>
       <tbody>
-        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Runtime fallback, native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
+        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>The runtime of a new host (<code>default_runtime</code>), native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes, and the arguments and variables <code>ollama serve</code> starts with.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
@@ -484,7 +490,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>schedule_attempts</code></td><td>Tracks each host’s attempt by occurrence and version, so restart can find unfinished local dispatches.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_results</code>, <code>visible_turns</code></td><td>Maps completed turn IDs to occurrences. Chat reads and session history use the view to hide competing replies after sync.</td><td>Derived</td></tr>
         <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code>, one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>) and the program EVY installed again because it <a href="#features">did not fit</a>, until that runtime runs (<code>reinstalled.pi</code> and <code>reinstalled.hermes</code>).</td><td>No</td></tr>
-        <tr><td class="k"><code>peers</code></td><td>The host IDs the owner added in the debug panel, one row each. Peers named with <code>--peer</code> are not saved.</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
         <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
         <tr><td class="k"><code>installed_programs</code></td><td>Per tool, the program EVY uses outside its own folder: path, version and whether EVY installed it or found it. It is a copy of the last look, never what the next one decides by.</td><td>No</td></tr>
@@ -493,7 +498,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     </table>
   </div>
   <h3 id="permission-store">Permission store</h3>
-  <p>Permissions live in their own SQLite file, <code>permissions/permissions.sqlite3</code>, apart from <code>evy.db</code>, sync and every runtime folder. Its folder and files are owner-only. EVY creates the tables from <a href="../config/contracts/permissions.sql"><code>permissions.sql</code></a> when the file is empty. Otherwise the schema must match that script exactly. A database with any other schema, or one that fails SQLite's integrity check, is refused and left untouched. Protected steps pause if the store is unavailable or recovery fails. A failed recovery leaves dispatched operations without an outcome as they were. Routine work can run in memory and leave no durable record.</p>
+  <p>Permissions live in their own SQLite file, <code>permissions/permissions.sqlite3</code>, apart from <code>evy.db</code>, sync and every runtime folder. Its folder and files are owner-only. EVY creates the tables from <a href="../config/contracts/permissions.sql"><code>permissions.sql</code></a> when it makes the file, at the first start. After that the file must be there and its schema must match that script exactly. A database with any other schema, or one that fails SQLite's integrity check, is refused and left untouched. If the store cannot be read or written while EVY runs, EVY stops and the start screen says so. If recovery fails, EVY does not start. A failed recovery leaves dispatched operations without an outcome as they were. Routine work can run in memory and leave no durable record.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>Table</th><th>Holds</th><th>Synced</th></tr></thead>
@@ -510,6 +515,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 <pre class="tree">~/Library/Application Support/EVY/default/     (--data-dir overrides EVY_DATA_DIR)
 ├── host.lock                  one host per folder
 ├── secret.key                 Iroh key, mode 0600. The host ID is its public half
+├── local.json                 which stores were made, drafts, saved stops and my other computers
 ├── evy.db                     SQLite, WAL, synchronous=FULL
 ├── sync.addr                  the sync socket addresses this host bound
 ├── logs/host.log              host log (the debug panel keeps the last 500 lines)
@@ -534,8 +540,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 
 <section id="startup">
   <h2>Startup</h2>
-  <p>After resolving the <a href="#configuration">configuration</a>, <code>main.rs</code> starts the engine on a four-worker Tokio runtime. GPUI opens the window on the main thread while the agent starts. Sending becomes available when the runtime reports <code>Ready</code>.</p>
-  <p><code>--runtime</code> overrides the saved selection. A new host defaults to Pi. For <code>--print-id</code>, the app loads or creates the host key, prints the host ID and exits before starting the engine or window, so it checks no runtime’s settings.</p>
+  <p><code>main.rs</code> starts a starter on a four-worker Tokio runtime, and GPUI opens the window on the main thread. The starter then opens the stores and starts the engine. I can type from the first moment. Sending becomes available when the runtime reports <code>Ready</code>.</p>
+  <p><code>--runtime</code> overrides the saved selection. A new host uses Pi and saves that. For <code>--print-id</code>, the app loads or creates the host key, prints the host ID and exits before starting the engine or window, so it checks no runtime’s settings.</p>
   <figure>
     <div class="scroll">
 <pre class="mermaid">
@@ -548,32 +554,33 @@ sequenceDiagram
     participant D as Runtime adapters
     participant O as Model manager
     participant UI as Window
-    M->>E: Engine start with HostConfig
-    E->>E: validate settings, resolve the data folder and take host.lock
+    M->>UI: open the window, with the box and no engine
+    UI->>E: StartRequest Start to the starter
+    E->>E: resolve and validate settings, resolve the data folder and take host.lock
     E->>S: open evy.db
     E->>E: open the permission store and recover interrupted operations
     E->>H: start the history worker with access to the recovered store
     E->>E: load or create secret.key
     E->>E: bind the tool server on loopback and configure each adapter
-    E->>S: read selected runtime and reconcile both model identities
-    E-->>M: EngineHandle
-    M->>UI: open the window, start the event and snapshot pumps
+    E->>S: read selected runtime
+    E-->>UI: EngineHandle, or a StartFailure for the start screen
     UI->>H: HistoryRequest List for the sidebar
     H->>S: read conversations on a blocking thread
     H-->>UI: reply with summaries, or a plain error message
     Note over E,O: the rest runs inside the engine task
-    E->>Y: start with saved peers plus the peer flags
+    E->>Y: start with my saved computers plus the peer flags
     E->>D: cleanup on both adapters ends recorded runtime processes
     E->>E: open permissions.sqlite3. Dispatched operations without an outcome become unknown
     E->>O: start, look for Ollama
     E->>D: launch preparation and startup of the selected runtime
     Note over E,D: prepare and start write the runtime's hook from EVY's own copy
     E->>S: mark unfinished local dispatches Interrupted
-    D-->>E: ACP connection and agent info
+    D-->>E: ACP connection, agent info and the model it runs
+    E->>S: save that model, and mark the sessions of another one dirty
     E-->>UI: snapshot says Ready
 </pre>
     </div>
-    <figcaption>If the folder is locked, the store cannot open or the tool server cannot bind, <code>Engine::start</code> fails before any window exists and the binary prints why and exits with status 1. <code>start_inner</code> spawns the history worker before <code>Core::startup</code>, so the sidebar fills while sync, adapter cleanup and the runtime are still starting.</figcaption>
+    <figcaption>If the settings are wrong, the folder is locked, a store cannot open or the tool server cannot bind, the window shows the start screen: which part failed, <strong>Try again</strong>, <strong>Copy the details</strong> and, for a store, a button that moves its file aside and starts with a new one. The same screen returns when a required part fails while EVY runs. The starter keeps the lock of the folder until the window closes. <code>open</code> in <code>engine/opening.rs</code> spawns the history worker before <code>Core::startup</code>, so the sidebar fills while sync, adapter cleanup and the runtime are still starting.</figcaption>
   </figure>
 </section>
 
@@ -1115,7 +1122,7 @@ sequenceDiagram
       <tbody>
         <tr><td class="k">I press Stop</td><td>Sends <code>session/cancel</code> and waits for the runtime to end the turn. Denies a waiting permission question and cancels in-flight intent extraction.</td><td>Once the engine accepts Stop, a late normal end cannot commit the reply. Completed tool changes survive. A claimed run records <code>Failed</code> and the session stays dirty.</td><td>The partial reply with "I stopped this reply."</td></tr>
         <tr><td class="k">A question expires or a second one would wait</td><td>Ends the turn and denies everything waiting.</td><td>No chat turn. Nothing is granted.</td><td>The chat explains <a href="#questions">which limit ended the turn</a>.</td></tr>
-        <tr><td class="k">The permission store cannot open, or recovery fails</td><td>EVY does not start and reports the error. A failed recovery does not treat dispatched operations as settled.</td><td>The database is left as it was.</td><td>The error, when the app starts.</td></tr>
+        <tr><td class="k">A store cannot open, or recovery fails</td><td>EVY does not start. The window stays open. A failed recovery does not treat dispatched operations as settled.</td><td>The database is left as it was.</td><td>The <a href="#startup">start screen</a>, with the file and the error.</td></tr>
         <tr><td class="k">The runtime reports an error</td><td>Ends the turn.</td><td>No chat turn. A claimed scheduled run records <code>Failed</code>.</td><td>"EVY couldn't finish this reply: …"</td></tr>
         <tr><td class="k">The runtime dies</td><td>Fails the active turn, then restarts the runtime after delays of 1, 2, 4, 8 and 16 s. A restart that failed before the runtime was prepared prepares it again. After five failed attempts the runtime is marked failed.</td><td>No chat reply for the lost turn. The engine records a claimed run as failed.</td><td>The debug panel counts the restarts. Its "Restart runtime" button tries again and resets the count.</td></tr>
         <tr><td class="k">The version found lacks a <a href="#features">feature</a> EVY requires, or speaks another ACP protocol version</td><td>Installs it again, if EVY installed it, and starts it once more. If it still does not fit, the runtime is marked failed, with no further attempt. Later starts do not reinstall it again until it has run. During a switch, the switch fails.</td><td>Which version was installed again, until the runtime runs.</td><td>The status line of the chat and the debug panel name the feature or the version.</td></tr>
@@ -1125,7 +1132,7 @@ sequenceDiagram
         <tr><td class="k">Ollama stops answering</td><td>The manager retries the connection. It can restart a local HTTP service.</td><td>Nothing.</td><td>Model status leaves Ready in the debug panel.</td></tr>
         <tr><td class="k">Ollama cannot be installed</td><td>The manager tries again after 1 minute, then after twice as long each time, up to an hour. After a closed password prompt it asks again only when EVY starts. It still uses a server or program that appears meanwhile.</td><td>Which program EVY installed.</td><td>The status line says what failed and when EVY tries again, or shows the command to run when this computer cannot ask for a password.</td></tr>
         <tr><td class="k">An update of a tool fails</td><td><a href="#tool-updates">Goes back</a> to the earlier version and starts what it stopped. It does not try that version again by itself.</td><td>The version that failed, and why.</td><td>The Tools panel says what failed and whether the earlier version is back.</td></tr>
-        <tr><td class="k">A change to the waiting line cannot be saved</td><td>Stops the host at once. A new message that cannot be saved is only refused.</td><td>The line as it was last saved. The next start carries on from there.</td><td>The reply ends unfinished, and the log has the error. A refused message returns to the box.</td></tr>
+        <tr><td class="k">A store cannot be read or written while EVY runs, or sync stops</td><td>Stops the engine at once and saves nothing more. A held step is refused.</td><td>What was saved before. The next start goes on from there.</td><td>The start screen. A message that no store has returns to the box.</td></tr>
         <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> ends recorded runtime processes that are still running and recovery settles permission operations. If recovery fails, EVY does not start.</td><td>Committed changes survive. The session stays dirty after dispatch. Waiting messages stay in line, and a message whose turn was not saved goes back to the front. Open local claims become <code>Interrupted</code> on restart. When recovery succeeds, dispatched permission operations without an outcome become <code>unknown</code>.</td><td>The chat as of the last finished reply. A question that was waiting is gone.</td></tr>
       </tbody>
     </table>

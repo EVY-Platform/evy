@@ -250,29 +250,10 @@ fn open_app_inner<'a>(
     hold_history: bool,
 ) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
     cx.update(|cx| evy_desktop::init_with(settings, cx));
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        Store::open(
-            &dir.path().join("evy.db"),
-            &evy_host::config::Settings::defaults().engine().store,
-        )
-        .unwrap(),
-    );
-    let (commands_tx, commands_rx) = mpsc::unbounded_channel();
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
-    let (done_tx, done_rx) = oneshot::channel();
-    let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
+    let (handle, fixture) = fake_engine(cx, snapshot);
     if hold_history {
-        history.hold();
+        fixture.history.hold();
     }
-    let handle = EngineHandle {
-        commands: evy_host::api::Commands::new(commands_tx),
-        events: events_rx,
-        snapshot: snapshot_rx,
-        history: history_tx,
-        done: done_rx,
-    };
     let mut app = None;
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| AppView::new(handle, window, cx));
@@ -284,6 +265,31 @@ fn open_app_inner<'a>(
         Root::new(child, window, cx)
     });
     vcx.run_until_parked();
+    (app.unwrap(), vcx, fixture)
+}
+
+/// The channel ends of an engine that is not there, and the test's side of them.
+pub(crate) fn fake_engine(cx: &TestAppContext, snapshot: HostSnapshot) -> (EngineHandle, Harness) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        Store::create(
+            &dir.path().join("evy.db"),
+            &evy_host::config::Settings::defaults().engine().store,
+        )
+        .unwrap(),
+    );
+    let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
+    let (done_tx, done_rx) = oneshot::channel();
+    let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
+    let handle = EngineHandle {
+        commands: evy_host::api::Commands::new(commands_tx),
+        events: events_rx,
+        snapshot: snapshot_rx,
+        history: history_tx,
+        done: done_rx,
+    };
     let fixture = Harness {
         commands: commands_rx,
         events: events_tx,
@@ -293,7 +299,7 @@ fn open_app_inner<'a>(
         history,
         _dir: dir,
     };
-    (app.unwrap(), vcx, fixture)
+    (handle, fixture)
 }
 
 pub(crate) fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: i64) {

@@ -13,10 +13,11 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
+use super::ChatView;
 use super::reply::unsaved_rows;
 use super::state::Row;
 use super::waiting::waiting_mark;
-use super::{ChatView, content_max_width};
+use crate::composer::content_max_width;
 use crate::settings::{ThemeSettings, current};
 
 impl ChatView {

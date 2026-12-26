@@ -5,8 +5,8 @@ use evy_contracts::record::SteeringMessage;
 use evy_host::api::{ConversationTurn, ToolView};
 use gpui::{Context, SharedString};
 
-use super::ChatView;
 use super::state::{ActiveReply, EndedReply, Row, Waiting};
+use super::{ChatEvent, ChatView};
 
 /// What a reply has between two of my messages.
 struct Part {
@@ -73,6 +73,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.told.insert(message_id.to_owned());
+        cx.emit(ChatEvent::Answered(message_id.to_owned()));
         if let Some(reply) = (self.active.as_mut()).filter(|reply| reply.turn_id == turn_id) {
             reply.steering.push(message.clone());
         }

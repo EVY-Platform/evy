@@ -10,34 +10,36 @@
 //!
 //! The type is `SyncService`, not `Sync`, so it never shadows the `Sync` marker trait.
 
+mod frame;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::{CloseCode, SYNC};
 use iroh::address_lookup::MemoryLookup;
-use iroh::endpoint::{
-    Connection, ConnectionError, ReadExactError, RecvStream, SendStream, VarInt, presets,
-};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus};
+use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus, StartFailure, StartPart};
+use crate::channel;
 use crate::config::timing::Backoff;
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::fresh::now_ms;
-use crate::host_rank::HostRank;
 use crate::log::LogSink;
-use crate::store::{InsertOutcome, Store};
+use crate::store::{InsertOutcome, Store, database_failed, record_refused};
+use frame::{Frame, read_frame, write_frame};
+
+pub use frame::SchedulerOffer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -139,6 +141,7 @@ impl SyncService {
             status,
             scheduler,
             settings: config.settings.clone(),
+            failures: OnceLock::new(),
         });
 
         let router = shared.net.as_ref().map(|net| {
@@ -161,6 +164,11 @@ impl SyncService {
             None => service.shared.log.info(Component::Sync, "sync is off"),
         }
         Ok(service)
+    }
+
+    /// `failures` is told when the store fails in a session from now on.
+    pub(crate) fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
+        self.shared.failures.get_or_init(|| failures);
     }
 
     /// This host's ID (hex public key).
@@ -328,6 +336,7 @@ struct Shared {
     status: watch::Sender<Vec<PeerStatus>>,
     scheduler: watch::Sender<Option<SchedulerOffer>>,
     settings: SyncSettings,
+    failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
 }
 
 #[derive(Default)]
@@ -447,15 +456,30 @@ impl Shared {
             .map(|p| (p.epoch, p.cancel.clone()))
     }
 
-    /// Store work runs on the blocking pool (SQLite with `synchronous=FULL`).
+    /// Store work runs on the blocking pool (SQLite with `synchronous=FULL`). When the store itself
+    /// fails, the engine is told, also when the caller was dropped meanwhile: it stops.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || f(&store))
-            .await
-            .context("store task failed")?
+        let path = store.path().to_owned();
+        let failures = self.failures.get().cloned();
+        // A task of its own, which goes on without the caller.
+        let work = tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || f(&store)).await;
+            let panicked = done.is_err();
+            let result = done.context("store task failed").flatten();
+            if let Err(e) = &result
+                && (panicked || (database_failed(e) && !record_refused(e)))
+                && let Some(failures) = failures
+            {
+                let failure = StartFailure::at(StartPart::ChatStore, &path, e);
+                channel::tell(&failures, failure);
+            }
+            result
+        });
+        work.await.context("store task failed").flatten()
     }
 
     /// Runs only on the host with the lower ID.
@@ -889,77 +913,11 @@ impl PeerCursors {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SchedulerOffer {
-    pub open_since_ms: i64,
-    /// Only hosts that can currently dispatch advertise a rank.
-    pub rank: Option<HostRank>,
-    pub selected_host: Option<String>,
-    /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
-    pub generation: String,
-    pub seen: BTreeMap<String, String>,
-}
-
-/// On the wire: a `u32` big-endian length and JSON, at most `evy_contracts::SYNC.max_frame_bytes`.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
-enum Frame {
-    Hello {
-        host: String,
-        name: String,
-        cursors: BTreeMap<String, u64>,
-    },
-    Record(Record),
-    Scheduler(SchedulerOffer),
-}
-
 fn close(conn: &Connection, close: &CloseCode) {
     conn.close(VarInt::from_u32(close.code), close.reason.as_bytes());
 }
 
-fn encode_frame(frame: &Frame) -> Result<Vec<u8>> {
-    let prefix = SYNC.length_prefix_bytes;
-    let mut buf = vec![0u8; prefix];
-    serde_json::to_writer(&mut buf, frame)?;
-    let len = buf.len() - prefix;
-    if len > SYNC.max_frame_bytes {
-        bail!(
-            "frame too large ({len} bytes; the limit is {})",
-            SYNC.max_frame_bytes
-        );
-    }
-    buf[..prefix].copy_from_slice(&(len as u32).to_be_bytes());
-    Ok(buf)
-}
-
-async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<()> {
-    send.write_all(&encode_frame(frame)?).await?;
-    Ok(())
-}
-
-/// `None` on a clean end of stream.
-async fn read_frame(recv: &mut RecvStream) -> Result<Option<Frame>> {
-    let mut len = [0u8; size_of::<u32>()];
-    match recv.read_exact(&mut len).await {
-        Ok(()) => {}
-        Err(ReadExactError::FinishedEarly(0)) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    }
-    let len = u32::from_be_bytes(len) as usize;
-    if len > SYNC.max_frame_bytes {
-        bail!(
-            "frame too large ({len} bytes; the limit is {})",
-            SYNC.max_frame_bytes
-        );
-    }
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf).await?;
-    Ok(Some(
-        serde_json::from_slice(&buf).context("malformed sync frame")?,
-    ))
-}
-
-fn parse_id(id: &str) -> Result<EndpointId> {
+pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
     id.trim()
         .parse::<EndpointId>()
         .map_err(|e| anyhow!("{id:?} is not a host ID: {e}"))
@@ -1004,25 +962,4 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_frame_starts_with_its_length_as_four_big_endian_bytes() {
-        let bytes = encode_frame(&Frame::Scheduler(SchedulerOffer::default())).unwrap();
-        let (prefix, payload) = bytes.split_at(4);
-        assert_eq!(prefix, (payload.len() as u32).to_be_bytes());
-        assert!(serde_json::from_slice::<Frame>(payload).is_ok());
-    }
-
-    #[test]
-    fn oversized_frames_are_refused() {
-        let frame = Frame::Hello {
-            host: "x".repeat(SYNC.max_frame_bytes),
-            name: String::new(),
-            cursors: BTreeMap::new(),
-        };
-        let err = encode_frame(&frame).unwrap_err().to_string();
-        assert!(err.contains("frame too large"), "{err}");
-    }
-}
+mod tests;

@@ -178,8 +178,8 @@ pub(super) struct Call {
 
 /// What EVY allowed a call of the runtime's own tools to do.
 pub(super) struct Allowed {
-    /// The operation's id in the store, when it was recorded there (not memory only).
-    pub recorded: Option<String>,
+    /// The operation's id in the store.
+    pub recorded: String,
     /// Saved when the report proves the hook received the allow.
     pub staged: Vec<NewGrant>,
     pub rule: Option<&'static ToolRule>,

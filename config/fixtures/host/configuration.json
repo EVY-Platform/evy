@@ -3,7 +3,7 @@
   "defaults": {
     "macos": {
       "name": "EVY",
-      "runtime_fallback": "pi",
+      "default_runtime": "pi",
       "ollama": "http://127.0.0.1:11434",
       "management": "local",
       "runtime_base": "http://127.0.0.1:11434/v1",
@@ -11,12 +11,11 @@
       "model": "qwen3.5:9b-mlx",
       "label": "qwen3.5:9b-mlx",
       "ollama_context": 65536,
-      "pi_context": 65536,
-      "data_dir_under_home": "Library/Application Support/EVY/default"
+      "pi_context": 65536
     },
     "linux": {
       "name": "EVY",
-      "runtime_fallback": "pi",
+      "default_runtime": "pi",
       "ollama": "http://127.0.0.1:11434",
       "management": "local",
       "runtime_base": "http://127.0.0.1:11434/v1",
@@ -24,8 +23,7 @@
       "model": "qwen3.5:9b",
       "label": "qwen3.5:9b",
       "ollama_context": 65536,
-      "pi_context": 65536,
-      "data_dir_under_home": ".local/share/EVY/default"
+      "pi_context": 65536
     }
   },
   "accepted": [

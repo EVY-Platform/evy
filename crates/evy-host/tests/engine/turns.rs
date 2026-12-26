@@ -447,6 +447,21 @@ async fn a_profile_model_change_starts_new_sessions() {
     fixture.assert_intact();
 }
 
+/// Without the record, a session of the old model could be used again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_identity_that_cannot_be_saved_stops_evy() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let mut host = fixture.ready().await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let _fault = WriteFault::on(&db, "settings", &[Write::Insert]);
+    pi.name_model(another_model(RuntimeKind::Pi));
+    host.send(Command::RestartRuntime);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.contains("model identity"), "{failure}");
+}
+
 /// The same name at another address, or with another context, is another model. The edit counts
 /// from the agent's next start, in a running host too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

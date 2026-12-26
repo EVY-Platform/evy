@@ -106,6 +106,13 @@ impl FakeTool {
         self.state().found = Some(self.at(version, source));
     }
 
+    /// The program that is there is at `program`.
+    pub fn move_to(&self, program: PathBuf) {
+        if let Some(found) = &mut self.state().found {
+            found.program = program;
+        }
+    }
+
     /// The program does not say its version itself.
     pub fn is_server(&self) {
         self.state().is_server = true;

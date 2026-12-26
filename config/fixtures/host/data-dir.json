@@ -6,6 +6,7 @@
       "lock_file": "/d/host.lock",
       "secret_key": "/d/secret.key",
       "db": "/d/evy.db",
+      "local_file": "/d/local.json",
       "sync_addr": "/d/sync.addr",
       "host_log": "/d/logs/host.log",
       "ollama_log": "/d/logs/ollama.log",

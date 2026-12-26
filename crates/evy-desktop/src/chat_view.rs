@@ -16,16 +16,16 @@ use evy_host::api::{
     HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
 };
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
     v_flex,
 };
@@ -49,17 +49,18 @@ use question::Approvals;
 use state::{ActiveReply, EndedReply, Permissions};
 
 use crate::chrome::WindowChrome as _;
+use crate::composer;
 use crate::format::first_message_title;
 use crate::history::{self, Requests};
 use crate::settings::{DesktopSettings, current};
 
-fn content_max_width(settings: &DesktopSettings) -> Pixels {
-    px(settings.layout.content_max_width)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatEvent {
     OpenChanged(Option<String>),
+    BoxChanged,
+    Sent(WaitingPrompt),
+    /// EVY took the message with this id, or gave it back. Can come more than once.
+    Answered(String),
 }
 
 /// Whether anything still answers this view.
@@ -134,20 +135,16 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = current(cx);
-        let lines = settings.chat.composer_lines;
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(lines.min, lines.max)
-                .submit_on_enter(true)
-                .placeholder("Message EVY")
-        });
-        composer.update(cx, |state, cx| state.focus(window, cx));
+        let composer = composer::input(settings, window, cx);
         let subscriptions = vec![cx.subscribe_in(
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send_from_composer(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    cx.emit(ChatEvent::BoxChanged);
+                    cx.notify();
+                }
                 _ => {}
             },
         )];
@@ -192,6 +189,12 @@ impl ChatView {
 
     pub fn composer(&self) -> &Entity<TextareaState> {
         &self.composer
+    }
+
+    /// Puts `text` in the box, as if I had typed it.
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        composer::set_text(&self.composer, text.to_owned(), window, cx);
+        cx.notify();
     }
 
     pub fn title(&self) -> SharedString {
@@ -288,6 +291,11 @@ impl ChatView {
             .map(peer_name));
         let line_changed = snapshot.waiting != self.snapshot.waiting
             || snapshot.active_turn != self.snapshot.active_turn;
+        if line_changed {
+            for prompt in &snapshot.waiting {
+                cx.emit(ChatEvent::Answered(prompt.message_id.clone()));
+            }
+        }
         self.follow_line(snapshot);
         if host_changed || names_changed {
             self.rebuild_rows(cx);
@@ -378,6 +386,9 @@ impl ChatView {
                     tools: Vec::new(),
                     steering: Vec::new(),
                 };
+                if let Some(id) = message_id {
+                    cx.emit(ChatEvent::Answered(id.clone()));
+                }
                 self.start_reply(reply, cx);
             }
             Event::ToolActivity {
@@ -498,13 +509,18 @@ impl ChatView {
         }
         let prompt = WaitingPrompt::new(self.open.clone(), text);
         let new_chat = (self.open.is_none()).then(|| prompt.conversation_id.clone());
-        if self.commands.send(Command::SendPrompt(prompt)).is_err() {
+        if self
+            .commands
+            .send(Command::SendPrompt(prompt.clone()))
+            .is_err()
+        {
             self.notice = Some(not_sent("EVY is not running."));
             cx.notify();
             return;
         }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.emit(ChatEvent::Sent(prompt));
         self.notice = None;
         if new_chat.is_some() {
             self.select(new_chat, cx);
@@ -733,89 +749,9 @@ impl ChatView {
                 .label("Stop")
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         });
-        h_flex()
-            .id("composer-pad")
-            .test_support()
-            .fit_on_double_click()
-            .w_full()
-            .flex_none()
-            .justify_center()
-            .px(t.spacing.xxxl)
-            .pb(t.spacing.xxl)
-            .pt(t.spacing.md)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(content_max_width(settings))
-                    .gap(t.spacing.md)
-                    .child(
-                        v_flex()
-                            .id("composer")
-                            .test_support()
-                            .block_mouse_except_scroll()
-                            .w_full()
-                            .rounded(t.radii.large)
-                            .border(t.border_width)
-                            .border_color(t.palette.border_strong)
-                            .bg(t.palette.panel)
-                            .px(t.spacing.xs)
-                            .pt(t.spacing.xs)
-                            .pb(t.spacing.md)
-                            .child(
-                                Textarea::new(&self.composer)
-                                    .appearance(false)
-                                    .text_size(t.text.message)
-                                    .aria_label("Message EVY"),
-                            )
-                            .child(
-                                h_flex()
-                                    .pl(t.spacing.lg)
-                                    .pr(t.spacing.xs)
-                                    .gap(t.spacing.lg)
-                                    .child(
-                                        div()
-                                            .id("composer-hint")
-                                            .test_support()
-                                            .aria_label(hint.clone())
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(t.text.small)
-                                            .text_color(hint_color)
-                                            .child(hint),
-                                    )
-                                    .children(link)
-                                    .children(stop)
-                                    .child(send),
-                            ),
-                    ),
-            )
-    }
-
-    fn render_empty_state(&self) -> impl IntoElement {
-        let t = &self.settings.theme;
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(t.spacing.md)
-            .child(
-                div()
-                    .id("empty-title")
-                    .test_support()
-                    .block_mouse_except_scroll()
-                    .text_size(self.settings.chat.empty_title_size)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.palette.foreground)
-                    .child("Ask EVY anything."),
-            )
-            .child(
-                div()
-                    .block_mouse_except_scroll()
-                    .text_size(t.text.normal)
-                    .text_color(t.palette.muted_foreground)
-                    .child("Replies come from a model running on this computer."),
-            )
+        let controls = link.into_iter().chain(stop).chain(Some(send));
+        let controls: Vec<Button> = controls.collect();
+        composer::frame(settings, &self.composer, hint, hint_color, controls)
     }
 }
 
@@ -835,7 +771,7 @@ impl Render for ChatView {
             .flex_1()
             .min_h_0()
             .when(empty && (self.open.is_none() || self.begun_here), |el| {
-                el.child(self.render_empty_state())
+                el.child(composer::empty_chat(self.settings))
             })
             .when_some(self.load_error.clone(), |el, e| {
                 el.child(

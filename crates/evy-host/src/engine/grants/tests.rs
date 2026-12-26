@@ -252,22 +252,26 @@ fn grants_refuse_a_store_with_a_missing_table() {
 }
 
 #[test]
-fn grants_two_first_opens_at_once_create_one_schema() {
+fn grants_two_creations_at_once_make_one_schema() {
     for _ in 0..FX.race_rounds {
         let tmp = tempfile::tempdir().unwrap();
+        let layout = DataLayout::new(tmp.path());
+        create_private_dir(&layout.permissions_dir()).unwrap();
+        let path = layout.permissions_db();
         let start = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            let opens = [(); 2].map(|()| {
+        let created = std::thread::scope(|scope| {
+            let creations = [(); 2].map(|()| {
                 scope.spawn(|| {
                     start.wait();
-                    PermissionStore::open(&DataLayout::new(tmp.path()), &settings())
+                    PermissionStore::create_at(&path, &settings())
                 })
             });
-            for opened in opens {
-                let store = opened.join().unwrap().unwrap();
-                assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
-            }
+            creations.map(|creation| creation.join().unwrap())
         });
+        assert_eq!(created.iter().filter(|made| made.is_ok()).count(), 1);
+        drop(created);
+        let store = PermissionStore::open_existing_at(&path, &settings()).unwrap();
+        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
     }
 }
 

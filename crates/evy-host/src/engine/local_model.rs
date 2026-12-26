@@ -9,6 +9,7 @@ impl Core {
         if self.model_rx.is_some() {
             return;
         }
+        self.model.report_to(self.failures_tx.clone());
         self.model.start(self.log.clone());
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
@@ -96,6 +96,138 @@ pub enum Command {
     },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
+}
+
+/// What the window asks of the task that starts EVY (`Engine::starter`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRequest {
+    /// The first try, and every one after a failure. Not taken while EVY opens or runs.
+    Start,
+    /// [`Self::Start`], after the files of this store were moved aside, so that a new one is created. A
+    /// new chat history also makes this computer a new one to my others.
+    StartFresh(StoreName),
+    /// [`Self::Start`], with this agent instead of the saved one.
+    ChooseAgent(RuntimeKind),
+    /// Taken at any time. An empty text removes the draft.
+    SaveDraft(Draft),
+}
+
+/// A database EVY keeps in its data folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreName {
+    Chat,
+    Permissions,
+}
+
+impl StoreName {
+    pub fn part(self) -> StartPart {
+        match self {
+            StoreName::Chat => StartPart::ChatStore,
+            StoreName::Permissions => StartPart::PermissionStore,
+        }
+    }
+}
+
+impl StartPart {
+    /// The store it is, if it is one.
+    pub fn store(self) -> Option<StoreName> {
+        [StoreName::Chat, StoreName::Permissions]
+            .into_iter()
+            .find(|store| store.part() == self)
+    }
+}
+
+/// Something I wrote that EVY has not taken. It is kept in the data folder, outside the stores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    /// `None`: a new chat.
+    pub conversation: Option<String>,
+    /// `None`: the text in the box. Else the id of a message I sent, until EVY takes it.
+    pub id: Option<String>,
+    pub text: String,
+}
+
+impl Draft {
+    /// Whether both are the same place for a text, so that the later one replaces the other.
+    pub fn same_place(&self, other: &Draft) -> bool {
+        self.conversation == other.conversation && self.id == other.id
+    }
+}
+
+/// Why EVY did not start, or stopped while it ran: the part that failed, its file when it has one, and
+/// the error as it was raised.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StartFailure {
+    pub part: StartPart,
+    pub path: Option<PathBuf>,
+    /// What the app says it with, when the part alone does not tell.
+    pub cause: Option<StartCause>,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartCause {
+    /// The saved agent choice is this, which names no agent.
+    UnknownAgent(String),
+    /// There is no home folder to keep EVY's data in, and no other folder was named.
+    NoHomeFolder,
+}
+
+impl StartFailure {
+    /// `error` with its causes, about `part`, which has no file.
+    pub fn new(part: StartPart, error: &anyhow::Error) -> StartFailure {
+        StartFailure {
+            part,
+            path: None,
+            cause: None,
+            error: format!("{error:#}"),
+        }
+    }
+
+    /// [`Self::new`] for a part whose file is `path`.
+    pub fn at(part: StartPart, path: &Path, error: &anyhow::Error) -> StartFailure {
+        StartFailure {
+            path: Some(path.to_owned()),
+            ..StartFailure::new(part, error)
+        }
+    }
+
+    #[must_use]
+    pub fn because(self, cause: StartCause) -> StartFailure {
+        StartFailure {
+            cause: Some(cause),
+            ..self
+        }
+    }
+}
+
+impl fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl std::error::Error for StartFailure {}
+
+/// What EVY opens as it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPart {
+    Settings,
+    /// The folder EVY keeps its files in.
+    DataFolder,
+    /// Another EVY runs on this data folder.
+    InUse,
+    ChatStore,
+    PermissionStore,
+    /// The saved runtime selection names no runtime.
+    AgentChoice,
+    Sync,
+    /// Anything else of the host.
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

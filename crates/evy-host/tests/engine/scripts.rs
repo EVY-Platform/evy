@@ -50,10 +50,15 @@ impl TestClassifier {
 
 /// A classifier that gives every step the fixture's prediction `answer`.
 pub(super) fn scripted_classifier(answer: &'static str) -> TestClassifier {
-    TestClassifier::Scripted(Arc::new(move |_inputs| {
+    TestClassifier::Scripted(same_prediction(answer))
+}
+
+/// The script of [`scripted_classifier`].
+pub(super) fn same_prediction(answer: &'static str) -> ClassifierScript {
+    Arc::new(move |_inputs| {
         let json = FX.approvals.predictions[answer].to_string();
         Box::pin(std::future::ready(Some(json)))
-    }))
+    })
 }
 
 /// A valid reading of any message that finds nothing in it: no request and no prohibition. It is the

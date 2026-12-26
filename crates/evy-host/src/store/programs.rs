@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
-use super::Store;
+use super::{Store, stored};
 use crate::deps::provider::Resolved;
 use crate::disk::path_text;
 
@@ -89,7 +89,7 @@ fn program_in(conn: &rusqlite::Connection, tool: &str) -> Result<Option<Resolved
         tool: tool.to_owned(),
         program: PathBuf::from(program),
         version,
-        source: serde_json::from_value(serde_json::Value::String(source))
+        source: stored(&serde_json::Value::String(source).to_string())
             .with_context(|| format!("who installed {tool}"))?,
     }))
 }

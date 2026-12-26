@@ -68,7 +68,7 @@ impl Host {
 }
 
 /// A host whose Pi is held at the end of a reply, and that reply's chat.
-async fn working(opts: Opts) -> (HostFixture, Host, String) {
+pub(super) async fn working(opts: Opts) -> (HostFixture, Host, String) {
     let (fixture, mut host) = approval_host(opts).await;
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
@@ -495,15 +495,16 @@ async fn a_message_that_cannot_be_saved_comes_back() {
     };
     assert_eq!(event, refused);
     assert_eq!(host.snap().waiting, []);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
     drop(fault);
-    host.shutdown().await;
     fixture.assert_intact();
 }
 
 /// Going on would run a message twice, or one I took back: the host stops, and the next start has
 /// the line as it was saved.
 #[tokio::test]
-async fn a_line_that_cannot_be_saved_stops_the_host() {
+async fn a_waiting_line_that_cannot_be_saved_shows_the_start_screen() {
     for write in [Write::Update, Write::Delete] {
         let (fixture, mut host, chat) = working(Opts::default()).await;
         let next = message(&chat, &FX.prompts.probe);
@@ -517,8 +518,9 @@ async fn a_line_that_cannot_be_saved_stops_the_host() {
             },
             _ => Command::CancelTurn,
         });
-        host.wait_done().await;
-        host.wait_logged(faults::MESSAGE).await;
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
         assert_eq!(fixture.fakes.pi.prompted().len(), 1, "{write:?}");
         drop((fault, host));
 
@@ -528,5 +530,40 @@ async fn a_line_that_cannot_be_saved_stops_the_host() {
         host.echoes_next(&next).await;
         host.shutdown().await;
         fixture.assert_intact();
+    }
+}
+
+/// Nothing of a turn that cannot be saved is kept. The message that started it comes back to me, unless
+/// the line still has it: then the next start runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_cannot_be_saved_stops_evy() {
+    for waited in [false, true] {
+        let (fixture, mut host, chat) = working(Opts::default()).await;
+        let mut waiting = Vec::new();
+        if waited {
+            let next = message(&chat, &FX.prompts.long);
+            host.send_message(&next);
+            host.wait_line(&[&next]).await;
+            assert!(host.stop(&chat).await.cancelled);
+            host.wait_started().await;
+            waiting.push(next);
+        }
+        let db = store_file(&fixture, StartPart::ChatStore);
+        let fault = WriteFault::on(&db, "turns", &[Write::Insert]);
+        fixture.fakes.pi.release_turns().unwrap();
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+        let back = (host.seen.iter()).filter_map(|event| match event {
+            Event::PromptRefused { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        let expected: &[&str] = if waited { &[] } else { &[&FX.prompts.long] };
+        assert_eq!(back.collect::<Vec<_>>(), expected);
+        assert!(host.turn_ids(&chat).is_empty());
+        drop((fault, host));
+
+        let host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+        assert_eq!(host.snap().waiting, waiting);
     }
 }

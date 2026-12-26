@@ -22,7 +22,9 @@ mod history;
 mod hooks;
 pub(crate) mod intent;
 mod launched;
+mod local_file;
 mod local_model;
+mod opening;
 pub(crate) mod operations;
 mod parts;
 mod peers;
@@ -63,14 +65,14 @@ pub use records::{AuditRecord, PermissionRecords};
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
@@ -80,16 +82,17 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::TurnEvent;
-use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
+use crate::api::{
+    Command, Commands, Event, HistoryRequest, HostSnapshot, StartFailure, StartPart, StoreName,
+};
 use crate::channel;
-use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
-use crate::deps;
-use crate::host_rank::{self, HostRankSample};
+use crate::config::{Component, HostConfig};
+use crate::host_rank::HostRankSample;
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime};
-use crate::store::{Store, settings_keys};
+use crate::store::{Store, database_failed};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
@@ -108,9 +111,10 @@ pub(crate) fn force_contracts() {
     classifier::force_contracts();
 }
 
+use data_folder::Folder;
 use history::HistoryWorker;
 use parts::ClassifierSource;
-use peers::PeerBook;
+use peers::{PeerBook, Unchanged};
 use scheduler::Scheduler;
 use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Preparation, Runtime, StartReason};
@@ -136,239 +140,6 @@ pub struct EngineHandle {
 
 #[derive(Debug)]
 pub struct Engine;
-
-impl Engine {
-    /// Start with the real parts: `PiAdapter::new(&config)`,
-    /// `HermesAdapter::new(&config)`, `OllamaManager::for_host(..)`,
-    /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
-    ///
-    /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
-    /// everything after that is reported through events and the snapshot. Must be called inside a
-    /// tokio runtime (it spawns the engine loop).
-    pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        let parts = |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
-            Ok((EngineParts::real(config, tools, store)?, ()))
-        };
-        start_inner(config, parts).map(|(handle, ())| handle)
-    }
-
-    /// [`Self::start`], with what a test reads of the engine.
-    #[cfg(feature = "test-support")]
-    pub fn start_observed(config: HostConfig) -> Result<(EngineHandle, Observed)> {
-        observed(config, EngineParts::without_tools)
-    }
-
-    /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
-    /// between the engine and a real runtime, such as one that breaks the runtime's hook.
-    #[cfg(feature = "test-support")]
-    pub fn start_observed_wrapped(
-        config: HostConfig,
-        wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
-    ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools, store| {
-            let mut parts = EngineParts::without_tools(config, tools, store)?;
-            parts.adapters = (parts.adapters.into_iter())
-                .map(|(kind, adapter)| (kind, wrap(adapter)))
-                .collect();
-            Ok(parts)
-        })
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn start_observed_as(
-        config: HostConfig,
-        owner: &deps::environment::HostEnvironment,
-    ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools, store| {
-            EngineParts::for_owner(config, tools, store, owner)
-        })
-    }
-
-    pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _, _| Ok((parts, ()))).map(|(handle, ())| handle)
-    }
-
-    /// [`Self::start_with`], with what a test reads of the engine.
-    #[cfg(feature = "test-support")]
-    pub fn start_with_observed(
-        config: HostConfig,
-        parts: EngineParts,
-    ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |_, _, _| Ok(parts))
-    }
-}
-
-#[cfg(feature = "test-support")]
-fn observed(
-    config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
-) -> Result<(EngineHandle, Observed)> {
-    start_inner(config, |config, tools, store| {
-        let mut parts = make_parts(config, tools, store)?;
-        let (projected, inputs) = mpsc::unbounded_channel();
-        parts.hooks.projected = Some(projected);
-        Ok((parts, Observed::of(store, tools, inputs)))
-    })
-}
-
-fn saved_runtime(store: &Store) -> Result<Option<RuntimeKind>> {
-    let key = settings_keys::selected_runtime();
-    let Some(word) = store.get_setting(key)? else {
-        return Ok(None);
-    };
-    let kind = RuntimeKind::from_word(&word)
-        .with_context(|| format!("the saved setting {key} is {word:?}, which names no runtime"))?;
-    Ok(Some(kind))
-}
-
-/// Starts the engine on the parts `make_parts` builds, and returns what else it built.
-///
-/// In order: validate the configuration, take the lock, open the store, load or create the secret
-/// key. The rest of the start is [`Core::startup`], on the loop's task.
-fn start_inner<T>(
-    mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
-) -> Result<(EngineHandle, T)> {
-    let rt = tokio::runtime::Handle::try_current()
-        .context("the engine must be started inside a tokio runtime")?;
-    // Reject an invalid configuration before creating directories, opening the database,
-    // binding listeners or launching anything.
-    config.validate()?;
-    deps::registry()?;
-    let layout = data_folder::create(&mut config)?;
-    let lock = layout.lock()?;
-    let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
-    let saved = saved_runtime(&store)?;
-    let secret_key = layout.load_or_create_secret_key()?;
-    let host_id = host_id_of(&secret_key);
-    let (log, log_rx) = LogSink::channel();
-    let (tool_server, tool_requests, permission_requests) =
-        ToolServer::start(&config.settings, log.clone())
-            .context("starting the host tool server")?;
-    let (parts, extra) = make_parts(&config, &tool_server, &store)?;
-    let clock = parts.clock.clone();
-    tool_server.keep_time(move || clock.now());
-    for kind in RuntimeKind::ALL {
-        if !parts.adapters.contains_key(&kind) {
-            bail!("no adapter for {kind}");
-        }
-    }
-
-    let selected = config
-        .runtime
-        .or(saved)
-        .unwrap_or(config.settings.host().runtime_fallback());
-
-    if let Some(kind) = config.runtime
-        && saved != Some(kind)
-        && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
-    {
-        log.warn(
-            Component::Engine,
-            format!("could not save the selected runtime: {e:#}"),
-        );
-    }
-
-    let mut snap = HostSnapshot::new(&host_id, &config.name, &config.data_dir, selected);
-    snap.model = crate::api::ModelStatus::for_settings(&config.settings);
-    snap.runtime.description = Some(parts.adapters[&selected].describe());
-    snap.counts = store.counts().context("counting the saved chats")?;
-    snap.cursors = store.cursors().context("reading the sync cursors")?;
-    let mut waiting =
-        WaitingLine::open(store.clone(), config.settings.engine().limits.max_waiting)?;
-    snap.waiting = waiting.changed().unwrap_or_default();
-    let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
-    let (commands_tx, commands) = mpsc::unbounded_channel();
-    let (events, events_rx) = mpsc::unbounded_channel();
-    let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
-    let (done_tx, done_rx) = oneshot::channel();
-    let host_log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(layout.host_log())
-        .with_context(|| format!("opening {}", layout.host_log().display()))?;
-    let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms())?;
-    // Serves saved chats from now on, while startup below runs.
-    let (history_tx, history_rx) = mpsc::unbounded_channel();
-    let gate = parts.hooks.history_gate.clone();
-    let history = HistoryWorker::start(store.clone(), &permissions, gate, history_rx, log.clone());
-    let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
-    let first_check = config.settings.engine().tool_updates.first_check_after;
-    let first_check = parts.clock.now() + first_check;
-    let tools = Tools::new(parts.tools, &store.tool_updates()?, first_check);
-    let mut tasks = JoinSet::new();
-    let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
-        rank,
-        ..Default::default()
-    }));
-    if parts.hooks.host_rank.is_none() {
-        tasks.spawn(host_rank::monitor(
-            config.settings.engine().host_rank.clone(),
-            rank_tx,
-        ));
-    }
-    let peers = PeerBook::new(store.clone(), host_id.clone(), &config);
-    let core = Core {
-        host_rank,
-        host_id,
-        config,
-        store_feed: store.subscribe(),
-        store: store.clone(),
-        adapters: parts.adapters,
-        model: parts.model,
-        peers,
-        hooks: parts.hooks,
-        clock: parts.clock,
-        lock: Some(lock),
-        log,
-        commands,
-        tasks_tx,
-        tasks_rx,
-        log_rx,
-        peers_rx: None,
-        model_rx: None,
-        events,
-        snapshot_tx,
-        snap,
-        host_log,
-        host_log_failed: false,
-        sync: None,
-        tasks,
-        last_op: 0,
-        selected,
-        kind: selected,
-        runtime: Runtime::Stopped,
-        turn: None,
-        waiting,
-        steer_reader: parts.steer,
-        switch: None,
-        restart_failures: 0,
-        closing: None,
-        stop: None,
-        commands_closed: false,
-        refresh_at: None,
-        store_changed: false,
-        context_warned: None,
-        scheduler,
-        tools,
-        tool_server,
-        tool_requests,
-        permission_requests,
-        approvals: approval::Services::new(permissions, parts.intent, parts.pages),
-        launched: None,
-        history,
-    };
-    rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx));
-
-    let handle = EngineHandle {
-        commands: Commands::new(commands_tx),
-        events: events_rx,
-        snapshot: snapshot_rx,
-        history: history_tx,
-        done: done_rx,
-    };
-    Ok((handle, extra))
-}
 
 enum TaskMsg {
     Progress {
@@ -437,6 +208,18 @@ enum TaskMsg {
     },
 }
 
+impl TaskMsg {
+    /// Why work that uses the chat store failed.
+    fn error(&self) -> Option<&anyhow::Error> {
+        match self {
+            TaskMsg::Started { result, .. } => result.as_ref().err(),
+            TaskMsg::SwitchPrepared { result, .. } => result.as_ref().err(),
+            TaskMsg::Session { result, .. } => result.as_ref().err().map(|failed| &failed.error),
+            _ => None,
+        }
+    }
+}
+
 enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
@@ -453,6 +236,8 @@ enum Input {
     },
     StoreChanged,
     Log(LogLine),
+    /// From a part that works beside the loop.
+    Failed(StartFailure),
     /// `false`: the watch's sender is gone.
     Peers(bool),
     Model(bool),
@@ -462,6 +247,8 @@ enum Input {
 enum Exit {
     Shutdown,
     Abort(&'static str),
+    /// A required part failed: the start screen says so.
+    Failed(StartFailure),
 }
 
 pub(crate) struct Core {
@@ -474,10 +261,12 @@ pub(crate) struct Core {
     peers: PeerBook,
     hooks: EngineHooks,
     clock: Clock,
-    lock: Option<HostLock>,
+    folder: Arc<Folder>,
     log: LogSink,
 
     commands: mpsc::UnboundedReceiver<Command>,
+    failures_tx: mpsc::UnboundedSender<StartFailure>,
+    failures: mpsc::UnboundedReceiver<StartFailure>,
     tasks_tx: mpsc::UnboundedSender<TaskMsg>,
     tasks_rx: mpsc::UnboundedReceiver<TaskMsg>,
     store_feed: broadcast::Receiver<Record>,
@@ -511,8 +300,8 @@ pub(crate) struct Core {
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
-    /// A required part failed while an input was handled: the loop ends with this.
-    stop: Option<Exit>,
+    /// Set while an input was handled: the loop ends with this. The first one counts.
+    stop: OnceLock<Exit>,
     /// Every sender was dropped after `Shutdown`: nothing more can arrive.
     commands_closed: bool,
     refresh_at: Option<Instant>,
@@ -539,34 +328,41 @@ impl Core {
         sync: SyncConfig,
         classifier: ClassifierSource,
         done: oneshot::Sender<()>,
+        ended: oneshot::Sender<Option<StartFailure>>,
     ) {
         self.startup(key, sync, classifier).await;
         let exit = loop {
-            self.reap_tasks();
-            self.publish();
-            let input = self.next_input().await;
-            // A question whose deadline passed is retired before any input can answer it.
-            self.expire_approvals();
-            if let Some(exit) = self.handle(input) {
-                break exit;
-            }
-            self.continue_switch();
-            self.steer_next();
-            self.start_waiting();
-            self.start_tool_work();
             if let Some(exit) = self.stop.take() {
                 break exit;
             }
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
             }
+            self.reap_tasks();
+            self.publish();
+            let input = self.next_input().await;
+            // A question whose deadline passed is retired before any input can answer it.
+            self.expire_approvals();
+            if let Some(exit) = self.handle(input) {
+                self.end(exit);
+            }
+            if self.stop.get().is_none() {
+                self.continue_switch();
+                self.steer_next();
+                self.start_waiting();
+                self.start_tool_work();
+            }
         };
         self.history.signal_stop();
-        match exit {
+        let failure = match exit {
             Exit::Shutdown => self.shutdown().await,
             Exit::Abort(why) => self.abort(why).await,
-        }
+            Exit::Failed(failure) => self.fail(failure).await,
+        };
+        // Whoever waits for the end may open the stores next: these are closed by then.
+        drop(self);
         channel::answer(done, ());
+        channel::answer(ended, failure);
     }
 
     /// Starts sync, cleans up after both adapters, then prepares and starts the saved runtime.
@@ -582,31 +378,10 @@ impl Core {
             ),
         );
 
-        match SyncService::start(key, self.store.clone(), sync, self.log.clone()).await {
-            Ok(sync) => {
-                self.peers.open(&sync, &self.log);
-                let addrs = sync.bound_addrs();
-                if !addrs.is_empty() {
-                    let mut text = String::new();
-                    for a in &addrs {
-                        text.extend([a.to_string().as_str(), "\n"]);
-                    }
-                    let path = self.config.layout().sync_addr();
-                    if let Err(e) = std::fs::write(&path, text) {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("writing {}: {e}", path.display()),
-                        );
-                    }
-                }
-                let mut peers = sync.peers();
-                self.snap.peers.clone_from(&peers.borrow_and_update());
-                self.peers_rx = Some(peers);
-                self.sync = Some(sync);
-            }
-            Err(e) => self
-                .log
-                .error(Component::Engine, format!("sync could not start: {e:#}")),
+        self.folder.log_holds(&self.log);
+
+        if let Err(failure) = self.start_sync(key, sync).await {
+            return self.end(Exit::Failed(failure));
         }
 
         for kind in RuntimeKind::ALL {
@@ -630,7 +405,9 @@ impl Core {
             }
         }
 
-        self.refresh_grants();
+        if !self.refresh_grants() {
+            return;
+        }
         self.start_classifier(&classifier);
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
@@ -643,6 +420,31 @@ impl Core {
         self.recover_schedules();
     }
 
+    async fn start_sync(&mut self, key: SecretKey, sync: SyncConfig) -> Result<(), StartFailure> {
+        let sync = SyncService::start(key, self.store.clone(), sync, self.log.clone())
+            .await
+            .map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
+        sync.report_to(self.failures_tx.clone());
+        (self.peers.allow_all(&sync)).map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
+        let addrs = sync.bound_addrs();
+        let mut peers = (self.hooks.sync_status.clone()).unwrap_or_else(|| sync.peers());
+        self.snap.peers.clone_from(&peers.borrow_and_update());
+        self.peers_rx = Some(peers);
+        self.sync = Some(sync);
+        if addrs.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for addr in &addrs {
+            text.extend([addr.to_string().as_str(), "\n"]);
+        }
+        let path = self.config.layout().sync_addr();
+        std::fs::write(&path, text).map_err(|e| {
+            let error = anyhow::Error::new(e).context("writing the sync addresses");
+            StartFailure::at(StartPart::DataFolder, &path, &error)
+        })
+    }
+
     async fn next_input(&mut self) -> Input {
         let conn = self.conn().cloned();
         let deadline = self.next_deadline();
@@ -653,6 +455,7 @@ impl Core {
         tokio::select! {
             biased;
             cmd = self.commands.recv(), if !self.commands_closed => Input::Command(cmd),
+            Some(failure) = self.failures.recv() => Input::Failed(failure),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
             () = check_left(waiting) => Input::CheckLeft,
@@ -677,8 +480,10 @@ impl Core {
             Input::Tool(Some(request)) => self.on_tool_request(request),
             Input::Permission(Some(request)) => self.on_permission(request),
             Input::Tool(None) | Input::Permission(None) => {
-                return Some(Exit::Abort("the tool server stopped"));
+                let error = anyhow!("the tool server stopped");
+                return Some(Exit::Failed(StartFailure::new(StartPart::Host, &error)));
             }
+            Input::Failed(failure) => return Some(Exit::Failed(failure)),
             Input::CheckLeft => self.on_check_left(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
@@ -686,11 +491,10 @@ impl Core {
                 self.schedule_refresh();
             }
             Input::Log(line) => self.on_log(line),
-            Input::Peers(ok) => {
-                if !ok {
-                    self.peers_rx = None;
-                }
-                self.schedule_refresh();
+            Input::Peers(true) => self.schedule_refresh(),
+            Input::Peers(false) => {
+                let error = anyhow!("sync stopped");
+                return Some(Exit::Failed(StartFailure::new(StartPart::Sync, &error)));
             }
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {
@@ -732,6 +536,9 @@ impl Core {
     }
 
     fn on_task(&mut self, msg: TaskMsg) {
+        if let Some(error) = msg.error().filter(|error| database_failed(error)) {
+            return self.store_failed(StoreName::Chat, error);
+        }
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
@@ -931,20 +738,13 @@ impl Core {
         if std::mem::take(&mut self.store_changed) {
             self.emit(Event::StoreChanged);
         }
-        // The last values stay shown when the store cannot be read.
-        match self.store.counts() {
+        match self.store.counts().context("counting the saved chats") {
             Ok(counts) => self.snap.counts = counts,
-            Err(e) => (self.log).warn(
-                Component::Engine,
-                format!("counting the saved chats: {e:#}"),
-            ),
+            Err(e) => self.store_failed(StoreName::Chat, &e),
         }
-        match self.store.cursors() {
+        match self.store.cursors().context("reading the sync cursors") {
             Ok(cursors) => self.snap.cursors = cursors,
-            Err(e) => (self.log).warn(
-                Component::Engine,
-                format!("reading the sync cursors: {e:#}"),
-            ),
+            Err(e) => self.store_failed(StoreName::Chat, &e),
         }
         if let Some(rx) = &mut self.peers_rx {
             self.snap.peers.clone_from(&rx.borrow_and_update());
@@ -976,26 +776,27 @@ impl Core {
 
     fn add_peer(&mut self, id: &str) {
         let id = id.trim();
-        match self.peers.add(id, self.sync.as_ref()) {
-            Ok(()) => self
-                .log
-                .info(Component::Engine, format!("peer {} added", short_id(id))),
-            Err(e) => self
-                .log
-                .warn(Component::Engine, format!("peer not added: {e:#}")),
-        }
-        self.schedule_refresh();
+        let added = self.peers.add(id, self.sync.as_ref());
+        self.on_peer_changed(id, "added", added);
     }
 
     fn remove_peer(&mut self, id: &str) {
         let id = id.trim();
-        match self.peers.remove(id, self.sync.as_ref()) {
-            Ok(()) => self
-                .log
-                .info(Component::Engine, format!("peer {} removed", short_id(id))),
-            Err(e) => self
-                .log
-                .warn(Component::Engine, format!("peer not removed: {e:#}")),
+        let removed = self.peers.remove(id, self.sync.as_ref());
+        self.on_peer_changed(id, "removed", removed);
+    }
+
+    fn on_peer_changed(&mut self, id: &str, done: &str, changed: Result<(), Unchanged>) {
+        match changed {
+            Ok(()) => {
+                let line = format!("peer {} {done}", short_id(id));
+                self.log.info(Component::Engine, line);
+            }
+            Err(Unchanged::Refused(e)) => {
+                let line = format!("peer not {done}: {e:#}");
+                self.log.warn(Component::Engine, line);
+            }
+            Err(Unchanged::Failed(failure)) => self.end(Exit::Failed(failure)),
         }
         self.schedule_refresh();
     }

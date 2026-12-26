@@ -31,7 +31,7 @@ pub(crate) static DEV: LazyLock<DevResource> =
 pub(crate) struct HostResource {
     pub name: String,
     pub data_dir: DataDirResource,
-    pub runtime_fallback: RuntimeKind,
+    pub default_runtime: RuntimeKind,
     /// The native tool groups each managed runtime may use, each call checked by EVY. `browser` is
     /// required.
     pub native_tools:
@@ -62,7 +62,6 @@ pub(crate) struct DiscoveryResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DataDirResource {
-    pub home_fallback: String,
     pub relative_to_home: evy_contracts::os::PerOs<String>,
     /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
     /// EVY directory.

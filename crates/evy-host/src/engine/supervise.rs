@@ -24,9 +24,9 @@ use tokio::time::Instant;
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::TurnEnd;
-use super::{Core, Exit, TaskMsg};
+use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::{OtherModel, RuntimeState};
+use crate::api::{OtherModel, RuntimeState, StoreName};
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::deps::installs::MESSAGES;
@@ -36,7 +36,7 @@ use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime, profiles};
-use crate::store::{Store, settings_keys};
+use crate::store::{Store, database_failed, settings_keys};
 
 pub(super) enum Runtime {
     Stopped,
@@ -396,7 +396,12 @@ impl Core {
         };
         match why() {
             Ok(why) => why.map(anyhow::Error::msg),
-            Err(e) => Some(e.context(unfit.to_string())),
+            Err(e) => {
+                if database_failed(&e) {
+                    self.store_failed(StoreName::Chat, &e);
+                }
+                Some(e.context(unfit.to_string()))
+            }
         }
     }
 
@@ -431,11 +436,10 @@ impl Core {
 
     /// The runtime runs, so its install fits. Stops the host if that cannot be saved: a later
     /// repair would not be made.
-    fn forget_reinstall(&mut self) {
+    fn forget_reinstall(&self) {
         let key = settings_keys::reinstalled(self.kind);
         if let Err(e) = self.store.remove_setting(&key) {
-            self.log.error(Component::Engine, format!("{e:#}"));
-            self.stop = Some(Exit::Abort("a finished reinstall could not be saved"));
+            self.store_failed(StoreName::Chat, &e);
         }
     }
 
@@ -463,9 +467,8 @@ impl Core {
                 ),
             ),
             Err(e) => {
-                let error = format!("recording the {kind} model identity: {e:#}");
-                self.log.error(Component::Engine, error);
-                self.stop = Some(Exit::Abort("the agent's model could not be saved"));
+                let error = e.context(format!("recording the {kind} model identity"));
+                self.store_failed(StoreName::Chat, &error);
             }
         }
         let evys = profiles::binding(kind, self.config.settings.model());
@@ -743,7 +746,7 @@ pub(super) async fn prepare(
         .map(|_| channel::tell(tasks, TaskMsg::Programs))
         .and_then(|()| end_reinstall(target, store));
     match (prepared, saved) {
-        (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),
+        (Err(failed), Err(unsaved)) => Err(unsaved.context(format!("{failed:#}"))),
         (prepared, saved) => prepared.and(saved),
     }
 }

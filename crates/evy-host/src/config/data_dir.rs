@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
@@ -17,6 +17,7 @@ struct LayoutNames {
     lock: &'static str,
     secret_key: &'static str,
     db: &'static str,
+    local_file: &'static str,
     sync_addr: &'static str,
     logs: &'static str,
     host_log: &'static str,
@@ -37,6 +38,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     lock: "host.lock",
     secret_key: "secret.key",
     db: "evy.db",
+    local_file: "local.json",
     sync_addr: "sync.addr",
     logs: "logs",
     host_log: "host.log",
@@ -59,6 +61,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// host.lock                     single-process lock
 /// secret.key                    Iroh secret key, 32 raw bytes hex-encoded, mode 0600
 /// evy.db                        SQLite
+/// local.json                    what must be readable without the stores: my drafts and my stops
 /// sync.addr                     bound sync socket addresses (written by the engine)
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
@@ -109,6 +112,11 @@ impl DataLayout {
 
     pub fn db(&self) -> PathBuf {
         self.root.join(LAYOUT.db)
+    }
+
+    /// `local.json`: read and written while the lock is held.
+    pub fn local_file(&self) -> PathBuf {
+        self.root.join(LAYOUT.local_file)
     }
 
     pub fn sync_addr(&self) -> PathBuf {
@@ -221,6 +229,22 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Another holder has the [`HostLock`] at this path.
+#[derive(Debug)]
+pub(crate) struct InUse(PathBuf);
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this data dir is in use by another EVY host ({})",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for InUse {}
+
 /// One process per data dir: an OS advisory lock on `host.lock` (`File::try_lock`), released when
 /// this value is dropped or the process dies.
 #[derive(Debug)]
@@ -247,10 +271,7 @@ impl HostLock {
                 file,
                 path: path.to_path_buf(),
             }),
-            Err(std::fs::TryLockError::WouldBlock) => bail!(
-                "this data dir is in use by another EVY host ({})",
-                path.display()
-            ),
+            Err(std::fs::TryLockError::WouldBlock) => Err(InUse(path.to_path_buf()).into()),
             Err(std::fs::TryLockError::Error(e)) => {
                 Err(e).with_context(|| format!("locking {}", path.display()))
             }

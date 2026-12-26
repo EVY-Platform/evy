@@ -26,7 +26,8 @@ use evy_contracts::{Denial, MCP, RPC, fill};
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, WaitingPrompt,
+    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, StartCause, StartFailure,
+    StartPart, WaitingPrompt,
 };
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
@@ -34,7 +35,7 @@ use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::deps::manager::ToolManager;
 use evy_host::engine::scripts::{IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
-    Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
+    Clock, ClockHand, Engine, EngineHandle, EngineHooks, EngineParts, Observed, PermissionRecords,
 };
 use evy_host::fresh::{new_id, now_ms};
 use evy_host::host_rank::HostRank;
@@ -82,6 +83,8 @@ mod peers;
 mod schedules;
 #[path = "engine/scripts.rs"]
 mod scripts;
+#[path = "engine/start.rs"]
+mod start;
 #[path = "engine/steer.rs"]
 mod steer;
 #[path = "engine/switching.rs"]
@@ -92,10 +95,13 @@ mod tools;
 mod turns;
 #[path = "engine/waiting.rs"]
 mod waiting;
+use history::Gate;
+use peers::synced_pair;
 use scripts::{
     TestClassifier, counted_intent, neutral_intent, scripted_classifier, scripted_intent,
     scripted_pages,
 };
+use start::store_file;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -589,7 +595,7 @@ impl Host {
         Host::try_start(dir, fakes, opts).expect("engine start")
     }
 
-    fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> anyhow::Result<Host> {
+    fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> Result<Host, StartFailure> {
         let mut config = HostConfig::new(opts.name, dir, idle_target(dir));
         if let Some(settings) = opts.settings {
             config = config.with_settings(settings);
@@ -610,8 +616,12 @@ impl Host {
         parts.tools = opts.tools;
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
-        let (handle, observed) = Engine::start_with_observed(config, parts)?;
-        Ok(Host {
+        let started = Engine::start_with_observed(config, parts)?;
+        Ok(Host::of(started, hand))
+    }
+
+    fn of((handle, observed): (EngineHandle, Observed), clock: ClockHand) -> Host {
+        Host {
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -621,16 +631,16 @@ impl Host {
             history: Some(handle.history),
             store: observed.store.clone(),
             observed,
-            clock: hand,
+            clock,
             done: Some(handle.done),
-        })
+        }
     }
 
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
         let kind = opts.runtime.unwrap_or(
             evy_host::config::Settings::defaults()
                 .host()
-                .runtime_fallback(),
+                .default_runtime(),
         );
         let mut host = Host::start(dir, fakes, opts);
         host.wait_ready(kind).await;
@@ -978,56 +988,8 @@ async fn answered<T>(
         .unwrap_or_else(|_| panic!("no answer for {what} within {:?}", TIMING.timeout()))
 }
 
-/// A gate that holds each arrival until the test releases it, one per message.
-struct Gate {
-    release: std::sync::mpsc::Sender<()>,
-    arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
-    gate: evy_host::engine::Gate,
-}
-
-impl Gate {
-    fn new() -> Gate {
-        let (release, held) = std::sync::mpsc::channel();
-        let (arrived, arrivals) = mpsc::unbounded_channel();
-        Gate {
-            release,
-            arrived: tokio::sync::Mutex::new(arrivals),
-            gate: evy_host::engine::Gate {
-                arrived,
-                release: Arc::new(Mutex::new(held)),
-            },
-        }
-    }
-
-    fn hooks(&self) -> EngineHooks {
-        EngineHooks {
-            history_gate: Some(self.gate.clone()),
-            ..EngineHooks::default()
-        }
-    }
-
-    /// Waits until the next arrival is held at the gate.
-    async fn wait_held(&self) {
-        timeout(TIMING.timeout(), self.arrived.lock().await.recv())
-            .await
-            .expect("nothing reached the gate")
-            .expect("the engine dropped the gate");
-    }
-
-    fn release_one(&self) {
-        self.release.send(()).expect("the engine dropped the gate");
-    }
-}
-
 fn key_id(dir: &Path) -> String {
     host_id(&DataLayout::new(dir).load_or_create_secret_key().unwrap())
-}
-
-fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
-    let text = std::fs::read_to_string(DataLayout::new(dir).sync_addr()).expect("sync.addr");
-    let addrs: Vec<SocketAddr> = text.lines().map(|l| l.parse().unwrap()).collect();
-    assert!(!addrs.is_empty(), "no sync address in {}", dir.display());
-    addrs
 }
 
 /// The stopped host no longer holds its data dir. Tests share one process: a child that another
@@ -1078,61 +1040,6 @@ fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
         })
         .unwrap();
     assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
-}
-
-/// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
-async fn synced_pair(
-    tmp: &Path,
-    rank_a: Option<HostRank>,
-    rank_b: Option<HostRank>,
-) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
-    let [host_1, host_2] = &FX.layout.pair_hosts;
-    let (mut dir_a, mut dir_b) = (tmp.join(host_1), tmp.join(host_2));
-    if key_id(&dir_b) > key_id(&dir_a) {
-        std::mem::swap(&mut dir_a, &mut dir_b);
-    }
-    let (id_a, id_b) = (key_id(&dir_a), key_id(&dir_b));
-    assert!(id_b < id_a);
-    let [fake_a, fake_b] = &FX.layout.pair_fakes;
-    let (fakes_a, fakes_b) = (Fakes::new(&tmp.join(fake_a)), Fakes::new(&tmp.join(fake_b)));
-
-    let a = Host::ready(
-        &dir_a,
-        &fakes_a,
-        Opts {
-            peers: vec![id_b.clone()],
-            hooks: EngineHooks {
-                host_rank: rank_a,
-                ..EngineHooks::default()
-            },
-            ..Opts::synced(&FX.hosts.a)
-        },
-    )
-    .await;
-    let addrs = read_sync_addrs(&dir_a);
-
-    let mut b = Host::ready(
-        &dir_b,
-        &fakes_b,
-        Opts {
-            runtime: Some(RuntimeKind::Hermes),
-            peers: vec![id_a.clone()],
-            peer_addrs: BTreeMap::from([(id_a.clone(), addrs)]),
-            hooks: EngineHooks {
-                host_rank: rank_b,
-                ..EngineHooks::default()
-            },
-            ..Opts::synced(&FX.hosts.b)
-        },
-    )
-    .await;
-    b.wait_snap("B connected to A", |s| {
-        s.peers
-            .iter()
-            .any(|p| p.id == id_a && p.state == PeerState::Connected)
-    })
-    .await;
-    (a, b, fakes_a, fakes_b, dir_a, dir_b)
 }
 
 fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {

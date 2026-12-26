@@ -15,7 +15,7 @@ use super::supervise::{prepare, unfit_install};
 use super::switch_state::{Held, Switch};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::acp::UnfitInstall;
-use crate::api::SwitchStep;
+use crate::api::{StoreName, SwitchStep};
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
 use crate::store::settings_keys;
@@ -180,7 +180,7 @@ impl Core {
     }
 
     /// Commit: saves the selection. The runtime is then `Ready` and takes prompts again. A failed
-    /// start or a failed save rolls back.
+    /// start or a failed save rolls back, and a failed save also stops EVY.
     pub(super) fn on_switch_started(&mut self, result: Result<StartedRuntime>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -198,13 +198,10 @@ impl Core {
             .store
             .set_setting(settings_keys::selected_runtime(), to.as_str())
         {
-            self.log.error(
-                Component::Engine,
-                format!("saving the runtime selection failed: {e:#}"),
-            );
+            let e = e.context("saving the selection");
             let conn = std::sync::Arc::new(started.conn);
-            self.roll_back(Some(conn), format!("saving the selection: {e:#}"));
-            return;
+            self.roll_back(Some(conn), format!("{e:#}"));
+            return self.store_failed(StoreName::Chat, &e);
         }
         let from = s.from;
         self.selected = to;

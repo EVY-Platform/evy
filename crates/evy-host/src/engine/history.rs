@@ -2,7 +2,8 @@
 //! store, off both the engine loop and the UI thread.
 //!
 //! - Requests are served one at a time, each read on a blocking thread. A request nobody waits
-//!   for is skipped. A failed read is logged in full and answered with a plain message.
+//!   for is skipped. A failed read is answered with a plain message and reported to the engine, which
+//!   stops: the store is not usable.
 //! - Stop wins over waiting requests, which are refused by the closed reply channel. A read
 //!   already running is awaited: the engine must not release its lock while one uses the
 //!   database. If every history sender is dropped first, only the worker ends.
@@ -18,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::api::{HistoryRequest, Reply};
+use crate::api::{HistoryRequest, Reply, StartFailure, StoreName};
 use crate::channel;
 use crate::config::Component;
 use crate::log::LogSink;
@@ -69,6 +70,7 @@ impl HistoryWorker {
         permissions: &PermissionStore,
         gate: Option<Gate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
+        failures: mpsc::UnboundedSender<StartFailure>,
         log: LogSink,
     ) -> Self {
         let stop = CancellationToken::new();
@@ -77,14 +79,13 @@ impl HistoryWorker {
             timeout: permissions.settings().busy_timeout,
             limit: permissions.settings().limits.history_rows,
         };
-        let task = tokio::spawn(run(
+        let reader = Reader {
             store,
-            gate,
-            requests,
-            stop.clone(),
-            log.clone(),
             permissions,
-        ));
+            gate,
+            failures,
+        };
+        let task = tokio::spawn(reader.run(requests, stop.clone()));
         HistoryWorker {
             stop: Some(stop.drop_guard()),
             task: Some(task),
@@ -111,100 +112,90 @@ impl HistoryWorker {
     }
 }
 
-async fn run(
+/// What the worker's task reads with.
+struct Reader {
     store: Arc<Store>,
-    gate: Option<Gate>,
-    mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
-    stop: CancellationToken,
-    log: LogSink,
     permissions: PermissionHistory,
-) {
-    loop {
-        let request = tokio::select! {
-            biased;
-            () = stop.cancelled() => return,
-            request = requests.recv() => match request {
-                Some(request) => request,
-                None => return,
-            },
-        };
-        let (store, gate) = (store.clone(), gate.clone());
-        match request {
-            HistoryRequest::Permissions { reply } => {
-                let reader = permissions.clone();
-                answer(
-                    reply,
-                    &log,
-                    gate,
-                    "permission history".to_owned(),
-                    "EVY couldn't load what it has done.",
-                    move || {
-                        let conn = Connection::open_with_flags(
-                            &reader.path,
-                            OpenFlags::SQLITE_OPEN_READ_ONLY,
-                        )?;
-                        conn.busy_timeout(reader.timeout)?;
-                        Ok(PermissionStore::history_from(&conn, reader.limit)?)
-                    },
-                )
-                .await;
-            }
-            HistoryRequest::List { reply } => {
-                let failed = "EVY couldn't load the chat list.";
-                answer(
-                    reply,
-                    &log,
-                    gate,
-                    "the chat list".to_owned(),
-                    failed,
-                    move || store.history_summaries(),
-                )
-                .await;
-            }
-            HistoryRequest::Open {
-                conversation_id,
-                reply,
-            } => {
-                let what = format!("chat {conversation_id}");
-                let failed = "EVY couldn't load this chat.";
-                answer(reply, &log, gate, what, failed, move || {
-                    store.history(&conversation_id)
-                })
-                .await;
-            }
-        }
-    }
+    gate: Option<Gate>,
+    failures: mpsc::UnboundedSender<StartFailure>,
 }
 
-/// Answer `reply` with `read`, run on a blocking thread, unless nobody is waiting for it. A
-/// failure is logged with its details and answered with the plain `failed` message.
-async fn answer<T: Send + 'static>(
-    reply: Reply<T>,
-    log: &LogSink,
-    gate: Option<Gate>,
-    what: String,
-    failed: &str,
-    read: impl FnOnce() -> Result<T> + Send + 'static,
-) {
-    if reply.is_closed() {
-        return;
+impl Reader {
+    async fn run(
+        self,
+        mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
+        stop: CancellationToken,
+    ) {
+        loop {
+            let request = tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                request = requests.recv() => match request {
+                    Some(request) => request,
+                    None => return,
+                },
+            };
+            let store = self.store.clone();
+            match request {
+                HistoryRequest::Permissions { reply } => {
+                    let reader = self.permissions.clone();
+                    let failed = "EVY couldn't load what it has done.";
+                    let read = move || {
+                        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+                        let conn = Connection::open_with_flags(&reader.path, flags)?;
+                        conn.busy_timeout(reader.timeout)?;
+                        Ok(PermissionStore::history_from(&conn, reader.limit)?)
+                    };
+                    self.answer(reply, StoreName::Permissions, failed, read)
+                        .await;
+                }
+                HistoryRequest::List { reply } => {
+                    let failed = "EVY couldn't load the chat list.";
+                    let read = move || store.history_summaries();
+                    self.answer(reply, StoreName::Chat, failed, read).await;
+                }
+                HistoryRequest::Open {
+                    conversation_id,
+                    reply,
+                } => {
+                    let failed = "EVY couldn't load this chat.";
+                    let read = move || store.history(&conversation_id);
+                    self.answer(reply, StoreName::Chat, failed, read).await;
+                }
+            }
+        }
     }
-    let gated = move || {
-        if let Some(gate) = gate {
-            gate.pass();
+
+    /// Answer `reply` with `read`, run on a blocking thread, unless nobody is waiting for it. A
+    /// failure is answered with the plain `failed` message, and the engine is told which store it was.
+    async fn answer<T: Send + 'static>(
+        &self,
+        reply: Reply<T>,
+        name: StoreName,
+        failed: &str,
+        read: impl FnOnce() -> Result<T> + Send + 'static,
+    ) {
+        if reply.is_closed() {
+            return;
         }
-        read()
-    };
-    let result = match tokio::task::spawn_blocking(gated).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => {
-            log.warn(Component::Engine, format!("reading {what}: {e:#}"));
-            Err(failed.to_owned())
-        }
-        Err(e) => {
-            log.error(Component::Engine, format!("reading {what} failed: {e}"));
-            Err(failed.to_owned())
-        }
-    };
-    channel::answer(reply, result);
+        let gate = self.gate.clone();
+        let gated = move || {
+            if let Some(gate) = gate {
+                gate.pass();
+            }
+            read()
+        };
+        let read = tokio::task::spawn_blocking(gated).await;
+        let read = read.map_err(anyhow::Error::from).flatten();
+        let result = read.map_err(|error| {
+            let path = match name {
+                StoreName::Chat => self.store.path(),
+                StoreName::Permissions => &self.permissions.path,
+            };
+            let error = error.context("reading the history");
+            channel::tell(&self.failures, StartFailure::at(name.part(), path, &error));
+            failed.to_owned()
+        });
+        channel::answer(reply, result);
+    }
 }

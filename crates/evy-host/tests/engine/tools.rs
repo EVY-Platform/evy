@@ -8,6 +8,7 @@ use evy_host::deps::fake::{FakeFailure, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
+use super::start::store_file;
 use super::*;
 
 const OLD: &str = "1.0.0";
@@ -450,6 +451,41 @@ async fn a_version_that_cannot_be_looked_up_is_shown_until_it_can() {
     assert_eq!(view(&snap, "node").failure, None);
     assert_eq!(view(&snap, "node").update, UpdateState::UpToDate);
     host.shutdown().await;
+}
+
+/// What a check learned, and where an updated tool is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_known_of_the_tools_that_cannot_be_saved_stops_evy() {
+    for table in ["tool_updates", "installed_programs"] {
+        let computer = Computer::new();
+        computer.tool("node").publish(NEW);
+        let mut host = computer.start().await;
+        let db = store_file(&computer.host, StartPart::ChatStore);
+        let _fault = WriteFault::on(&db, table, &[Write::Insert]);
+        host.first_check();
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert_eq!(failure.path, Some(db));
+    }
+}
+
+/// A path the store cannot hold is a failure of that tool. The chat store works, so EVY goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_whose_place_cannot_be_saved_is_shown_as_failed() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let computer = Computer::new();
+    let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/fake/\xff/hermes"));
+    computer.hermes().move_to(odd.clone());
+    let mut host = computer.start().await;
+    let failure = host.failed("hermes").await.failure.unwrap();
+    assert!(failure.contains("not valid UTF-8"), "{failure}");
+    host.wait_logged("saving where hermes is: ").await;
+    let saved = |tool| host.store.installed_program(tool).unwrap();
+    assert_eq!(saved("node"), computer.tool("node").program());
+    assert_eq!(saved("hermes"), None);
+    host.plant().await;
+    host.shutdown().await;
+    assert_eq!(host.observed.failure().await, None);
 }
 
 /// Whether or not the preparation succeeded: it may install one program before another fails.

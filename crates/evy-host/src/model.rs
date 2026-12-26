@@ -15,7 +15,7 @@ mod servers;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -23,11 +23,11 @@ use evy_contracts::OLLAMA;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::api::{ModelState, ModelStatus};
+use crate::api::{ModelState, ModelStatus, StartFailure};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
 use crate::deps::environment::HostEnvironment;
@@ -47,6 +47,9 @@ pub trait ModelManager: Send + Sync {
     /// and return immediately. Progress and state are published through [`ModelManager::status`].
     /// Called once, for the first runtime that accepts its settings.
     fn start(&self, log: LogSink);
+
+    /// `failures` is told when the chat store fails from now on. Called before [`ModelManager::start`].
+    fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>);
 
     /// Current status; changes are published on every state transition and `/api/ps` poll.
     fn status(&self) -> watch::Receiver<ModelStatus>;
@@ -150,6 +153,7 @@ impl ServerTool {
             installs: Installs::new(registry.label(name)?, provider, settings),
             lock: registry.install_lock(config, owner)?,
             store,
+            failures: Arc::default(),
         })
     }
 }
@@ -239,6 +243,10 @@ impl ModelManager for OllamaManager {
         }
         *lock(&self.task) = Some(self.work(log.clone()));
         *started = Some(log);
+    }
+
+    fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
+        self.tool.failures.get_or_init(|| failures);
     }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
@@ -880,6 +888,7 @@ pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
     starts: AtomicUsize,
     steps: Mutex<Vec<ModelStep>>,
+    failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
 }
 
 impl NoopModelManager {
@@ -898,6 +907,7 @@ impl NoopModelManager {
             tx: watch::Sender::new(status),
             starts: AtomicUsize::new(0),
             steps: Mutex::default(),
+            failures: OnceLock::new(),
         }
     }
 
@@ -905,6 +915,12 @@ impl NoopModelManager {
     pub fn say_version(&self, version: &str) {
         self.tx
             .send_modify(|s| s.version = Some(version.to_owned()));
+    }
+
+    /// It meets `failure` of the chat store.
+    pub fn meet(&self, failure: StartFailure) {
+        let failures = self.failures.get().expect("nobody is told");
+        crate::channel::tell(failures, failure);
     }
 
     pub fn steps(&self) -> Vec<ModelStep> {
@@ -926,6 +942,10 @@ impl Default for NoopModelManager {
 impl ModelManager for NoopModelManager {
     fn start(&self, _log: LogSink) {
         self.starts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
+        self.failures.get_or_init(|| failures);
     }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {

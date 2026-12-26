@@ -16,18 +16,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
 use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::RunState;
 use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
+use rusqlite::types::Type;
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::{
     ConversationHistory, ConversationSummary, ConversationTurn, StoreCounts, ToolView,
@@ -61,6 +64,38 @@ pub mod settings_keys {
         let prefix = &STORAGE.settings_keys.reinstalled_prefix;
         format!("{prefix}{}", kind.as_str())
     }
+}
+
+/// Reads what a row holds as JSON. One that does not read is a failure of the database.
+fn stored<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(json).map_err(|e| unreadable(e.into()))
+}
+
+/// A row holds something EVY never writes: that is a failure of the database.
+fn unreadable(error: anyhow::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, error.into())
+}
+
+/// Whether `error` came from the database, and not from something the store refuses to do.
+pub(crate) fn database_failed(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error>::is::<rusqlite::Error>)
+}
+
+/// Whether the database took a record of another computer for a wrong one, such as a second one with
+/// its id: that is no failure of the store.
+pub(crate) fn record_refused(error: &anyhow::Error) -> bool {
+    let mut causes = error
+        .chain()
+        .filter_map(<dyn std::error::Error>::downcast_ref);
+    causes.any(|cause: &rusqlite::Error| {
+        cause.sqlite_error().is_some_and(|e| {
+            e.code == ErrorCode::ConstraintViolation
+                // A trigger is not a rule about records.
+                && e.extended_code.get() != rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        })
+    })
 }
 
 /// The native session a runtime holds for a conversation (local only, never synced).
@@ -142,6 +177,37 @@ pub struct Store {
     conn: Mutex<Connection>,
     feed: broadcast::Sender<Record>,
     path: PathBuf,
+    /// Dropped last, when the connection is closed.
+    closed: DropGuard,
+}
+
+fn tables(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+}
+
+/// Whether the file at `path` is a database with something in it: not absent, not empty and not a
+/// database without tables, as an interrupted creation leaves. Fails on a damaged one.
+pub(crate) fn holds_tables(path: &Path) -> Result<bool> {
+    let looking = || format!("looking into {}", path.display());
+    if !path.try_exists().with_context(looking)? {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(path, existing_only()).with_context(looking)?;
+    Ok(tables(&conn).with_context(looking)? != 0)
+}
+
+/// Opens the database at `path`, unless it is absent or holds nothing. The file is left as it is.
+pub(crate) fn connect_existing(path: &Path) -> Result<Connection> {
+    let opening = || format!("opening {}", path.display());
+    let conn = Connection::open_with_flags(path, existing_only()).with_context(opening)?;
+    let found = tables(&conn).with_context(opening)?;
+    ensure!(found != 0, "{} holds nothing", path.display());
+    Ok(conn)
+}
+
+/// [`Connection::open`]'s flags, without the one that creates the file.
+fn existing_only() -> OpenFlags {
+    OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE
 }
 
 /// Set each of `pragmas` on the database at `path`, in order.
@@ -194,13 +260,38 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
+    /// Creates the store at `path`, where no store may be: a file with tables is refused.
+    pub fn create(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        ensure!(
+            tables(&conn)? == 0,
+            "{} already holds a store",
+            path.display()
+        );
+        Self::ready(conn, path, settings)
+    }
+
+    /// Opens the store that is at `path`, and refuses a file that is not there or holds nothing. A
+    /// table of the packaged schema that it lacks is added.
+    pub fn open_existing(path: &Path, settings: &StoreSettings) -> Result<Store> {
+        Self::ready(connect_existing(path)?, path, settings)
+    }
+
+    /// [`Self::open_existing`], or [`Self::create`] when there is nothing yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
+        if holds_tables(path)? {
+            Self::open_existing(path, settings)
+        } else {
+            Self::create(path, settings)
+        }
+    }
+
+    fn ready(mut conn: Connection, path: &Path, settings: &StoreSettings) -> Result<Store> {
         conn.busy_timeout(settings.busy_timeout)?;
         set_pragmas(&mut conn, &STORAGE.pragmas, path, settings.busy_timeout)?;
         conn.execute_batch(STORE_SQL)
@@ -212,7 +303,17 @@ impl Store {
             conn: Mutex::new(conn),
             feed,
             path: path.to_path_buf(),
+            closed: CancellationToken::new().drop_guard(),
         })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Cancelled once the last user of this store let go of it and its files are closed.
+    pub(crate) fn closed(&self) -> CancellationToken {
+        self.closed.token().clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -420,8 +521,8 @@ impl Store {
                 id,
                 origin,
                 seq: seq as u64,
-                kind: kind.parse()?,
-                body: serde_json::from_str(&body)?,
+                kind: kind.parse().map_err(unreadable)?,
+                body: stored(&body)?,
             });
         }
         Ok(out)
@@ -521,32 +622,6 @@ impl Store {
         self.lock()
             .execute("DELETE FROM settings WHERE key = ?1", [key])
             .with_context(|| format!("removing setting {key}"))?;
-        Ok(())
-    }
-
-    /// The peers the owner added, sorted by ID.
-    pub fn peers(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
-        let mut rows = conn.prepare("SELECT id FROM peers ORDER BY id")?;
-        let ids = rows
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(ids)
-    }
-
-    /// Save a peer. Saving one already saved changes nothing.
-    pub fn add_peer(&self, id: &str) -> Result<()> {
-        self.lock()
-            .execute("INSERT OR IGNORE INTO peers(id) VALUES (?1)", [id])
-            .context("saving the peer")?;
-        Ok(())
-    }
-
-    /// Forget a peer. Forgetting one that was never saved changes nothing.
-    pub fn remove_peer(&self, id: &str) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM peers WHERE id = ?1", [id])
-            .context("forgetting the peer")?;
         Ok(())
     }
 
@@ -659,7 +734,7 @@ fn turn_rows_in(conn: &Connection, conversation_id: &str) -> Result<Vec<TurnRow>
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         out.push(TurnRow {
-            turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
+            turn: stored(&r.get::<_, String>(0)?)?,
             origin: r.get(1)?,
         });
     }
@@ -697,4 +772,27 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sync reads these rows for another computer. One it cannot read must stop EVY, not end every
+    /// session with that computer.
+    #[test]
+    fn a_record_of_a_kind_evy_never_writes_is_a_failure_of_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evy.db");
+        let store =
+            Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
+        let written = Connection::open(&path).unwrap().execute(
+            "INSERT INTO records(id, origin, seq, kind, body) VALUES ('r', 'o', 1, 'letter', '{}')",
+            [],
+        );
+        assert_eq!(written.unwrap(), 1);
+        let error = store.records_after("o", 0, 1).unwrap_err();
+        assert!(database_failed(&error), "{error:#}");
+        assert!(!record_refused(&error), "{error:#}");
+    }
 }

@@ -19,9 +19,10 @@ use gpui_kit::component::{
     h_flex,
 };
 
-use super::ChatView;
 use super::reply::my_row;
 use super::state::{Row, Waiting};
+use super::{ChatEvent, ChatView};
+use crate::drafts;
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -96,19 +97,18 @@ impl ChatView {
     ) {
         self.told.insert(message_id.to_owned());
         self.put_back(text, window, cx);
+        cx.emit(ChatEvent::Answered(message_id.to_owned()));
         self.notice = Some(self.refusal(reason));
     }
 
     /// `text` is in the box again, before anything I typed since.
     pub(super) fn put_back(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.composer.read(cx).value();
-        let text = if draft.trim().is_empty() {
-            text.to_owned()
-        } else {
-            format!("{text}\n{draft}")
-        };
+        let text = drafts::join([text, &draft]);
         self.composer
             .update(cx, |state, cx| state.set_value(text, window, cx));
+        // The box does not report a text it was given.
+        cx.emit(ChatEvent::BoxChanged);
     }
 }
 

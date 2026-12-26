@@ -119,16 +119,12 @@ fn an_invalid_override_fails_before_creating_anything() {
     let f = fixture();
     let (name, value) = f["invalid"].as_object().unwrap().iter().next().unwrap();
     let dir = tmp.path().join("host");
-    for args in [
-        vec!["--data-dir", dir.to_str().unwrap()],
-        vec!["--print-id", "--data-dir", dir.to_str().unwrap()],
-    ] {
-        let out = evy(tmp.path(), &[(name, value.as_str().unwrap())], &args);
-        assert!(!out.status.success(), "{args:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(name.as_str()), "{stderr}");
-        assert!(!dir.exists(), "{args:?} created the data dir");
-    }
+    let args = ["--print-id", "--data-dir", dir.to_str().unwrap()];
+    let out = evy(tmp.path(), &[(name, value.as_str().unwrap())], &args);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(name.as_str()), "{stderr}");
+    assert!(!dir.exists(), "it created the data dir");
 }
 
 mod desktop_settings {

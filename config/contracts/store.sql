@@ -12,9 +12,6 @@ CREATE TABLE IF NOT EXISTS turns (
     started_at_ms INTEGER NOT NULL, completed_at_ms INTEGER NOT NULL, origin TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns(conversation_id, completed_at_ms, id);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-
--- Hosts the owner added to sync with (hex host IDs). The engine's peer book is the only writer.
-CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS runtime_sessions (
     conversation_id TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
     seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)),
