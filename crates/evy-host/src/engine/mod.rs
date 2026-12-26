@@ -184,7 +184,7 @@ enum TaskMsg {
         message_id: String,
         result: intent::steer::SteerReading,
     },
-    /// What the local model named a site's subject, asked for the `attempt`th time.
+    /// What the local model named a site's subject, as its answer to the question `number`.
     PageSubject {
         site: String,
         number: u64,

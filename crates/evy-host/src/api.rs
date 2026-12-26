@@ -58,7 +58,8 @@ pub enum Command {
         message_id: String,
     },
     CancelTurn,
-    /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
+    /// Hot-swap the runtime. A no-op if it is already selected; refused while EVY gets ready, updates
+    /// a tool, runs another switch or closes, and while a task is paused.
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
@@ -939,7 +940,8 @@ pub enum TurnStage {
     Preparing,
     /// The prompt went to the agent.
     Sent,
-    /// Nothing of it runs until what it waits for is there. It then goes on by itself.
+    /// Nothing of it runs until the part it waits for works and I answered what EVY asked about its
+    /// steps. It then goes on by itself.
     Paused,
 }
 

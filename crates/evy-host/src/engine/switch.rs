@@ -106,7 +106,8 @@ impl Core {
         op
     }
 
-    /// Drain: new prompts wait, and the active turn runs to its end. The user can still cancel it. A target whose agent EVY cannot use is reinstalled once first.
+    /// Drain: new prompts wait, and the active turn runs to its end. The user can still cancel it. A
+    /// target whose agent EVY cannot use is reinstalled once first.
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;

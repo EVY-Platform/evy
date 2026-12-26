@@ -203,11 +203,14 @@ impl ScheduleWrites<'_> {
     }
 
     pub(crate) fn set_status(&mut self, id: &str, status: ScheduleStatus) -> Result<Schedule> {
-        let found = self.schedule(id)?.context("schedule does not exist")?;
-        if status == found.status {
-            return Ok(found);
+        let mut schedule = self.schedule(id)?.context("schedule does not exist")?;
+        if status == schedule.status {
+            return Ok(schedule);
         }
-        let mut schedule = self.current(id)?;
+        ensure!(
+            schedule.status != ScheduleStatus::Removed,
+            "schedule was removed"
+        );
         schedule.status = status;
         self.save_revision(schedule)
     }

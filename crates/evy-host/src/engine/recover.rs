@@ -72,10 +72,9 @@ impl Core {
             Again::Done => Some(Denial::AlreadyDone),
             Again::Skip | Again::Unsure { .. } => Some(Denial::Skipped),
             // One that is under way has its record, and so has one that ended.
-            Again::Repeat => (since.iter().rev()).find_map(|(_, ended)| match ended {
-                Ended::Done | Ended::Unsure => Some(Denial::AlreadyDone),
-                Ended::NotStarted | Ended::Failed => None,
-            }),
+            Again::Repeat => (since.iter())
+                .any(|(_, ended)| matches!(ended, Ended::Done | Ended::Unsure))
+                .then_some(Denial::AlreadyDone),
         }
     }
 

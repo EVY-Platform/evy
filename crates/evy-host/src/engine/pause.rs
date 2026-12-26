@@ -30,15 +30,20 @@ impl Turn {
     }
 }
 
+/// The first part of `blocked` that is not ready, as a reason to pause.
+fn part_of(blocked: &Blocked) -> Option<PauseCause> {
+    match blocked {
+        Blocked::Failed { parts } | Blocked::GettingReady { parts } => {
+            parts.first().map(|part| PauseCause::Part(part.id))
+        }
+        _ => None,
+    }
+}
+
 impl Core {
     /// The first part that is not ready, as a reason to pause.
     pub(super) fn part_in_the_way(&self) -> Option<PauseCause> {
-        match self.blocked_by_parts()? {
-            Blocked::Failed { parts } | Blocked::GettingReady { parts } => {
-                parts.first().map(|part| PauseCause::Part(part.id))
-            }
-            _ => None,
-        }
+        part_of(&self.blocked_by_parts()?)
     }
 
     /// The fix a check of `tool` asks for, while it is not over.
@@ -55,8 +60,8 @@ impl Core {
     pub(super) fn pause_for_parts(&mut self) {
         let runs = (self.turn.as_ref()).is_some_and(|turn| !turn.paused() && !turn.cancelling);
         if runs
-            && let Some(Blocked::Failed { .. }) = self.blocked_by_parts()
-            && let Some(cause) = self.part_in_the_way()
+            && let Some(failed @ Blocked::Failed { .. }) = self.blocked_by_parts()
+            && let Some(cause) = part_of(&failed)
         {
             self.pause_turn(cause, None);
         }
@@ -228,7 +233,8 @@ impl Core {
         if !failed && (blocked.is_some() || self.checks_due()) {
             return;
         }
-        let part = self.part_in_the_way();
+        // Parts that are only being checked ended above: one that is in the way here failed.
+        let part = blocked.as_ref().and_then(part_of);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };

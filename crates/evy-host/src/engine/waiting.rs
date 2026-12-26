@@ -92,15 +92,13 @@ impl Core {
     /// done. Its chat is read before its rows have the turn's id, so that one whose chat cannot be read
     /// goes on waiting, and is opened after: a crash in between starts the same task again.
     pub(super) fn start_waiting(&mut self) {
-        if self.turn.is_some() || self.stop.get().is_some() {
+        let idle = self.turn.is_none() && self.stop.get().is_none();
+        if !idle || self.waiting.is_empty() || self.blocked().is_some() {
             return;
         }
         let Some(task) = self.waiting.front() else {
             return;
         };
-        if self.blocked().is_some() {
-            return;
-        }
         let Some(chat) = self.read_chat(&task.message.conversation_id) else {
             return;
         };
