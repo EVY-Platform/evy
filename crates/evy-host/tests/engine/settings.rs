@@ -33,6 +33,8 @@ pub(super) struct ModelChange {
     pub(super) variable: String,
     pub(super) address_variable: String,
     pub(super) model: String,
+    /// The address of a server on this computer, at `{addr}`.
+    pub(super) here: String,
     /// The address of another computer. Nothing is asked there.
     pub(super) remote: String,
 }

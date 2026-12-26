@@ -3,6 +3,7 @@
     "variable": "EVY_MODEL",
     "model": "evy-test/other:1b",
     "address_variable": "EVY_OLLAMA_URL",
+    "here": "http://{addr}",
     "remote": "https://ollama.example.test"
   },
   "diagnostic_events": 30,

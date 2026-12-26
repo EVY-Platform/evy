@@ -16,6 +16,8 @@ mod asked;
 mod classifier;
 #[path = "fixes/ends.rs"]
 mod ends;
+#[path = "fixes/first_download.rs"]
+mod first_download;
 #[path = "fixes/held.rs"]
 mod held;
 #[path = "fixes/limits.rs"]
