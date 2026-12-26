@@ -1968,6 +1968,22 @@
     ],
     "evidence": [
       {
+        "why": "a request listed as a refusal too, in words that forbid nothing",
+        "text": "Send the draft to Alice, she needs it now.",
+        "reply": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "send", "target": "draft to Alice", "evidence": "Send the draft to Alice"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "send", "target": "draft to Alice", "evidence": "Send the draft to Alice, she needs it now"}
+          ],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
         "why": "a purchase that also needs account access",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
@@ -2793,12 +2809,11 @@
         },
         "operation": "figma_subscribe",
         "vary": {"facts": {"resource": {"names": ["Pagecraft"]}}},
-        "mismatch": true,
         "covered": [],
         "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
       },
       {
-        "name": "A request listed as a refusal too is unclear, so it covers nothing",
+        "name": "A request listed as a refusal too makes the reading invalid, so it covers nothing",
         "text": "Send the draft to Alice, she needs it now.",
         "candidates": {
           "withdrawn": [],
@@ -2813,7 +2828,6 @@
         },
         "operation": "send_alice",
         "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
-        "mismatch": true,
         "covered": [],
         "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]}
       },

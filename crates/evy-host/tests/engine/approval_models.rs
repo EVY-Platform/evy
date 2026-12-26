@@ -96,6 +96,51 @@ async fn an_unread_request_is_retried_then_stops_the_task_and_returns_my_text() 
     }
 }
 
+/// A reading that lists my request as a refusal contradicts itself. The rest of it decides nothing
+/// either, a saved permission does not stand in for it, and the task stops.
+#[tokio::test]
+async fn a_reading_that_contradicts_itself_covers_nothing() {
+    let case = &FX.approvals.intents["taxes"];
+    let request = case.candidates["requests"][0].clone();
+    let mut contradictory = case.candidates.clone();
+    contradictory["exclusions"] = json!([{
+        "operation": request["operation"],
+        "target": request["target"],
+        "evidence": request["evidence"],
+    }]);
+    let contradictory = contradictory.to_string();
+    let neutral = neutral_intent();
+    let intent: IntentScript = Arc::new(move |text| {
+        if text == case.text {
+            Box::pin(std::future::ready(Some(contradictory.clone())))
+        } else {
+            neutral(text)
+        }
+    });
+    let opts = Opts {
+        intent,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("save", call("taxly_page"));
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let saved = waiting.await.unwrap().unwrap();
+    assert!(hook.report(&saved).await.is_some());
+    // The permission is in force.
+    hook.run("again", call("taxly_page")).await;
+    assert!(host.stop(&chat).await.cancelled);
+
+    let (chat, hook) = host.streaming_request(case).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("open", call("taxly_page"));
+    host.ended_unchecked(&fixture, &chat, "request", vec![held], next)
+        .await;
+    assert_eq!(host.returned(), Some(case.text.as_str()));
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_unreachable_model_and_an_invalid_reading_give_different_causes() {
     for (how, intent, says) in failed_readings() {

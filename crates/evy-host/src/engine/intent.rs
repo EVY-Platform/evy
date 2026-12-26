@@ -73,7 +73,7 @@ pub(crate) struct Exclusion {
 impl Exclusion {
     /// Whether the evidence has any word that forbids. The extractor can list a request as an
     /// exclusion, and such an entry must not refuse what the owner asked for.
-    pub(crate) fn forbids(&self) -> bool {
+    fn forbids(&self) -> bool {
         let said = format!(" {} ", spoken(&self.evidence));
         (INTENT.matching.forbidding_phrases.iter())
             .any(|phrase| said.contains(&format!(" {phrase} ")))
@@ -86,7 +86,9 @@ impl Candidates {
     }
 
     /// Every piece of evidence must be the owner's own words: present in `message`, the
-    /// authenticated text, and not only inside something the owner quoted.
+    /// authenticated text, and not only inside something the owner quoted. That of an exclusion must
+    /// also forbid. One that does not contradicts itself, and then nothing of the reading counts:
+    /// without the exclusion a request beside it could cover what it is about.
     pub(crate) fn validate(&self, message: &str) -> Result<()> {
         let quoted = quoted_spans(message);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
@@ -100,6 +102,10 @@ impl Candidates {
                 bail!("a candidate's evidence is not in the owner's own words");
             }
         }
+        ensure!(
+            self.exclusions.iter().all(Exclusion::forbids),
+            "an exclusion's evidence forbids nothing"
+        );
         Ok(())
     }
 }
@@ -199,7 +205,7 @@ pub enum Failure {
     Timeout,
     OversizedReply,
     InvalidReply,
-    /// A piece of evidence is not the owner's own words.
+    /// A piece of evidence is not the owner's own words, or an exclusion's forbids nothing.
     InvalidEvidence,
     /// The prompt and reply may not have fitted the model's context.
     Truncated,
