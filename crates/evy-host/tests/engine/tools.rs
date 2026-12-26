@@ -92,7 +92,11 @@ fn view(snap: &HostSnapshot, name: &str) -> ToolView {
 }
 
 impl Host {
-    async fn wait_tool(&mut self, name: &str, pred: impl Fn(&ToolView) -> bool) -> ToolView {
+    pub(super) async fn wait_tool(
+        &mut self,
+        name: &str,
+        pred: impl Fn(&ToolView) -> bool,
+    ) -> ToolView {
         let waited = |s: &HostSnapshot| s.tools.iter().any(|t| t.tool == name && pred(t));
         view(&self.wait_snap(name, waited).await, name)
     }

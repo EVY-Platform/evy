@@ -598,6 +598,8 @@ pub struct StorageContract {
 #[serde(deny_unknown_fields)]
 pub struct SettingsKeys {
     pub selected_runtime: String,
+    /// The agent EVY uses while my choice does not work, and why it does not.
+    pub standing_in: String,
     pub name: String,
 }
 

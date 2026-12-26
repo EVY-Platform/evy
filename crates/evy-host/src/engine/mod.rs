@@ -52,6 +52,8 @@ mod scheduler;
 pub mod scripts;
 mod shutdown;
 mod sources;
+mod standing_in;
+mod standing_state;
 mod steer;
 mod steer_state;
 mod step_checker;
@@ -317,9 +319,11 @@ pub(crate) struct Core {
     /// Spawned work; dropping the set aborts it.
     tasks: JoinSet<()>,
     last_op: u64,
-    /// Saved selection (changes only in a switch's Commit step).
+    /// The agent I chose, as it is saved. Only I change it.
     selected: RuntimeKind,
-    /// The runtime `runtime` refers to: the selected one, or the switch target while a switch
+    /// The other agent, while EVY uses it instead ([`Core::in_use`]).
+    standing: standing_state::Standing,
+    /// The runtime `runtime` refers to: the one in use, or the switch target while a switch
     /// starts it.
     kind: RuntimeKind,
     runtime: Runtime,
@@ -390,6 +394,7 @@ impl Core {
                 self.steer_next();
                 self.start_waiting();
                 self.start_tool_work();
+                self.come_back();
             }
         };
         self.history.signal_stop();
@@ -413,11 +418,14 @@ impl Core {
                 "starting host {} ({}) in {dir}; runtime {}",
                 self.config.name,
                 short_id(&self.host_id),
-                self.selected
+                self.in_use()
             ),
         );
 
         self.folder.log_holds(&self.log);
+        if let Some(other) = self.standing.agent().cloned() {
+            self.agent_failed(self.selected, other.reason);
+        }
         self.keep_holds();
 
         if let Err(failure) = self.start_sync(key, sync).await {
@@ -442,7 +450,7 @@ impl Core {
             let error = supervise::still_running(&left, failed);
             let line = format!("cleaning up {kind} leftovers: {error}");
             self.log.error(Component::Engine, line);
-            if kind == self.selected {
+            if kind == self.in_use() {
                 not_cleaned = Some(error.to_string());
             }
         }
@@ -454,14 +462,14 @@ impl Core {
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
         // refuses must not reach it. The launch below fails on them and says why.
-        if self.adapter(self.selected).check_settings().is_ok() {
+        if self.adapter(self.in_use()).check_settings().is_ok() {
             self.start_model();
         }
 
         if let Some(error) = not_cleaned {
             self.set_failed(error);
         } else {
-            self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
+            self.launch(self.in_use(), StartReason::Initial, Preparation::Ensure);
         }
         self.recover_schedules();
     }
@@ -760,6 +768,7 @@ impl Core {
     fn publish(&mut self) {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
+        self.snap.standing_in = self.standing.agent().cloned();
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);

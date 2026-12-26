@@ -32,6 +32,8 @@ pub(super) struct Tools {
 /// What the engine does with the tools: all that their views depend on besides [`Tools`] itself.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Uses {
+    /// EVY updates by itself only what this one needs.
+    pub in_use: RuntimeKind,
     /// The runtimes that run, start or were chosen.
     pub runtimes: [Option<RuntimeKind>; 3],
     /// The version the model server says it is of.
@@ -503,6 +505,8 @@ impl Tools {
             actions = [ToolAction::Install, ToolAction::Update, ToolAction::Remove].into();
             actions.retain(|action| self.answer(*action, tool, uses) == Answer::Does);
         }
+        let update = self.update_state(tool, uses);
+        let waits = update == UpdateState::Available && !managed.runtimes.contains(&uses.in_use);
         ToolView {
             tool: managed.name.clone(),
             label: managed.label.clone(),
@@ -512,7 +516,8 @@ impl Tools {
             source: program.map(|program| program.source),
             latest: entry.known.latest.clone(),
             checked_at_ms: entry.known.checked_at_ms,
-            update: self.update_state(tool, uses),
+            update,
+            waits_for: (managed.runtimes.first().copied()).filter(|_| waits),
             activity,
             failure: entry.shown_failure(),
             actions,
@@ -650,6 +655,7 @@ mod tests {
         let mut tools = Tools::new(Some(Arc::new(manager)), &[], Instant::now());
         let shown = |tools: &mut Tools| {
             let uses = Uses {
+                in_use: RuntimeKind::Pi,
                 runtimes: [None; 3],
                 served: None,
             };
@@ -706,6 +712,7 @@ mod tests {
                 failure: None,
             }]);
             let uses = Uses {
+                in_use: RuntimeKind::Pi,
                 runtimes: [None; 3],
                 served: None,
             };

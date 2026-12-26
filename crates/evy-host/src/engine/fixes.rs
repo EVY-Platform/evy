@@ -274,6 +274,7 @@ impl Core {
             match self.fixes.handlers.of(target, *kind) {
                 Some(FixHandler::Reinstall) => self.may_reinstall(self.kind).is_ok(),
                 Some(FixHandler::PutBack) => self.to_put_back(self.kind).is_some(),
+                Some(FixHandler::OtherAgent) => self.may_change_agent().is_ok(),
                 Some(FixHandler::Work(work)) => matches!(work.applies(), Applies::Yes),
                 Some(FixHandler::Tool(_) | FixHandler::TellMe) | None => false,
             }
@@ -343,6 +344,11 @@ impl Core {
         let applies = match &handler {
             Some(FixHandler::Work(work)) => work.applies(),
             Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
+            // It starts the agent that is tried now.
+            Some(FixHandler::OtherAgent) if self.trial.is_some() => return false,
+            Some(FixHandler::OtherAgent) => {
+                (self.may_change_agent()).map_or_else(Applies::Skip, |()| Applies::Yes)
+            }
             Some(FixHandler::TellMe | FixHandler::Reinstall | FixHandler::PutBack) | None => {
                 Applies::Yes
             }
@@ -359,7 +365,12 @@ impl Core {
                 return false;
             }
         }
+        let stopper = Stopper::default();
         let by = match handler {
+            Some(FixHandler::OtherAgent) => {
+                self.begin_switch(self.other_agent(), true, stopper.clone());
+                Ok(By::OtherAgent)
+            }
             Some(FixHandler::TellMe) => {
                 self.set_state(target, told(None));
                 return false;
@@ -392,7 +403,6 @@ impl Core {
             }
             Ok(by) => {
                 self.log_fix(target, kind);
-                let stopper = Stopper::default();
                 if let By::Work { op, work } = &by {
                     self.begin_work(*op, work, &stopper);
                 }
@@ -417,9 +427,13 @@ impl Core {
     /// The fix of `kind` was made for `target`, or is none for it.
     fn spend(&mut self, target: &Target, kind: FixKind, how: How) {
         let list = self.fixes.handlers.list(target);
+        let other = (kind == FixKind::OtherAgent)
+            .then(|| self.other_trouble())
+            .flatten();
         if let Some(mend) = self.fixes.mend_mut(target) {
             let next = list.get(mend.at) == Some(&kind);
             mend.spend(kind, how, next);
+            mend.other = other.or(mend.other.take());
         }
     }
 
@@ -458,7 +472,7 @@ impl Core {
                 .is_some_and(|need| self.failed_reason(need).is_some()),
             Target::Tool(_) | Target::Update(_) => false,
         };
-        let launches = self.launches();
+        let (launches, switches) = (self.launches(), self.switch.is_some());
         let in_manager = self.tools.running().and_then(Running::fixes);
         let queued = |tool: &str| in_manager.is_none_or(|at| self.tools.all()[at].name != tool);
         let waits_in_line = match self.fixes.mend(target).map(|mend| &mend.state) {
@@ -469,7 +483,12 @@ impl Core {
         else {
             return false;
         };
-        if matches!(hand.by, By::Launch) && !launches {
+        let ended = match hand.by {
+            By::Launch => !launches,
+            By::OtherAgent => !switches,
+            By::Work { .. } | By::Tool(_) | By::Switch(_) => false,
+        };
+        if ended {
             let kind = Some(hand.kind);
             self.set_state(target, State::judging(kind, None, None));
             return true;
@@ -524,6 +543,11 @@ impl Core {
                 stopper.stop(why);
                 stopper
             }
+            By::OtherAgent => {
+                stopper.stop(why.clone());
+                self.end_switch(why);
+                stopper
+            }
             By::Tool(tool) => self.tools.end_for_fix(tool, why).unwrap_or_else(|| {
                 left = Some((Vec::new(), self.clock.now()));
                 // Another part that waited for the same install asks again, or is held too.
@@ -561,6 +585,7 @@ impl Core {
     /// Looks whether all of what was ended is gone, and goes on when it is.
     fn look_at_stopped(&mut self, target: &Target) -> bool {
         let (now, launches) = (self.clock.now(), self.launches());
+        let switches = self.switch.is_some();
         let again_at = now + self.config.settings.install().lock_poll;
         let Some(mend) = self.fixes.mend_mut(target) else {
             return false;
@@ -576,7 +601,9 @@ impl Core {
             return false;
         };
         match left {
-            None if matches!(by, By::Launch) && !launches => {
+            None if !launches
+                && (matches!(by, By::Launch) || matches!(by, By::OtherAgent) && !switches) =>
+            {
                 *left = Some((stopper.running(by), again_at));
                 return true;
             }
@@ -701,13 +728,16 @@ impl Core {
         let reason = match status.health {
             PartHealth::Failed { reason } => reason,
             PartHealth::Checking | PartHealth::Ready => {
-                let end = if moves {
+                let end = if moves && judged == part {
+                    // It works after all.
+                    End::Ready(None)
+                } else if moves {
                     End::OtherAgent(self.kind)
                 } else {
                     End::Ready(kind)
                 };
                 self.set_state(target, State::Ended(end));
-                if kind.is_some() {
+                if kind.is_some() && !moves {
                     self.fixes.note_mended(part);
                 }
                 return false;
@@ -822,7 +852,11 @@ impl Core {
 
     /// The preparation `op` of a switch's target did.
     pub(super) fn hear_switch(&mut self, op: u64, step: String) {
-        self.heard(|by| matches!(by, By::Switch(its) if *its == op), Some(step));
+        let its = self.switch.as_ref().is_some_and(|s| s.prepare_op == op);
+        let is = |by: &By| {
+            matches!(by, By::Switch(of) if *of == op) || its && matches!(by, By::OtherAgent)
+        };
+        self.heard(is, Some(step));
     }
 
     pub(super) fn hear_tool(&mut self, tool: &str, step: String) {

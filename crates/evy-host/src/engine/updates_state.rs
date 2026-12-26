@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
 
 use super::checks::{Checked, PartChecks};
@@ -17,6 +18,7 @@ use crate::runtime::{RuntimeAdapter, StartedRuntime};
 
 /// The launch of an agent that is tried beside the one in use.
 pub(super) struct Trial {
+    pub(super) kind: RuntimeKind,
     pub(super) launch: u64,
     /// The sessions its hook attached from.
     pub(super) attached: mpsc::UnboundedSender<String>,

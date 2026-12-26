@@ -2,17 +2,31 @@
 //! whether an update of it is pending.
 
 use evy_contracts::installs::Source;
-use evy_contracts::parts::FixKind;
+use evy_contracts::messages::{EvyMessage, MessageKind};
+use evy_contracts::parts::{FixKind, REPAIR_TEXT};
+use evy_host::api::{SwitchStep, TurnStage};
 use evy_host::deps::provider::Resolved;
+use evy_host::engine::FixHandler;
 use evy_host::runtime::fake::FakeOpen;
+use evy_test_support::processes::kill;
 
-use super::fixes::{STOP, choices, failed, fixed, line, record, texts};
-use super::tools::pending::put_back;
+use super::fixes::{STOP, choices, failed, fixed, fixes_in, line, record, texts};
+use super::pausing::started;
+use super::tools::pending::{accepted, back_to_old, put_back};
 use super::tools::{Computer, NEW, OLD};
 use super::*;
 
 /// What becomes of a start that a test fails, as its part's failure says it.
 const NO_START: &str = "starting Pi: scripted start failure";
+
+/// EVY stays on the agent that a test breaks, and tells of it: no other stands in.
+pub(super) fn one_agent() -> EngineHooks {
+    let stays = |kind| (PartId::agent(kind), FixKind::OtherAgent, FixHandler::TellMe);
+    EngineHooks {
+        fixes: RuntimeKind::ALL.map(stays).into(),
+        ..EngineHooks::default()
+    }
+}
 
 /// The line of a fix that was passed over because of `why`.
 fn skipped(kind: FixKind, why: &str) -> String {
@@ -218,6 +232,389 @@ async fn the_target_of_a_switch_is_reinstalled_by_a_fix_that_i_can_stop() {
         assert!(error.contains("I stopped its install"), "{error}");
         assert_eq!([pi.condemns(), pi.starts()], [1, starts]);
         assert_eq!(hermes.starts(), 1 + starts);
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
+}
+
+/// EVY may change to the other agent, and gives up on one that stops at once.
+fn two_agents() -> Opts {
+    Opts {
+        hooks: EngineHooks {
+            restart_backoff: Some(Vec::new()),
+            ..EngineHooks::default()
+        },
+        ..Opts::default()
+    }
+}
+
+/// The open message that another agent stands in for mine.
+fn notice(snap: &HostSnapshot) -> Option<&EvyMessage> {
+    let mut messages = snap.messages.iter();
+    messages.find(|m| m.kind == MessageKind::Notice && m.subject == "standing_in")
+}
+
+/// What it says when Pi does not work for `reason`.
+fn stands_in_text(reason: &str) -> String {
+    let values = [("agent", "Pi"), ("other", "Hermes"), ("reason", reason)];
+    fill(&REPAIR_TEXT.stand_in.notice, &values)
+}
+
+fn is_back(version: &str) -> String {
+    let values = [("version", version), ("agent", "Pi")];
+    fill(&REPAIR_TEXT.stand_in.back, &values)
+}
+
+impl Host {
+    /// Hermes stands in for Pi, and works.
+    async fn on_hermes(&mut self) -> HostSnapshot {
+        self.wait_snap("Hermes stands in", |s| {
+            let other = s.standing_in.as_ref().map(|other| other.agent);
+            other == Some(RuntimeKind::Hermes)
+                && s.runtime.kind == RuntimeKind::Hermes
+                && s.blocked.is_none()
+                && notice(s).is_some_and(|m| m.progress.is_none())
+                && s.messages.iter().all(|m| m.kind != MessageKind::Fix)
+        })
+        .await
+    }
+
+    /// EVY is back on Pi, and says so with `text`.
+    async fn back_on_pi(&mut self, text: &str) {
+        let says = |e: &Event| matches!(e, Event::MessageChanged(m) if m.text == text);
+        self.wait_event(says).await;
+        let snap = self.wait_ready(RuntimeKind::Pi).await;
+        assert_eq!((notice(&snap), &snap.standing_in), (None, &None));
+        assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    }
+
+    fn try_mine(&self) {
+        let message = notice(&self.snap()).unwrap().clone();
+        self.press(&message, "try_mine");
+    }
+}
+
+/// A host whose Pi did not start, so that Hermes stands in.
+async fn standing_in(fixture: &HostFixture) -> Host {
+    fixture.fakes.pi.fail_next_starts(1);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+    host.on_hermes().await;
+    host
+}
+
+/// [`standing_in`] on a computer with tools, where the hook of Pi's next `starts` does not attach.
+async fn standing_in_with_tools(computer: &Computer, starts: usize) -> Host {
+    let opens = vec![FakeOpen::Die; starts];
+    computer.host.fakes.pi.end_check_as(&opens);
+    let mut host = Box::pin(computer.start_broken(two_agents())).await;
+    host.on_hermes().await;
+    host
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evy_runs_on_the_other_agent_and_my_choice_stays() {
+    let fixture = HostFixture::new();
+    let mut host = standing_in(&fixture).await;
+    let snap = host.snap();
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Pi));
+    let said = notice(&snap).unwrap();
+    assert_eq!(said.text, stands_in_text(NO_START));
+    let labels: Vec<&str> = said.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(labels, ["Try Pi again"]);
+    let status = snap.standing_in.unwrap().status(snap.selected_runtime);
+    assert_eq!(status, "EVY is running on Hermes until Pi works again.");
+    let reply = host.prompt(None, &FX.prompts.greeting).await;
+    assert!(reply.error.is_none(), "{reply:?}");
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_other_agent_is_installed_without_asking_when_missing() {
+    let fixture = HostFixture::new();
+    fixture.fakes.hermes.take_away();
+    let mut host = standing_in(&fixture).await;
+    let installed = host.store.installed_program("hermes").unwrap().unwrap();
+    assert_eq!(installed.source, Source::InstalledByEvy);
+    assert_eq!(fixture.fakes.hermes.prepares(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_paused_task_starts_again_on_the_other_agent_and_asks_for_every_permission() {
+    let opts = Opts {
+        intent: scripted_intent(),
+        ..two_agents()
+    };
+    let (fixture, mut host) = Box::pin(approval_host(opts)).await;
+    let Fakes { pi, hermes } = &fixture.fakes;
+    hermes.hold_turns().unwrap();
+    let (chat, hook) = (host.streaming_request(&FX.approvals.intents["taxes"])).await;
+    hook.run("open", call("taxly_page")).await;
+    kill(pi.agent_pid().unwrap());
+    host.on_hermes().await;
+    host.goes_on(&chat).await;
+    let said = host.said_in(&chat).await;
+    assert!(said.contains(&REPAIR_TEXT.paused.again), "{said:?}");
+    // My request covered it on Pi.
+    let hook = host.hook(host.snap().runtime.session_id.unwrap());
+    host.asks_about(&hook, "taxly_page").await;
+    assert_eq!(hermes.prompted().len(), 1);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_other_agent_is_still_in_use_after_a_restart() {
+    let fixture = HostFixture::new();
+    let mut host = standing_in(&fixture).await;
+    let said = notice(&host.snap()).unwrap().clone();
+    host.shutdown().await;
+    drop(host);
+
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+    let snap = host.on_hermes().await;
+    assert_eq!(notice(&snap), Some(&said));
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    let Fakes { pi, hermes } = &fixture.fakes;
+    assert_eq!([pi.starts(), hermes.starts()], [1, 2]);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fixs_switch_leaves_drain_with_the_task_paused_and_restarts_it_at_commit() {
+    let (fixture, mut host) = Box::pin(approval_host(two_agents())).await;
+    let Fakes { pi, hermes } = &fixture.fakes;
+    hermes.hold_turns().unwrap();
+    hermes.hold_check().unwrap();
+    let chat = host.streaming(&FX.prompts.greeting).await.0;
+    kill(pi.agent_pid().unwrap());
+    let snap = host
+        .wait_snap("Hermes runs", |s| {
+            s.switch.is_none() && s.standing_in.is_some() && s.runtime.agent.is_some()
+        })
+        .await;
+    // The switch is over, and the task waits for the check of Hermes.
+    let task = snap.active_turn.unwrap();
+    assert_eq!(
+        (task.stage, task.runtime),
+        (TurnStage::Paused, RuntimeKind::Hermes)
+    );
+    assert_eq!(hermes.prompted(), [""; 0]);
+    hermes.release_check().unwrap();
+    host.goes_on(&chat).await;
+    hermes.release_turns().unwrap();
+    let reply = host.finish(&chat).await;
+    assert!(reply.error.is_none(), "{reply:?}");
+    assert_eq!(host.saved_turns(&chat)[0].runtime, RuntimeKind::Hermes);
+    assert_eq!(started(&host), host.turn_ids(&chat), "the same turn");
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_other_agent_fix_is_judged_by_the_agent_in_use() {
+    let fixture = HostFixture::new();
+    let Fakes { pi, hermes } = &fixture.fakes;
+    pi.fail_next_starts(1);
+    hermes.hold_check().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+    let snap = host
+        .wait_snap("Hermes is checked", |s| {
+            s.runtime.kind == RuntimeKind::Hermes && s.runtime.agent.is_some()
+        })
+        .await;
+    assert_eq!(notice(&snap), None, "not judged yet");
+    assert_eq!(choices(&fixes_in(&snap)[0]), [STOP]);
+    hermes.release_check().unwrap();
+    let message = host.fixed().await;
+    assert!(
+        message.text.ends_with("EVY changed to Hermes."),
+        "{message:?}"
+    );
+    host.on_hermes().await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evy_returns_when_a_newer_release_passes_and_nothing_runs() {
+    let computer = Computer::new();
+    let Fakes { pi, hermes } = &computer.host.fakes;
+    let mut host = standing_in_with_tools(&computer, 1).await;
+    hermes.hold_turns().unwrap();
+    let chat = host.begin(None, &FX.prompts.greeting).await;
+    computer.tool("pi").publish(NEW);
+    host.checked(Host::first_check).await;
+    assert_eq!((computer.tool("pi").updates(), pi.starts()), (0, 1));
+
+    hermes.release_turns().unwrap();
+    host.finish(&chat).await;
+    host.back_on_pi(&is_back("Pi 2.0.0")).await;
+    assert_eq!(computer.tool("pi").settled(), [accepted()]);
+    // It was tried beside Hermes first.
+    assert_eq!((pi.starts(), hermes.starts()), (3, 1));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evy_returns_when_the_same_version_passes_again_and_writes_no_choice() {
+    let computer = Computer::new();
+    let mut host = standing_in_with_tools(&computer, 1).await;
+    // What is there stays there, so nothing writes it.
+    let choice = settings_keys::selected_runtime();
+    host.store.set_setting(choice, "hermes").unwrap();
+    host.first_check();
+    host.back_on_pi(&is_back("Pi 1.0.0")).await;
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes));
+    assert_eq!(computer.tool("pi").updates(), 0);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn try_pi_again_rechecks_and_the_button_closes_when_i_change_agent() {
+    let computer = Computer::new();
+    let pi = &computer.host.fakes.pi;
+    let mut host = standing_in_with_tools(&computer, 1).await;
+    pi.fail_next_starts(1);
+    host.try_mine();
+    let failed = stands_in_text("scripted start failure");
+    host.wait_snap("Pi was tried", |s| {
+        notice(s).is_some_and(|m| m.text == failed && m.progress.is_none())
+    })
+    .await;
+    assert_eq!(pi.starts(), 2);
+
+    let old = notice(&host.snap()).unwrap().clone();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("my choice", |s| notice(s).is_none()).await;
+    host.press(&old, "try_mine");
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    assert_eq!(pi.starts(), 2);
+    host.shutdown().await;
+    drop(host);
+
+    // It works, on the button and when I pick my own agent.
+    for pick in [false, true] {
+        let computer = Computer::new();
+        let mut host = standing_in_with_tools(&computer, 1).await;
+        if pick {
+            host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+        } else {
+            host.try_mine();
+        }
+        host.back_on_pi(&is_back("Pi 1.0.0")).await;
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_release_that_fails_is_put_back_and_evy_stays() {
+    let computer = Computer::new();
+    let Fakes { pi, hermes } = &computer.host.fakes;
+    let mut host = standing_in_with_tools(&computer, 2).await;
+    let tool = computer.tool("pi");
+    tool.publish(NEW);
+    host.first_check();
+    host.wait_tool("pi", |t| t.failure == Some(back_to_old("Pi")))
+        .await;
+    let snap = host.on_hermes().await;
+    assert_eq!(tool.settled(), [put_back()]);
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    // It is not looked at again before the next check, and that version is not tried again.
+    host.checked(|host| {
+        host.pass_ms(1);
+        host.send(Command::CheckTools);
+    })
+    .await;
+    host.back_on_pi(&is_back("Pi 1.0.0")).await;
+    assert_eq!((tool.updates(), hermes.starts()), (1, 1));
+    assert_eq!(pi.starts(), 4);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn choosing_the_other_agent_myself_makes_it_my_choice() {
+    let fixture = HostFixture::new();
+    let mut host = standing_in(&fixture).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("it is my choice", |s| {
+            s.selected_runtime == RuntimeKind::Hermes && s.standing_in.is_none()
+        })
+        .await;
+    assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes));
+    host.wait_snap("nothing to tell", |s| notice(s).is_none())
+        .await;
+    assert_eq!(fixture.fakes.hermes.starts(), 1, "it runs on");
+    host.shutdown().await;
+    drop(host);
+
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+    let snap = host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!((snap.standing_in, snap.messages), (None, vec![]));
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Hermes is not installed, does not start or does not attach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_neither_agent_runs_the_message_gives_both_reasons() {
+    for fails in ["prepare", "start", "check"] {
+        let fixture = HostFixture::new();
+        let Fakes { pi, hermes } = &fixture.fakes;
+        // EVY goes back to Pi when Hermes does not start.
+        pi.fail_next_starts(if fails == "start" { 2 } else { 1 });
+        match fails {
+            "prepare" => hermes.fail_next_prepare(),
+            "start" => hermes.fail_next_starts(1),
+            _ => hermes.end_check_as(&[FakeOpen::Die]),
+        }
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+        let told = host.offers(&["try_again"]).await;
+        let both = "EVY can’t run an agent. ";
+        assert!(told.text.starts_with(both), "{fails}: {told:?}");
+        for reason in [
+            "Pi is not working: starting Pi: scripted",
+            "Hermes is not working: ",
+        ] {
+            assert!(told.text.contains(reason), "{fails}: {told:?}");
+        }
+        assert!(matches!(host.snap().blocked, Some(Blocked::Failed { .. })));
+        host.press(&told, "try_again");
+        host.wait_snap("an agent works", |s| s.blocked.is_none())
+            .await;
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_change_to_the_other_agent_can_be_stopped_at_each_step() {
+    for step in [SwitchStep::Prepare, SwitchStep::Start] {
+        let fixture = HostFixture::new();
+        let Fakes { pi, hermes } = &fixture.fakes;
+        pi.fail_next_starts(2);
+        let gate = match step {
+            SwitchStep::Prepare => hermes.hold_next_prepare(),
+            _ => pi.hold_next_stop(),
+        };
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, two_agents());
+        let at = |s: &HostSnapshot| s.switch.as_ref().is_some_and(|s| s.step == step);
+        host.wait_snap("the step", at).await;
+        let message = host.offers(&[STOP]).await;
+        host.press(&message, STOP);
+        gate.notify_one();
+        let held = host.offers(&["go_on"]).await;
+        assert!(held.text.starts_with("I stopped the change"), "{held:?}");
+        assert_eq!(hermes.starts(), 0, "{step:?}");
+        host.press(&held, "go_on");
+        host.on_hermes().await;
         host.shutdown().await;
         fixture.assert_intact();
     }

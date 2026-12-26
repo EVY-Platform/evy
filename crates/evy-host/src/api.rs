@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
+use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT, StandIn};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -615,7 +615,10 @@ pub struct HostSnapshot {
     /// Available even when this host cannot dispatch scheduled work.
     pub host_rank: Option<HostRankSample>,
     pub schedule_rank: ScheduleRank,
+    /// The agent I chose.
     pub selected_runtime: RuntimeKind,
+    /// The agent EVY uses instead, while mine does not work.
+    pub standing_in: Option<StandIn>,
     pub runtime: RuntimeStatus,
     pub model: ModelStatus,
     pub peers: Vec<PeerStatus>,
@@ -674,6 +677,7 @@ impl HostSnapshot {
             host_rank: None,
             schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
+            standing_in: None,
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),
             peers: Vec::new(),
@@ -902,6 +906,8 @@ pub enum PeerPathKind {
 pub struct SwitchStatus {
     pub from: RuntimeKind,
     pub to: RuntimeKind,
+    /// EVY switches by itself, and the agent I chose stays my choice.
+    pub keeps_choice: bool,
     pub step: SwitchStep,
     pub started_at_ms: i64,
     /// Set once a failed switch has ended, rollback included; `None` while it runs (also during

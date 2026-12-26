@@ -208,10 +208,8 @@ impl Bench {
 
     fn tuned(&self, adjust: impl FnOnce(&mut Operational)) -> Opts {
         let checks: Arc<dyn PartChecks> = self.checks.clone();
-        let hooks = EngineHooks {
-            fixes: self.handlers.clone(),
-            ..EngineHooks::default()
-        };
+        let mut hooks = agents::one_agent();
+        hooks.fixes.extend(self.handlers.clone());
         Opts {
             checks: Some(checks),
             model: self.model.clone(),

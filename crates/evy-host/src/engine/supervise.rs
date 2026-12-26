@@ -236,6 +236,11 @@ impl Core {
                         let line = format!("stopping {stopped_kind}: {e}");
                         self.log.warn(Component::Engine, line);
                     }
+                    if reason == StartReason::Switch
+                        && let Some(why) = self.switch.as_mut().and_then(|s| s.stopped.take())
+                    {
+                        return self.on_switch_started(Err(anyhow!(why)));
+                    }
                     self.launch(kind, reason, preparation);
                 }
             },

@@ -78,10 +78,13 @@ impl Core {
     }
 
     /// EVY may update `tool` by itself: its latest version did not fail, its update does not wait for me,
-    /// and an agent that runs from it is in use. Nothing needs the new version of any other yet.
-    fn may_update(&self, tool: usize) -> bool {
+    /// and an agent that runs from it is in use, or is my own and EVY looks whether it can return to it.
+    /// Nothing needs the new version of any other yet.
+    pub(super) fn may_update(&self, tool: usize) -> bool {
         let managed = &self.tools.all()[tool];
-        let used = managed.runtimes.is_empty() || managed.runtimes.contains(&self.kind);
+        let used = managed.runtimes.is_empty()
+            || managed.runtimes.contains(&self.kind)
+            || self.returns_by(managed);
         let holds = self.folder.local.holds();
         let held = holds
             .iter()
@@ -115,9 +118,10 @@ impl Core {
         runtime && model
     }
 
-    fn tool_uses(&self) -> Uses {
+    pub(super) fn tool_uses(&self) -> Uses {
         let switch = self.switch.as_ref().map(|s| s.to);
         Uses {
+            in_use: self.kind,
             runtimes: [Some(self.selected), Some(self.kind), switch],
             served: self.snap.model.version.clone(),
         }
@@ -400,6 +404,7 @@ impl Core {
                 }
             }
         }
+        self.standing.look_again();
         self.queue_updates();
         self.tools_saved(self.store.save_tool_updates(&checked));
     }
@@ -421,6 +426,7 @@ impl Core {
             }
         }
         self.tools.found(looked);
+        self.note_mine_changed();
     }
 
     pub(super) fn tools_saved(&self, saved: Result<()>) {
@@ -478,7 +484,7 @@ impl Core {
             self.model.resume();
         }
         if running.stops_runtime {
-            self.launch(self.selected, StartReason::Manual, Preparation::Ensure);
+            self.launch(self.in_use(), StartReason::Manual, Preparation::Ensure);
         }
         self.tool_change_ended(change, result);
     }

@@ -146,7 +146,10 @@ impl ChatView {
     }
 
     fn switch_runtime(&mut self, kind: RuntimeKind, cx: &mut Context<Self>) {
-        if self.switcher_locked().is_some() || self.snapshot.selected_runtime == kind {
+        // While another agent stands in for it, a click on my own has EVY try it again.
+        let s = &self.snapshot;
+        let nothing_to_do = s.selected_runtime == kind && s.standing_in.is_none();
+        if self.switcher_locked().is_some() || nothing_to_do {
             return;
         }
         self.commands.tell(Command::SwitchRuntime(kind));
@@ -161,16 +164,34 @@ impl ChatView {
         self.snapshot.no_switch.clone().map(SharedString::from)
     }
 
-    /// Which runtime the switcher paints as current. During a rollback that has not
-    /// published its error yet, that is the one EVY is going back to.
+    /// Which runtime the switcher paints as current: my choice, or the one I am switching to. During a
+    /// rollback that has not published its error yet, that is the one EVY is going back to.
     fn switcher_shown(&self) -> RuntimeKind {
         match self.snapshot.switch.as_ref() {
+            Some(switch) if switch.keeps_choice => self.snapshot.selected_runtime,
             Some(switch) if switch.error.is_none() && switch.step == SwitchStep::RollBack => {
                 switch.from
             }
             Some(switch) if switch.error.is_none() => switch.to,
             _ => self.snapshot.selected_runtime,
         }
+    }
+
+    /// Which agent EVY runs on while the one I chose does not work.
+    fn standing_in(&self) -> Option<impl IntoElement + use<>> {
+        let t = &self.settings.theme;
+        let status = (self.snapshot.standing_in.as_ref())?.status(self.snapshot.selected_runtime);
+        let status = SharedString::from(status);
+        let line = div()
+            .id("standing-in")
+            .min_w_0()
+            .truncate()
+            .text_size(t.text.small)
+            .text_color(t.palette.yellow)
+            .aria_label(status.clone())
+            .child(status)
+            .test_support();
+        Some(line)
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -283,6 +304,7 @@ impl ChatView {
                             .children(self.stop_button(cx)),
                     ),
             )
+            .children(self.standing_in())
             .child(self.render_switcher(cx))
             .child(header_toggle(
                 t,

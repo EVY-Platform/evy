@@ -27,6 +27,9 @@ impl Core {
     /// Prepare: checks the target's settings and prepares it in a task, while the current runtime
     /// keeps answering. A failure changes nothing.
     pub(super) fn request_switch(&mut self, to: RuntimeKind) {
+        if self.standing.agent().is_some() && self.switch.is_none() && self.closing.is_none() {
+            return self.choose_while_standing_in(to);
+        }
         if let Some(why) = self.no_switch(self.blocked().as_ref()) {
             let line = format!("switch to {to} refused: {why}");
             self.log.warn(Component::Engine, line);
@@ -39,12 +42,18 @@ impl Core {
             );
             return;
         }
-        let from = self.selected;
+        self.begin_switch(to, false, Stopper::default());
+    }
+
+    /// [`Self::request_switch`], when nothing is in its way. `stopper` ends its preparation. `keeps_choice`:
+    /// EVY makes it, and the agent I chose stays my choice.
+    pub(super) fn begin_switch(&mut self, to: RuntimeKind, keeps_choice: bool, stopper: Stopper) {
+        let from = self.in_use();
         self.log.info(
             Component::Engine,
             format!("switching from {from} to {to}: preparing {to}"),
         );
-        let prepare_op = self.prepare_switch(to, Preparation::Ensure, Stopper::default());
+        let prepare_op = self.prepare_switch(to, Preparation::Ensure, stopper);
         self.switch = Some(Switch {
             from,
             to,
@@ -52,7 +61,28 @@ impl Core {
             started_at_ms: self.clock.now_ms(),
             prepare_op,
             error: None,
+            keeps_choice,
+            stopped: None,
         });
+    }
+
+    /// Ends the switch that a fix made, for `why`: at once, or once the step it is in is over. A
+    /// preparation that is not over yet is ended by its own stopper.
+    pub(super) fn end_switch(&mut self, why: String) {
+        let Some(switch) = self.switch.as_mut() else {
+            return;
+        };
+        match switch.step {
+            SwitchStep::Commit | SwitchStep::RollBack => {}
+            SwitchStep::Prepare => switch.stopped = Some(why),
+            SwitchStep::Drain => self.fail_switch(why),
+            SwitchStep::Start => {
+                switch.stopped = Some(why.clone());
+                if let Runtime::Starting { stopper, .. } = &self.runtime {
+                    stopper.stop(why);
+                }
+            }
+        }
     }
 
     /// Why no switch begins now, in the words I read. `blocked` is what holds the work back. A part that
@@ -71,6 +101,10 @@ impl Core {
         }
         if self.turn.as_ref().is_some_and(Turn::paused) {
             return Some(texts.paused.clone());
+        }
+        // Both would start the same agent.
+        if let Some(tried) = self.trial.as_ref().map(|trial| trial.kind) {
+            return Some(agent(&texts.trying, tried));
         }
         match blocked {
             Some(Blocked::Updating { tool }) => Some(fill(&texts.updating, &[("tool", tool)])),
@@ -118,6 +152,10 @@ impl Core {
             return;
         }
         let to = s.to;
+        let result = match s.stopped.take() {
+            Some(why) => Err(anyhow::anyhow!(why)),
+            None => result,
+        };
         self.end_reinstall_of_target(op, &result);
         let result = match unfit_install(&result) {
             None => result,
@@ -147,7 +185,8 @@ impl Core {
 
     /// Leaves Drain once the active turn is durably finalized ([`Core::finish_turn`] has run, so its
     /// commit is done or its failure recorded) and no launch is in flight. Called after every
-    /// input, so it is the one place Drain ends.
+    /// input, so it is the one place Drain ends. The switch of a fix takes a paused turn along: it has no
+    /// agent, and goes on with the other one.
     ///
     /// Start: takes the current connection out of `Running`, so its exit is never supervised, and
     /// stops that runtime. The target starts after a stop that succeeded, and only then.
@@ -157,7 +196,7 @@ impl Core {
         };
         if !s.draining()
             || self.closing.is_some()
-            || self.turn.is_some()
+            || (self.turn.as_ref()).is_some_and(|turn| !(s.keeps_choice && turn.paused()))
             || matches!(
                 self.runtime,
                 Runtime::Starting { .. } | Runtime::Stopping { .. }
@@ -190,24 +229,34 @@ impl Core {
         };
         let to = s.to;
         let started = match result {
-            Ok(started) => started,
+            Ok(started) => match s.stopped.take() {
+                None => started,
+                Some(why) => {
+                    let conn = std::sync::Arc::new(started.conn);
+                    return self.roll_back(Some(conn), why);
+                }
+            },
             Err(e) => {
                 self.roll_back(None, format!("{e:#}"));
                 return;
             }
         };
         s.step = SwitchStep::Commit;
-        if let Err(e) = self
-            .store
-            .set_setting(settings_keys::selected_runtime(), to.as_str())
-        {
+        let (from, keeps_choice) = (s.from, s.keeps_choice);
+        let saved = if keeps_choice {
+            self.stand_in(from, to)
+        } else {
+            (self.store).set_setting(settings_keys::selected_runtime(), to.as_str())
+        };
+        if let Err(e) = saved {
             let e = e.context("saving the selection");
             let conn = std::sync::Arc::new(started.conn);
             self.roll_back(Some(conn), format!("{e:#}"));
             return self.store_failed(StoreName::Chat, &e);
         }
-        let from = s.from;
-        self.selected = to;
+        if !keeps_choice {
+            self.selected = to;
+        }
         self.switch = None;
         self.snap.switch = None;
         self.restart_failures = 0;
@@ -217,6 +266,7 @@ impl Core {
             .info(Component::Engine, format!("switched from {from} to {to}"));
         self.context_warned = None;
         self.check_model_context();
+        self.move_turn();
         // Its own updates waited until it is in use.
         self.queue_updates();
     }
@@ -270,6 +320,9 @@ impl Core {
             Component::Engine,
             format!("switch to {} failed: {error}; staying on {}", s.to, s.from),
         );
+        if s.keeps_choice {
+            self.agent_failed(s.to, error.clone());
+        }
         s.error = Some(error);
         self.snap.switch = Some(s.ended());
     }

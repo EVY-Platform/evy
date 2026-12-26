@@ -574,7 +574,7 @@ impl Default for Opts {
             name: FX.hosts.a.as_str(),
             runtime: None,
             sync: SyncConfig::disabled(),
-            hooks: EngineHooks::default(),
+            hooks: agents::one_agent(),
             model: Arc::new(NoopModelManager::new()),
             tools: None,
             checks: None,

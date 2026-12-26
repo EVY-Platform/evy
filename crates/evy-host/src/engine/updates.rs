@@ -52,7 +52,9 @@ impl Core {
                 judges.contains(&kind) && !judges.contains(&self.kind)
             };
             let its: Vec<usize> = unjudged.iter().copied().filter(judges).collect();
-            if !its.is_empty() && self.quiet() && self.blocked_by_parts().is_none() {
+            // What EVY runs on instead may not work either.
+            let free = self.blocked_by_parts().is_none() || self.standing.is_for(kind);
+            if !its.is_empty() && self.quiet() && free {
                 self.tools.ask_try(kind, &its);
             }
         }
@@ -186,7 +188,7 @@ impl Core {
             match &result {
                 // The fix goes on from there: nothing starts on what may be half put back.
                 Err(failed) if fixes => self.set_failed(failed.message.clone()),
-                _ => self.launch(self.selected, StartReason::Manual, Preparation::Ensure),
+                _ => self.launch(self.in_use(), StartReason::Manual, Preparation::Ensure),
             }
         }
         if fixes {
@@ -207,7 +209,11 @@ impl Core {
         let op = self.begin_tool_job(Job::Try(kind), false, false);
         let launch = self.next_op();
         let (attached, sessions) = mpsc::unbounded_channel();
-        self.trial = Some(Trial { launch, attached });
+        self.trial = Some(Trial {
+            kind,
+            launch,
+            attached,
+        });
         self.log.info(
             Component::Engine,
             format!("trying {kind}, which is not in use"),
@@ -277,5 +283,6 @@ impl Core {
                 Err(_) => self.tools.settle(tool, Some(ChangeBy::Evy)),
             }
         }
+        self.on_mine_tried(kind, ran);
     }
 }

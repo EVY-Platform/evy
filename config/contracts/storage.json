@@ -6,6 +6,7 @@
   ],
   "settings_keys": {
     "selected_runtime": "selected_runtime",
+    "standing_in": "standing_in",
     "name": "name"
   }
 }

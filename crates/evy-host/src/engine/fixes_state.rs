@@ -32,6 +32,8 @@ pub enum FixHandler {
     Reinstall,
     /// Puts back what the agent in use ran from before an update that is not judged yet.
     PutBack,
+    /// Has the other agent stand in for the one in use.
+    OtherAgent,
     /// Has the dependency manager install this tool of `config/dependencies.json`, in its queue.
     Tool(String),
     Work(Arc<dyn FixWork>),
@@ -112,6 +114,7 @@ impl Handlers {
             let part = PartId::agent(kind);
             handlers.register(part, FixKind::Reinstall, FixHandler::Reinstall);
             handlers.register(part, FixKind::PutBack, FixHandler::PutBack);
+            handlers.register(part, FixKind::OtherAgent, FixHandler::OtherAgent);
         }
         handlers
     }
@@ -301,6 +304,8 @@ pub(super) enum By {
     Launch,
     /// The preparation of a switch's target, as the operation of this number.
     Switch(u64),
+    /// The switch to the other agent.
+    OtherAgent,
 }
 
 pub(super) enum State {
@@ -362,6 +367,8 @@ pub(super) struct Mend {
     pub(super) repeated: bool,
     /// What I read when the version put back works.
     pub(super) did: Option<String>,
+    /// What is wrong with the other agent, which cannot stand in for this one.
+    pub(super) other: Option<String>,
     pub(super) state: State,
 }
 
@@ -388,6 +395,7 @@ struct SavedMend {
     tried: Vec<Tried>,
     no_network: bool,
     repeated: bool,
+    other: Option<String>,
     /// The fix that was made, which counts as made.
     in_hand: Option<FixKind>,
     end: Option<End>,
@@ -534,6 +542,7 @@ impl Mend {
             no_network: false,
             repeated: false,
             did: None,
+            other: None,
             state: State::Waiting,
         }
     }
@@ -567,6 +576,7 @@ impl Mend {
         self.tried.clear();
         self.no_network = false;
         self.repeated = false;
+        self.other = None;
         self.state = State::Waiting;
     }
 
@@ -669,6 +679,10 @@ impl Mend {
             End::Told { .. } if self.no_network => {
                 let network = &texts.held.network;
                 self.with_tried(&self.named(self.pick(&network.text, &network.tool)))
+            }
+            End::Told { .. } if let Some(other) = &self.other => {
+                let values = [("trouble", self.trouble.as_str()), ("other", other)];
+                self.with_tried(&fill(&texts.no_agent, &values))
             }
             End::Told { .. } => self.with_tried(&fill(&texts.told, &[("trouble", &self.trouble)])),
             End::Held { reason, kind, tool } => self.held_text(tool, reason, *kind),
@@ -793,6 +807,7 @@ impl Mend {
             tried: self.tried.clone(),
             no_network: self.no_network,
             repeated: self.repeated,
+            other: self.other.clone(),
             in_hand,
             end,
         }
@@ -824,6 +839,7 @@ impl Fix {
                 no_network: saved.no_network,
                 repeated: saved.repeated,
                 did: None,
+                other: saved.other,
                 state: saved.end.map_or(State::Waiting, State::Ended),
             };
             if let Some(kind) = saved.in_hand {

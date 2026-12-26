@@ -13,6 +13,10 @@ pub(super) struct Switch {
     pub prepare_op: u64,
     /// Why the switch is rolling back; published by [`Switch::ended`].
     pub error: Option<String>,
+    /// A fix made it, or EVY returns to my agent: what I chose stays.
+    pub keeps_choice: bool,
+    /// Why it is to go back, once the step it is in is over.
+    pub stopped: Option<String>,
 }
 
 /// What EVY does that no other start, stop or switch of a runtime may come between.
@@ -29,6 +33,7 @@ impl Switch {
         SwitchStatus {
             from: self.from,
             to: self.to,
+            keeps_choice: self.keeps_choice,
             step: self.step,
             started_at_ms: self.started_at_ms,
             error: None,

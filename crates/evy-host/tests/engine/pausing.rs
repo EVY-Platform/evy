@@ -68,7 +68,7 @@ async fn restarted(fixture: &HostFixture, opts: Opts) -> Host {
 }
 
 /// The id of each turn the host told of, in order.
-fn started(host: &Host) -> Vec<String> {
+pub(super) fn started(host: &Host) -> Vec<String> {
     let ids = host.seen.iter().filter_map(|event| match event {
         Event::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
         _ => None,

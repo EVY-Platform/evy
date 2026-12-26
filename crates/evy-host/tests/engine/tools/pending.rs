@@ -158,12 +158,13 @@ async fn an_update_of_an_agent_not_in_use_waits_until_it_is_used() {
     let snap = host.checked(Host::first_check).await;
     let hermes = view(&snap, "hermes");
     assert_eq!(hermes.update, UpdateState::Available);
+    assert_eq!(hermes.waits_for, Some(RuntimeKind::Hermes));
     assert_eq!(hermes.activity, ToolActivity::Idle);
     assert_eq!(hermes.actions, [ToolAction::Update]);
     assert_eq!(computer.hermes().updates(), 0);
 
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.updated("hermes").await;
+    assert_eq!(host.updated("hermes").await.waits_for, None);
     assert_eq!(computer.settled("hermes").await, [accepted()]);
     host.wait_ready(RuntimeKind::Hermes).await;
     host.shutdown().await;

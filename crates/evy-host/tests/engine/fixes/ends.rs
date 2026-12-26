@@ -124,10 +124,7 @@ async fn other_agent_is_judged_by_the_agent_in_use_and_the_failed_one_keeps_its_
     fakes.hermes.release_check().unwrap();
     let message = host.fixed().await.text;
     assert!(message.contains("scripted start failure"), "{message}");
-    assert!(
-        message.ends_with("EVY is running on Hermes now."),
-        "{message}"
-    );
+    assert!(message.ends_with("EVY changed to Hermes."), "{message}");
     host.wait_ready(RuntimeKind::Hermes).await;
     bench.end(host).await;
 }

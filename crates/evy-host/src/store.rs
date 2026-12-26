@@ -58,6 +58,10 @@ pub mod settings_keys {
         &STORAGE.settings_keys.selected_runtime
     }
 
+    pub(crate) fn standing_in() -> &'static str {
+        &STORAGE.settings_keys.standing_in
+    }
+
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
     }
