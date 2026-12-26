@@ -135,6 +135,15 @@ impl Host {
             o.timing.intent.timeout = short("intent_timeout_ms");
             o.timing.page_subject.timeout = short("page_subject_timeout_ms");
             approval_timeout = o.timing.approvals.timeout;
+            // The checks of the parts are scripted: no stall of the computer may fail one.
+            let checks = &mut o.timing.checks;
+            for limit in [
+                &mut checks.server_answer,
+                &mut checks.model_load,
+                &mut checks.agent_session,
+            ] {
+                *limit = TIMING.live();
+            }
         })
         .unwrap();
         let mut config = HostConfig::new("adversarial", &data, idle_target(&data));
