@@ -6,7 +6,7 @@
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
-//! `supervise.rs`, runtime switches in `switch.rs`, updates of the installed tools in `tools.rs`,
+//! `supervise.rs`, what EVY does for a part that failed in `fixes.rs`, runtime switches in `switch.rs`, updates of the installed tools in `tools.rs`,
 //! peers in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
 //! `approval.rs` and `hooks.rs`.
 
@@ -19,6 +19,10 @@ mod classifier;
 mod clock;
 mod data_folder;
 pub(crate) mod facts;
+mod fixes;
+mod fixes_held;
+mod fixes_said;
+mod fixes_state;
 pub(crate) mod grants;
 mod health;
 mod health_state;
@@ -68,8 +72,9 @@ pub use classifier::reference as permission_reference;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;
+pub use fixes_state::{Applies, FixFailed, FixHandler, FixWork, Need, ToolNeed};
 pub use history::Gate;
-pub use parts::{EngineHooks, EngineParts, FixSeam, FixState, Projected};
+pub use parts::{EngineHooks, EngineParts, Projected};
 #[cfg(feature = "test-support")]
 pub use parts::{HookWatch, Observed};
 #[cfg(feature = "test-support")]
@@ -162,6 +167,7 @@ enum TaskMsg {
     },
     Tools(ToolMsg),
     Health(health_state::HealthMsg),
+    Fix(fixes_state::FixMsg),
     /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
     Programs,
     Started {
@@ -253,8 +259,6 @@ enum Input {
     /// `false`: the watch's sender is gone.
     Peers(bool),
     Model(bool),
-    /// The fix a task waits for went on, or its sender is gone.
-    Fix(bool),
     Timer,
 }
 
@@ -326,6 +330,7 @@ pub(crate) struct Core {
     scheduler: Scheduler,
     tools: Tools,
     health: health_state::Health,
+    fixes: fixes_state::Fixes,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
@@ -365,6 +370,7 @@ impl Core {
             }
             if self.stop.get().is_none() {
                 self.pause_for_parts();
+                self.start_fixes();
                 self.resume_turn();
                 self.continue_switch();
                 self.steer_next();
@@ -398,6 +404,7 @@ impl Core {
         );
 
         self.folder.log_holds(&self.log);
+        self.keep_holds();
 
         if let Err(failure) = self.start_sync(key, sync).await {
             return self.end(Exit::Failed(failure));
@@ -438,7 +445,7 @@ impl Core {
         }
 
         if let Some(error) = not_cleaned {
-            self.runtime = Runtime::Failed { error };
+            self.set_failed(error);
         } else {
             self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         }
@@ -489,7 +496,6 @@ impl Core {
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
-            ok = watch_changed(self.hooks.fix.as_mut().map(|fix| &mut fix.state)) => Input::Fix(ok),
             ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
             ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
             () = self.clock.wait(deadline) => Input::Timer,
@@ -529,8 +535,6 @@ impl Core {
                 }
                 _ => self.model_rx = None,
             },
-            Input::Fix(true) => {}
-            Input::Fix(false) => self.hooks.fix = None,
             Input::Timer => return self.on_timer(),
         }
         None
@@ -542,7 +546,7 @@ impl Core {
             Command::WithdrawWaiting { message_id } => self.withdraw_waiting(&message_id),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
-            Command::RestartRuntime => self.restart_runtime(),
+            Command::RestartRuntime => self.restart_by_me(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
             Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
@@ -579,6 +583,7 @@ impl Core {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Health(msg) => self.on_health(msg),
+            TaskMsg::Fix(msg) => self.on_fix(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
@@ -668,6 +673,7 @@ impl Core {
             question,
             Some(self.scheduler.tick_at),
             self.tools.check_at,
+            self.fix_deadline(),
             self.closing.is_none().then_some(checks),
         ]
         .into_iter()

@@ -13,8 +13,10 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
 use evy_contracts::installs::{ToolAction, UpdateState};
+use evy_contracts::messages::HoldReason;
 
-use super::tools_state::{Answer, Change, Job, Running, ToolMsg, Uses};
+use super::fixes_state::Stopper;
+use super::tools_state::{Answer, Change, ChangeBy, Job, Running, ToolMsg, Uses};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::api::ModelState;
 use crate::channel;
@@ -35,9 +37,10 @@ impl Core {
             return;
         };
         loop {
-            let settled = self.settled();
+            // What a stopped installer left may still change a tool.
+            let settled = self.settled() && !self.fixes.stopping();
             let idle = settled && self.turn.is_none() && self.switch.is_none();
-            let Some(job) = self.tools.next(settled, idle) else {
+            let Some(job) = self.tools.next(settled, idle, self.quiet()) else {
                 return;
             };
             match job {
@@ -49,13 +52,14 @@ impl Core {
 
     /// Begins `change`, or says why EVY does not.
     fn answer_tool_change(&mut self, change: Change, manager: &Arc<ToolManager>) {
-        let Change {
-            action,
-            tool,
-            asked,
-        } = change;
+        let Change { action, tool, by } = change;
+        let asked = change.asked();
         if asked {
             self.tools.entry_mut(tool).failure = None;
+        }
+        // What is in use is installed by its own preparation, unless that did not do.
+        if by == ChangeBy::Fix {
+            return self.begin_tool_change(change, manager);
         }
         match self.tools.answer(action, tool, &self.tool_uses()) {
             Answer::Does if asked || self.tools.entry(tool).may_try() => {
@@ -108,6 +112,7 @@ impl Core {
             going_back: false,
             stops_runtime,
             stops_model,
+            stopper: Stopper::default(),
         });
         op
     }
@@ -263,6 +268,15 @@ impl Core {
 
     fn change_tool(&mut self, op: u64, change: impl Future<Output = Changed> + Send + 'static) {
         let done = move |changed| TaskMsg::Tools(ToolMsg::Changed { op, changed });
+        let stopper = self.tools.running().map(|running| running.stopper.clone());
+        let stopper = stopper.unwrap_or_default();
+        let change = async move {
+            let changed = stopper.run(change).await;
+            changed.unwrap_or_else(|| {
+                let why = stopper.why();
+                Changed::failed(anyhow!(why.clone()), why)
+            })
+        };
         self.spawn_task(async move { done(change.await) }, move |panic| {
             done(Changed::failed(anyhow!(panic.clone()), panic))
         });
@@ -283,7 +297,13 @@ impl Core {
                     running.step.clone_from(&step);
                     running.going_back = going_back;
                     if running.stops_model {
-                        self.model.show_update(step);
+                        self.model.show_update(step.clone());
+                    }
+                    if let Job::Do(change) = running.job
+                        && change.by == ChangeBy::Fix
+                    {
+                        let tool = self.tools.all()[change.tool].name.clone();
+                        self.hear_tool(&tool, step);
                     }
                 }
             }
@@ -362,9 +382,10 @@ impl Core {
         let Some(running) = self.tools.end() else {
             return;
         };
-        let Job::Do(Change { action, tool, .. }) = running.job else {
+        let Job::Do(change) = running.job else {
             return;
         };
+        let Change { action, tool, by } = change;
         let label = self.tools.label(tool).to_owned();
         let latest = self.tools.entry(tool).known.latest.clone();
         if action == ToolAction::Remove && result.is_ok() {
@@ -406,6 +427,30 @@ impl Core {
         }
         if running.stops_runtime {
             self.launch(self.selected, StartReason::Manual, Preparation::Ensure);
+        }
+        self.tool_change_ended(&change, by, result);
+    }
+
+    /// Tells the fix that asked for `change` how it ended, and me what only I can let go on.
+    fn tool_change_ended(
+        &mut self,
+        change: &Change,
+        by: ChangeBy,
+        result: Result<(), FailedChange>,
+    ) {
+        let name = self.tools.all()[change.tool].name.clone();
+        let updated = change.action == ToolAction::Update;
+        if by == ChangeBy::Fix {
+            // One that was stopped may have changed something, and did not look.
+            self.tools.ask_look();
+            self.on_tool_installed(&name, result);
+        } else if let Err(failed) = result
+            && updated
+            && let Some(reason) = failed.held.filter(HoldReason::lasts)
+        {
+            self.hold_update(&name, reason);
+        } else if updated && !self.tools.entry(change.tool).declined {
+            self.release_update(&name);
         }
     }
 

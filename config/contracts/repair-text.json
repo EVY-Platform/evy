@@ -73,6 +73,8 @@
       "skipped": "does not apply: {reason}",
       "silent": "it said nothing for {minutes} minutes",
       "interrupted": "EVY closed in the middle of it",
+      "needs": "what it needs stopped working",
+      "fits": "its install is not at fault",
       "repeated": "it broke again soon after EVY fixed it"
     }
   },

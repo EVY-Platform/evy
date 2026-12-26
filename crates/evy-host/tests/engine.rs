@@ -1,11 +1,9 @@
 //! The engine with two fake adapters via `Engine::start_with`.
 //!
 //! Every test gets its own temp data dir and its own fake-agent state dirs (one per runtime kind),
-//! so tests run in parallel. Waits poll events and the snapshot with timeouts; the only sleeps are
-//! the few that give an unwanted action time to happen before asserting it did not.
+//! so tests run in parallel. Waits poll events and the snapshot with timeouts.
 //!
-//! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
-//! through `evy_test_support::faults`.
+//! Fault injection into the store uses a trigger installed through `evy_test_support::faults`.
 //!
 //! This file is the harness; the tests are in `engine/`, one module for each group.
 
@@ -73,6 +71,8 @@ mod approval_models;
 mod approval_records;
 #[path = "engine/approval_unknown_tools.rs"]
 mod approval_unknown_tools;
+#[path = "engine/fixes.rs"]
+mod fixes;
 #[path = "engine/history.rs"]
 mod history;
 #[path = "engine/hook_calls.rs"]

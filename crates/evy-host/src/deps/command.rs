@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Output, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -13,6 +14,37 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::config::InstallSettings;
 use crate::process_group::{Signalled, group_alive, new_session, signal_group};
+
+tokio::task_local! {
+    static LEFT: Left;
+}
+
+/// The commands of some work that still ran after they were ended.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Left(Arc<Mutex<Vec<(u32, String)>>>);
+
+impl Left {
+    /// `work`, whose commands are noted here when nobody waits for them any more and they cannot be ended.
+    pub(crate) fn watch<T>(&self, work: impl Future<Output = T>) -> impl Future<Output = T> {
+        LEFT.scope(self.clone(), work)
+    }
+
+    /// Those that still run, each with its process id.
+    pub(crate) fn running(&self) -> Vec<String> {
+        let left = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (left.iter().filter(|(group, _)| group_alive(*group)))
+            .map(|(group, program)| format!("{program} ({group})"))
+            .collect()
+    }
+
+    /// Notes `group` for the work it belongs to. Work that nobody can stop has no such list.
+    fn note(group: u32, program: &str) {
+        if let Ok(left) = LEFT.try_with(Left::clone) {
+            let mut left = left.0.lock().unwrap_or_else(PoisonError::into_inner);
+            left.push((group, program.to_owned()));
+        }
+    }
+}
 
 /// Runs `argv` to its end within the time of one install step. Its failure ends with its last lines.
 pub(crate) async fn run(
@@ -176,6 +208,8 @@ fn keep_end(end: &mut Vec<u8>, more: &[u8], kept: usize) {
 struct Running {
     child: Child,
     group: u32,
+    /// Its file name.
+    program: String,
     over: bool,
     limit: Duration,
     poll: Duration,
@@ -204,6 +238,10 @@ impl Running {
         Ok(Running {
             group: child.id().context("it has no process id")?,
             child,
+            program: (Path::new(program).file_name()).map_or_else(
+                || program.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
             over: false,
             limit: settings.cleanup_timeout,
             poll: settings.cleanup_poll,
@@ -242,10 +280,11 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         // A command that already runs as root ends by its own limits and holds a lock of its own.
-        if self.over
-            || signal_group(self.group, rustix::process::Signal::KILL) == Signalled::Refused
-        {
+        if self.over {
             return;
+        }
+        if signal_group(self.group, rustix::process::Signal::KILL) == Signalled::Refused {
+            return Left::note(self.group, &self.program);
         }
         let deadline = std::time::Instant::now() + self.limit;
         while matches!(self.gone(), Ok(false)) && std::time::Instant::now() < deadline {
@@ -254,6 +293,9 @@ impl Drop for Running {
                 reason = "a drop cannot await, and only a look says that a process group is empty"
             )]
             std::thread::sleep(self.poll);
+        }
+        if group_alive(self.group) {
+            Left::note(self.group, &self.program);
         }
     }
 }

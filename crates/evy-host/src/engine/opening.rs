@@ -19,6 +19,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
+use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
 use super::history::HistoryWorker;
@@ -557,6 +558,7 @@ fn open<T>(
     let host_log = open_host_log(&layout.host_log())?;
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
+    let fixes = Fixes::open(&parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
@@ -620,6 +622,7 @@ fn open<T>(
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
         health: Health::new(parts.checks, first_look),
+        fixes,
         tool_server,
         tool_requests,
         permission_requests,

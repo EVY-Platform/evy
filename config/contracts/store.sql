@@ -52,3 +52,5 @@ CREATE INDEX IF NOT EXISTS evy_messages_by_conversation
     ON evy_messages(conversation_id, created_at_ms, id);
 CREATE INDEX IF NOT EXISTS evy_messages_by_subject ON evy_messages(kind, subject, created_at_ms);
 CREATE UNIQUE INDEX IF NOT EXISTS evy_messages_open ON evy_messages(kind, subject) WHERE open = 1;
+-- How far each fix is that a message tells of.
+CREATE TABLE IF NOT EXISTS evy_fixes (message_id TEXT PRIMARY KEY, record TEXT NOT NULL);

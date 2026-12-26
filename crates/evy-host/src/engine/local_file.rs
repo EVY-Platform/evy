@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result};
+use evy_contracts::messages::HoldReason;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Draft, StartFailure, StartPart, StoreName};
@@ -46,12 +47,16 @@ impl Stores {
     }
 }
 
-/// A stop of mine that is still in force: EVY does not start this tool by itself.
+/// A decision of mine that is still in force: EVY does nothing for this by itself until I say so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Hold {
+    /// A tool of `config/dependencies.json`, or a part.
     pub(super) tool: String,
-    pub(super) why: String,
+    pub(super) why: HoldReason,
+    /// Only its update waits. The version that is there works.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) update: bool,
 }
 
 #[derive(Debug)]
@@ -149,6 +154,20 @@ impl LocalFile {
     pub(super) fn holds(&self) -> Vec<Hold> {
         self.lock().holds.clone()
     }
+
+    /// `hold` replaces the one of the same tool.
+    pub(super) fn add_hold(&self, hold: Hold) -> Result<()> {
+        self.change(|content| {
+            (content.holds).retain(|h| (&h.tool, h.update) != (&hold.tool, hold.update));
+            content.holds.push(hold);
+        })
+    }
+
+    pub(super) fn remove_hold(&self, tool: &str, update: bool) -> Result<()> {
+        self.change(|content| {
+            (content.holds).retain(|h| (h.tool.as_str(), h.update) != (tool, update));
+        })
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +219,34 @@ mod tests {
         file.list_computer("x", false).unwrap();
         file.list_computer("never saved", false).unwrap();
         assert_eq!(LocalFile::open(&path).unwrap().computers(), ["y"]);
+    }
+
+    #[test]
+    fn a_hold_stays_until_it_is_removed_and_the_one_of_an_update_is_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("local.json");
+        let file = LocalFile::open(&path).unwrap();
+        let hold = |why, update| Hold {
+            tool: "pi".to_owned(),
+            why,
+            update,
+        };
+        let command = "sudo it".to_owned();
+        let refused = hold(HoldReason::NoAdministrator { command }, false);
+        let update = hold(HoldReason::ClosedPrompt, true);
+        for added in [
+            hold(HoldReason::Stopped, false),
+            update.clone(),
+            refused.clone(),
+        ] {
+            file.add_hold(added).unwrap();
+        }
+        let read = || LocalFile::open(&path).unwrap().holds();
+        assert_eq!(read(), [update, refused.clone()]);
+        file.remove_hold("pi", true).unwrap();
+        assert_eq!(read(), [refused]);
+        file.remove_hold("pi", false).unwrap();
+        assert!(read().is_empty());
     }
 
     #[test]

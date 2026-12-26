@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::{Feature, ModelBinding, RuntimeKind};
 use evy_contracts::{fill, wire_name};
 use serde::{Deserialize, Serialize};
@@ -157,6 +158,7 @@ struct Knobs {
     release: Option<String>,
     fail_condemn: usize,
     fail_prepare: usize,
+    close_prompt: usize,
     fail_start: usize,
     program_changed: usize,
     other_protocol: usize,
@@ -192,6 +194,7 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    prompts: AtomicUsize,
     holds: InstallHolds,
     /// The next `prepare` installs the agent again.
     condemned: AtomicBool,
@@ -220,6 +223,7 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
@@ -310,6 +314,16 @@ impl FakeAdapter {
 
     pub fn fail_next_prepare(&self) {
         self.knobs().fail_prepare += 1;
+    }
+
+    /// The next `prepare` installs the agent, for which I close the password prompt.
+    pub fn close_next_prompt(&self) {
+        self.knobs().close_prompt += 1;
+    }
+
+    /// How often a `prepare` asked for my password.
+    pub fn prompts(&self) -> usize {
+        self.prompts.load(Ordering::SeqCst)
     }
 
     pub fn fail_next_starts(&self, n: usize) {
@@ -575,17 +589,27 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        self.prepares.fetch_add(1, Ordering::SeqCst);
         progress.report(format!("preparing {}…", self.agent_name()));
         let (fail, gate) = {
             let mut k = self.knobs();
             (take(&mut k.fail_prepare), k.prepare_gate.take())
         };
+        // It is counted once it took its gate: a test then sets the gate of the next.
+        self.prepares.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = gate {
             gate.notified().await;
         }
         if fail {
             bail!("scripted prepare failure");
+        }
+        let program = self.kind.features_program();
+        if self.holds.reason(program).is_some() {
+            bail!("the install of {program} is held");
+        }
+        if take(&mut self.knobs().close_prompt) {
+            self.prompts.fetch_add(1, Ordering::SeqCst);
+            self.holds.hold(program, HoldReason::ClosedPrompt);
+            bail!("I closed the password prompt");
         }
         if self.condemned.load(Ordering::SeqCst) {
             self.reinstall();

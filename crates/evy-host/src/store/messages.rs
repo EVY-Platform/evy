@@ -6,7 +6,7 @@
 
 use anyhow::{Context as _, Result};
 use evy_contracts::messages::{EvyMessage, MessageKind};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::Store;
 use super::message_rows::{COLUMNS, message_row, messages_in};
@@ -14,32 +14,31 @@ use super::message_rows::{COLUMNS, message_row, messages_in};
 impl Store {
     /// Writes `message`, over the row with its id if there is one.
     pub fn save_message(&self, message: &EvyMessage) -> Result<()> {
-        let buttons = serde_json::to_string(&message.buttons)?;
-        self.lock()
-            .execute(
-                "INSERT INTO evy_messages(id, conversation_id, created_at_ms, kind, subject,
-                                          revision, text, progress, buttons, details, open)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(id) DO UPDATE SET
-                    revision = excluded.revision, text = excluded.text,
-                    progress = excluded.progress, buttons = excluded.buttons,
-                    details = excluded.details, open = excluded.open",
-                params![
-                    message.id,
-                    message.conversation_id,
-                    message.created_at_ms,
-                    message.kind.as_str(),
-                    message.subject,
-                    message.revision as i64,
-                    message.text,
-                    message.progress,
-                    buttons,
-                    message.details,
-                    message.open
-                ],
-            )
-            .context("saving a message of EVY")?;
-        Ok(())
+        save_in(&self.lock(), message)
+    }
+
+    /// [`Self::save_message`] with `record`, how far the fix it tells of is.
+    pub(crate) fn save_fix(&self, message: &EvyMessage, record: &str) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        save_in(&tx, message)?;
+        tx.execute(
+            "INSERT INTO evy_fixes(message_id, record) VALUES (?1, ?2)
+             ON CONFLICT(message_id) DO UPDATE SET record = excluded.record",
+            params![message.id, record],
+        )
+        .context("saving how far a fix is")?;
+        tx.commit().context("committing")
+    }
+
+    /// How far the fix is that the message `id` tells of.
+    pub(crate) fn fix_record(&self, id: &str) -> Result<String> {
+        let read = self.lock().query_row(
+            "SELECT record FROM evy_fixes WHERE message_id = ?1",
+            [id],
+            |row| row.get(0),
+        );
+        read.with_context(|| format!("reading how far the fix of the message {id} is"))
     }
 
     /// The latest message of `kind` about `subject` that says `text`, open or not, made at `since_ms`
@@ -76,6 +75,34 @@ impl Store {
     pub fn messages_of(&self, conversation_id: &str) -> Result<Vec<EvyMessage>> {
         messages_in(&self.lock(), conversation_id)
     }
+}
+
+fn save_in(conn: &Connection, message: &EvyMessage) -> Result<()> {
+    let buttons = serde_json::to_string(&message.buttons)?;
+    conn.execute(
+        "INSERT INTO evy_messages(id, conversation_id, created_at_ms, kind, subject,
+                                          revision, text, progress, buttons, details, open)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(id) DO UPDATE SET
+                    revision = excluded.revision, text = excluded.text,
+                    progress = excluded.progress, buttons = excluded.buttons,
+                    details = excluded.details, open = excluded.open",
+        params![
+            message.id,
+            message.conversation_id,
+            message.created_at_ms,
+            message.kind.as_str(),
+            message.subject,
+            message.revision as i64,
+            message.text,
+            message.progress,
+            buttons,
+            message.details,
+            message.open
+        ],
+    )
+    .context("saving a message of EVY")?;
+    Ok(())
 }
 
 #[cfg(test)]

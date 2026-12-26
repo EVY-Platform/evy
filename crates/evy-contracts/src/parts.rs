@@ -143,6 +143,8 @@ pub struct FixRecordTexts {
     /// The reasons only the runner of the fixes has.
     pub silent: String,
     pub interrupted: String,
+    pub needs: String,
+    pub fits: String,
     pub repeated: String,
 }
 

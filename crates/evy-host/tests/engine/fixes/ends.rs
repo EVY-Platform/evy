@@ -1,0 +1,159 @@
+//! The fixes that are made by something else than the runner: a launch of the agent, the manager of the
+//! tools, a switch. And those that are not made.
+
+use evy_contracts::installs::Source;
+use evy_host::deps::fake::FakeTool;
+
+use super::*;
+
+/// The Ollama of the computer, whose manager EVY's host has.
+fn managed(bench: &Bench) -> (Arc<FakeTool>, Opts) {
+    let ollama = FakeTool::new("ollama");
+    ollama.publish("1.0.0");
+    let dir = bench.fixture.dir.parent().unwrap();
+    let manager = FakeTool::manager(dir, std::slice::from_ref(&ollama)).unwrap();
+    let opts = Opts {
+        tools: Some(Arc::new(manager)),
+        ..bench.opts()
+    };
+    (ollama, opts)
+}
+
+#[tokio::test]
+async fn a_fix_that_does_not_apply_is_skipped_unspent_and_changes_nothing() {
+    let mut bench = Bench::new(&[(OLLAMA, FixKind::StartAgain)]);
+    let reason = "it is there".to_owned();
+    bench.add(OLLAMA, FixKind::Install, Applies::Skip(reason.clone()));
+    bench.checks.breaks(OLLAMA);
+    let (ollama, opts) = managed(&bench);
+    let mut host = bench.start_with(opts);
+    let checks = bench.checks.count(OLLAMA);
+    let run = bench.run_of(OLLAMA, FixKind::StartAgain).await;
+    assert!(bench.checks.count(OLLAMA) <= checks + 1, "no check follows");
+    let message = host.offers(&[STOP]).await;
+    let skipped = fill(&texts().record.skipped, &[("reason", &reason)]);
+    assert_eq!(record(&message), [line(FixKind::Install, &skipped)]);
+    run.succeeds();
+    let told = host.offers(&["try_again"]).await;
+    let tried = named(&of_kind(FixKind::StartAgain).did, "Ollama");
+    let tried = fill(&texts().tried, &[("tried", &tried)]);
+    assert!(told.text.ends_with(&tried), "{}", told.text);
+    assert_eq!(ollama.installs(), 0);
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_handler_can_end_at_tell_me_at_once_and_changes_nothing() {
+    let mut bench = Bench::new(&[(OLLAMA, FixKind::StartAgain)]);
+    let why = "Ollama is on another computer".to_owned();
+    bench.add(OLLAMA, FixKind::Install, Applies::TellMe(why.clone()));
+    bench.checks.breaks(OLLAMA);
+    let (ollama, opts) = managed(&bench);
+    let mut host = bench.start_with(opts);
+    let message = host.offers(&["try_again"]).await;
+    assert_eq!(message.text, fill(&texts().told, &[("trouble", &why)]));
+    host.held_then_withdrawn().await;
+    assert_eq!(ollama.installs(), 0);
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn an_install_for_a_fix_goes_through_the_queue_of_the_tools() {
+    let mut bench = Bench::new(&[]);
+    let install = |kind| (OLLAMA, kind, FixHandler::Tool("ollama".to_owned()));
+    bench.handlers = [FixKind::Install, FixKind::Reinstall].map(install).into();
+    bench.checks.breaks(OLLAMA);
+    let (ollama, opts) = managed(&bench);
+    ollama.fail_next_install("the disk is full");
+    let gate = ollama.hold_next_install();
+    let mut host = bench.start_with(opts);
+    let step = |m: &EvyMessage| {
+        m.progress
+            .as_ref()
+            .is_some_and(|p| p.ends_with("installing it"))
+    };
+    host.fix("the step of the installer", step).await;
+    let (checks, second) = (bench.checks.clone(), ollama.hold_next_install());
+    gate.notify_one();
+    wait_until("the second install", || ollama.installs() == 2).await;
+    let message = host.fix("the step of the second", step).await;
+    assert!(record(&message)[0].contains("the disk is full"));
+    checks.works(OLLAMA);
+    second.notify_one();
+    assert_eq!(host.fixed().await.text, fixed(FixKind::Reinstall, "Ollama"));
+    assert_eq!(ollama.program().unwrap().source, Source::InstalledByEvy);
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn other_agent_is_judged_by_the_agent_in_use_and_the_failed_one_keeps_its_reason() {
+    let mut bench = Bench::new(&[(PI, FixKind::OtherAgent)]);
+    let fakes = bench.fixture.fakes.clone();
+    fakes.pi.fail_next_starts(1);
+    let mut host = bench.start();
+    let run = bench.run_of(PI, FixKind::OtherAgent).await;
+    let reason = host.offers(&[STOP]).await.text;
+    assert!(reason.contains("scripted start failure"), "{reason}");
+    fakes.hermes.hold_check().unwrap();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    run.succeeds();
+    host.wait_snap("Hermes is checked", |s| {
+        s.runtime.kind == RuntimeKind::Hermes && s.runtime.agent.is_some()
+    })
+    .await;
+    assert_eq!(
+        choices(&fixes_in(&host.snap())[0]),
+        [STOP],
+        "not judged yet"
+    );
+    fakes.hermes.release_check().unwrap();
+    let message = host.fixed().await.text;
+    assert!(message.contains("scripted start failure"), "{message}");
+    assert!(
+        message.ends_with("EVY is running on Hermes now."),
+        "{message}"
+    );
+    host.wait_ready(RuntimeKind::Hermes).await;
+    bench.end(host).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_that_does_not_fit_is_reinstalled_by_the_runner() {
+    let bench = Bench::new(&[]);
+    let pi = &bench.fixture.fakes.pi;
+    pi.speak_other_protocol_on_next_starts(1);
+    let mut host = bench.ready().await;
+    assert_eq!([pi.condemns(), pi.prepares(), pi.starts()], [1, 2, 2]);
+    let message = host.fixed().await;
+    assert_eq!(message.text, fixed(FixKind::Reinstall, "Pi"));
+    let expected = [line(FixKind::Install, &texts().record.not_available)];
+    assert_eq!(record(&message), expected);
+    bench.end(host).await;
+}
+
+/// Its reinstall brings one that fits and does not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_that_breaks_during_its_own_fix_fails_that_step() {
+    let bench = Bench::new(&[]);
+    let pi = &bench.fixture.fakes.pi;
+    pi.speak_other_protocol_on_next_starts(1);
+    let first = pi.hold_next_prepare();
+    let mut host = bench.start();
+    wait_until("the first install", || pi.prepares() == 1).await;
+    let second = pi.hold_next_prepare();
+    first.notify_one();
+    wait_until("the second install", || pi.prepares() == 2).await;
+    pi.fail_next_starts(1);
+    second.notify_one();
+    let again = host.offers(&["try_again"]).await;
+    let how = record(&again);
+    assert!(how[1].starts_with("reinstall: tried, and "), "{how:?}");
+    assert!(how[1].contains("scripted start failure"), "{how:?}");
+    assert_eq!([pi.condemns(), pi.starts()], [1, 2]);
+
+    // Nothing but another look is left, and it helps.
+    host.press(&again, "try_again");
+    assert_eq!(host.fixed().await.text, named(&texts().works_again, "Pi"));
+    host.wait_ready(RuntimeKind::Pi).await;
+    bench.end(host).await;
+}

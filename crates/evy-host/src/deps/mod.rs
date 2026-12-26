@@ -252,7 +252,7 @@ impl Registry {
     }
 
     /// `tool` after everything it needs, each once.
-    fn needed_first(&self, tool: &str) -> Result<Vec<&str>> {
+    pub(crate) fn needed_first(&self, tool: &str) -> Result<Vec<&str>> {
         let mut order = Vec::new();
         self.add_needed(tool, &mut Vec::new(), &mut order)?;
         Ok(order)

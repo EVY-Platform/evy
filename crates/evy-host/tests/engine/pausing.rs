@@ -13,8 +13,6 @@ mod actions;
 mod again;
 #[path = "pausing/door.rs"]
 mod door;
-#[path = "pausing/fix.rs"]
-mod fix;
 #[path = "pausing/messages.rs"]
 mod messages_meanwhile;
 #[path = "pausing/own_tools.rs"]
@@ -121,18 +119,21 @@ impl Host {
 
     /// The question about a change that may have happened, once EVY asks it.
     async fn unsure(&mut self) -> EvyMessage {
+        let asks = |m: &EvyMessage| m.kind == MessageKind::UnsureAction;
         let snap = self
-            .wait_snap("a question about a step", |s| s.messages.len() == 1)
+            .wait_snap("a question about a step", |s| s.messages.iter().any(asks))
             .await;
-        let question = snap.messages[0].clone();
-        assert_eq!(question.kind, MessageKind::UnsureAction);
+        let mut questions = snap.messages.into_iter().filter(asks);
+        let question = questions.next().unwrap();
+        assert_eq!(questions.next(), None);
         question
     }
 
-    /// What EVY said in `chat`, in order.
+    /// What EVY said in `chat`, in order, but for how the fix of a part goes.
     pub(super) async fn said_in(&mut self, chat: &str) -> Vec<String> {
         let messages = self.open(chat).await.messages;
-        messages.into_iter().map(|message| message.text).collect()
+        let said = messages.into_iter().filter(|m| m.kind != MessageKind::Fix);
+        said.map(|message| message.text).collect()
     }
 
     /// The task in `chat` is paused, and its chat names the parts that are not ready in `snap`.

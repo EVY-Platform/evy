@@ -129,8 +129,10 @@ impl Toolset {
             error,
             programs: Programs::default(),
         })?;
+        // What it needs is not installed either for a tool that waits for me.
+        let waits = (self.members.iter()).find_map(|member| member.installs.waits_for_me());
         for member in &mut self.members {
-            match member.ensure(&programs, progress).await {
+            match member.ensure(&programs, waits.as_ref(), progress).await {
                 Ok(program) => programs.0.push(program),
                 Err(FailedInstall {
                     error,
@@ -185,11 +187,15 @@ impl Member {
     async fn ensure(
         &mut self,
         programs: &Programs,
+        waits: Option<&String>,
         progress: &ProgressSink,
     ) -> Result<Resolved, FailedInstall> {
         let needs = self.needs(programs).map_err(unrepaired)?;
         if let Some(found) = self.look(&needs).await? {
             return Ok(found);
+        }
+        if let Some(message) = waits {
+            return Err(unrepaired(anyhow!(message.clone())));
         }
         let progress = labelled(progress, &self.label);
         self.installs.install(&needs, &progress).await

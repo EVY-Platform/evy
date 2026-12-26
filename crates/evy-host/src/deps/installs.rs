@@ -332,6 +332,12 @@ impl Installs {
         })
     }
 
+    /// What I am told while the tool is not installed until I say so.
+    pub(crate) fn waits_for_me(&self) -> Option<String> {
+        let pause = self.holds.lock().get(&self.tool).cloned()?;
+        pause.wait.is_none().then(|| self.told(&pause))
+    }
+
     /// Installs what [`Installs::look`] says is [`Look::Missing`].
     pub(crate) async fn install(
         &mut self,

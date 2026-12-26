@@ -926,8 +926,7 @@ impl NoopModelManager {
 
     /// Its server says it is of `version`.
     pub fn say_version(&self, version: &str) {
-        self.tx
-            .send_modify(|s| s.version = Some(version.to_owned()));
+        self.say(|s| s.version = Some(version.to_owned()));
     }
 
     /// It reports its status as `change` leaves it.

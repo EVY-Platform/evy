@@ -68,7 +68,8 @@ impl Folder {
     /// Says which stops of mine are still in force.
     pub(super) fn log_holds(&self, log: &LogSink) {
         for hold in self.local.holds() {
-            let text = format!("{} stays stopped: {}", hold.tool, hold.why);
+            let what = if hold.update { "the update of " } else { "" };
+            let text = format!("{what}{} waits for me: {:?}", hold.tool, hold.why);
             log.info(Component::Engine, text);
         }
     }
