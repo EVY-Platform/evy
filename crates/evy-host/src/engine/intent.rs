@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use evy_contracts::wire_name;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::intent::contract::Term;
+use crate::engine::intent::contract::{INTENT, Term, spoken};
 use crate::engine::policy::table::{Kind, PERMISSIONS};
 
 #[cfg(feature = "test-support")]
@@ -69,6 +69,16 @@ pub(crate) struct Exclusion {
     /// Empty when the owner named only the effect ("don't subscribe").
     pub target: String,
     pub evidence: String,
+}
+
+impl Exclusion {
+    /// Whether the evidence has any word that forbids. The extractor can list a request as an
+    /// exclusion, and such an entry must not refuse what the owner asked for.
+    pub(crate) fn forbids(&self) -> bool {
+        let said = format!(" {} ", spoken(&self.evidence));
+        (INTENT.matching.forbidding_phrases.iter())
+            .any(|phrase| said.contains(&format!(" {phrase} ")))
+    }
 }
 
 impl Candidates {
@@ -292,6 +302,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(Candidates::parse(&empty).unwrap(), Candidates::default());
+    }
+
+    /// The prompt must not teach the model an answer the host would not take.
+    #[test]
+    fn intent_the_prompts_own_examples_hold_to_the_hosts_rules() {
+        let mut refusals = 0;
+        for pair in INTENT.system.windows(2) {
+            let [message, reply] = pair else { continue };
+            if !reply.starts_with('{') {
+                continue;
+            }
+            let candidates = Candidates::parse(reply).unwrap();
+            let evidence = (candidates.requests.iter().map(|r| &r.evidence))
+                .chain(candidates.constraints.iter().map(|c| &c.evidence))
+                .chain(candidates.exclusions.iter().map(|e| &e.evidence))
+                .chain(&candidates.withdrawn);
+            for quote in evidence {
+                assert!(message.contains(quote.as_str()), "{quote}");
+            }
+            for exclusion in &candidates.exclusions {
+                assert!(exclusion.forbids(), "{}", exclusion.evidence);
+                refusals += 1;
+            }
+        }
+        assert!(refusals > 0);
     }
 
     #[test]

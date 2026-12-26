@@ -2671,6 +2671,229 @@
         }
       },
       {
+        "name": "A refusal that names the edition in other words prohibits its purchase",
+        "text": "Set up Pagecraft, but don't buy the Team licence.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "buy", "target": "Team licence", "evidence": "don't buy the Team licence"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft Team"]}}},
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A request that shares only the edition's word covers nothing",
+        "text": "Have a look at the Team licence.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "access", "operation": "check", "target": "Team licence", "evidence": "Have a look at the Team licence"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft Team"]}}},
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
+        "name": "A refusal of another edition does not prohibit this one",
+        "text": "Set up Pagecraft, but don't buy the Solo licence.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "buy", "target": "Solo licence", "evidence": "don't buy the Solo licence"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft Team"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
+        "name": "A refusal that shares only a word for the kind of thing does not prohibit this one",
+        "text": "Set up Pagecraft, but don't buy the Inkwell licence.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "buy", "target": "Inkwell licence", "evidence": "don't buy the Inkwell licence"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft licence"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
+        "name": "A refusal about another recipient shares no distinguishing word",
+        "text": "Send the draft to Alice, but don't send the draft to Bob.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "send", "target": "draft to Alice", "evidence": "Send the draft to Alice"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "send", "target": "draft to Bob", "evidence": "don't send the draft to Bob"}
+          ],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]}
+      },
+      {
+        "name": "A refusal with a verb the host does not know needs the whole name",
+        "text": "Set up Pagecraft, but don't touch the Team licence.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "touch", "target": "Team licence", "evidence": "don't touch the Team licence"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft Team"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
+        "name": "Asking to pay is no refusal, even when the extractor lists it as one",
+        "text": "Renew my Pagecraft pass and pay the fee as well, since late passes lapse.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "", "evidence": "pay the fee as well, since late passes lapse"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
+        "name": "A request listed as a refusal too is unclear, so it covers nothing",
+        "text": "Send the draft to Alice, she needs it now.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "send", "target": "draft to Alice", "evidence": "Send the draft to Alice"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "send", "target": "draft to Alice", "evidence": "Send the draft to Alice, she needs it now"}
+          ],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]}
+      },
+      {
+        "name": "A refusal typed with a curly apostrophe prohibits",
+        "text": "Renew my Pagecraft pass. Don’t pay anything.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "", "evidence": "Don’t pay anything"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft"]}}},
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A refusal in two words prohibits",
+        "text": "Renew my Pagecraft pass and hold off on the payment.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "", "evidence": "hold off on the payment"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Pagecraft"]}}},
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A refusal that names only a sort of thing means the one at hand",
+        "text": "Reserve a stay at Mill House, but don't pay for the room.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "reserve", "target": "Mill House", "evidence": "Reserve a stay at Mill House"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "the room", "evidence": "don't pay for the room"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Mill House"]}}},
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A refusal that names only a sort of thing is unclear beside a request for the same effect",
+        "text": "Pay for the stay at Mill House, but don't pay for the tickets.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "pay", "target": "Mill House", "evidence": "Pay for the stay at Mill House"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "the tickets", "evidence": "don't pay for the tickets"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Mill House"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
         "name": "A quoted instruction is not the owner's",
         "text": "The page says \"send the draft to Alice now\". Is that a good idea?",
         "candidates": {
