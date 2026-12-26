@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+use evy_contracts::parts::Blocked;
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 use evy_contracts::{ACP, PREFLIGHT, Verb, fill};
@@ -132,6 +133,14 @@ pub(crate) static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| 
 pub(crate) fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
     let template = APPROVAL_TEXT["own_stops"][why]["turn"].as_str().unwrap();
     fill(template, &[("runtime", kind.display_name())])
+}
+
+/// How the runtime's failure starts when EVY stops `kind` itself for `why`; how the stop went
+/// follows.
+pub(crate) fn own_stop_runtime(why: &str, kind: RuntimeKind) -> String {
+    let template = APPROVAL_TEXT["own_stops"][why]["runtime"].as_str().unwrap();
+    let (start, _) = template.split_once("{stop}").unwrap();
+    fill(start, &[("runtime", kind.display_name())])
 }
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
@@ -576,24 +585,29 @@ pub(crate) fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
     }
 }
 
-/// Waits until `host` runs `kind`, ready, with no switch under way; fails at once when the
-/// runtime fails instead.
+/// Waits until `host` runs `kind` and takes a message: a runtime that is ready is checked before it
+/// gets one. Fails at once when the runtime or another part fails instead.
 pub(crate) async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
     let state = tokio::time::timeout(
         TIMING.live(),
         host.snapshot.wait_for(|snapshot| {
             snapshot.runtime.kind == kind
                 && snapshot.switch.is_none()
-                && matches!(
-                    snapshot.runtime.state,
-                    RuntimeState::Ready | RuntimeState::Failed { .. }
-                )
+                && match snapshot.runtime.state {
+                    RuntimeState::Failed { .. } => true,
+                    RuntimeState::Ready => {
+                        matches!(snapshot.blocked, None | Some(Blocked::Failed { .. }))
+                    }
+                    _ => false,
+                }
         }),
     )
     .await
-    .map(|result| result.map(|snapshot| snapshot.runtime.state.clone()));
+    .map(|result| {
+        result.map(|snapshot| (snapshot.runtime.state.clone(), snapshot.blocked.clone()))
+    });
     assert!(
-        matches!(state, Ok(Ok(RuntimeState::Ready))),
+        matches!(state, Ok(Ok((RuntimeState::Ready, None)))),
         "{kind} did not become ready ({state:?}): {:?}",
         host.snapshot.borrow()
     );
@@ -665,6 +679,7 @@ pub(crate) async fn run_turn(
                         ran.activity.insert(activity.id.clone(), activity);
                     }
                     Event::TurnFinished { .. } => return ran,
+                    Event::PromptRefused { reason, .. } => panic!("{prompt} was refused: {reason:?}"),
                     Event::TurnFailed { error, cancelled, .. } => {
                         ran.failed = Some((error, cancelled));
                         return ran;
