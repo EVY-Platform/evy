@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use evy_contracts::record::ConversationBody;
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::{
     Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
 };
@@ -15,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::recover_state::step_digest;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
 use crate::api::{ScheduleRank, StoreName};
@@ -22,8 +22,12 @@ use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
+use crate::store::operations::Link;
+use crate::store::schedules::ScheduleWrites;
 use crate::store::{Store, database_failed};
 use crate::sync::{SchedulerOffer, SyncService};
+use crate::text::clip;
+use crate::tools::ingress::Stamp;
 use crate::tools::{Change, Tool, ToolRequest};
 
 /// A scheduled turn for the engine to admit.
@@ -115,15 +119,15 @@ impl Core {
             }
         };
         for (occurrence, version) in open {
-            let closed = self.store.finish_run(
-                &self.host_id,
-                &occurrence,
-                &version,
-                None,
-                self.clock.now_ms(),
-            );
-            self.run_recorded(&occurrence, closed);
+            self.interrupt_run(&occurrence, &version);
         }
+    }
+
+    /// The run `occurrence` was cut off, and nobody knows how far it came.
+    pub(super) fn interrupt_run(&self, occurrence: &Occurrence, version: &str) {
+        let now = self.clock.now_ms();
+        let closed = (self.store).finish_run(&self.host_id, occurrence, version, None, now);
+        self.run_recorded(occurrence, closed);
     }
 
     pub(super) fn close_scheduled_turn(&self, run: &ScheduledTurn, error: &str, cancelled: bool) {
@@ -405,13 +409,12 @@ impl Core {
             return;
         }
         let ToolRequest {
-            runtime,
-            generation,
+            stamp,
             tool,
             arguments,
             reply,
         } = request;
-        let result = self.call_tool(runtime, generation, tool, arguments);
+        let result = self.call_tool(stamp, tool, arguments);
         if let Err(error) = &result
             && database_failed(error)
         {
@@ -420,19 +423,14 @@ impl Core {
         channel::answer(reply, result.map_err(|error| format!("{error:#}")));
     }
 
-    fn call_tool(
-        &mut self,
-        runtime: RuntimeKind,
-        generation: u64,
-        tool: Tool,
-        arguments: Value,
-    ) -> Result<Value> {
+    fn call_tool(&mut self, stamp: Stamp, tool: Tool, arguments: Value) -> Result<Value> {
+        let running = (self.launched.as_ref()).is_some_and(|run| run.number == stamp.launch);
         let turn = self
             .turn
             .as_mut()
             .filter(|turn| {
-                turn.runtime == runtime
-                    && turn.generation == generation
+                running
+                    && Some(turn.generation) == stamp.turn
                     && !turn.cancelling
                     && self.closing.is_none()
                     && matches!(turn.phase, TurnPhase::Streaming { .. })
@@ -482,23 +480,35 @@ impl Core {
             turn.last_change = Some((last_key, result.clone()));
             return Ok(result);
         }
-        let conversation = turn.conversation_body();
-        let result = apply_change(
-            &self.store,
-            &self.host_id,
-            change,
-            arguments,
-            &conversation,
-            now,
-        )?;
+        let digest = step_digest(change.name(), &arguments);
+        let answers = &mut turn.life.own_answers;
+        let result = if let Some(made) = answers.iter().position(|(of, _)| *of == digest) {
+            // Made before the task paused or was cut.
+            answers.remove(made).1
+        } else {
+            let conversation = turn.conversation_body();
+            let max = self.config.settings.engine().acp.limits.clip_bytes;
+            let step = Link {
+                operation: &new_id(),
+                turn_id: &turn.turn_id,
+                tool: change.name(),
+                digest: &digest,
+                step: &clip(&format!("{} {arguments}", change.name()), max),
+                reads: false,
+            };
+            (self.store).change_schedules(&self.host_id, now, |writes| {
+                let result = apply_change(writes, change, arguments, &conversation, now)?;
+                writes.save_answered(&step, &result.to_string())?;
+                Ok(result)
+            })?
+        };
         turn.last_change = Some((key, result.clone()));
         Ok(result)
     }
 }
 
 fn apply_change(
-    store: &Store,
-    origin: &str,
+    writes: &mut ScheduleWrites<'_>,
     change: Change,
     mut arguments: Value,
     conversation: &ConversationBody,
@@ -529,17 +539,17 @@ fn apply_change(
                 .ok_or_else(|| anyhow!("The schedule must have a future occurrence."))?;
             let prompt = input.prompt.trim();
             let schedule = if let Some(id) = id {
-                store.update_schedule(origin, &id, recurrence, prompt, now)?
+                writes.update(&id, recurrence, prompt)?
             } else {
                 // The schedule is saved when the tool replies, so the chat it belongs to is
                 // saved with it even if this first turn is later stopped.
-                store.create_schedule(origin, conversation, recurrence, prompt, now)?
+                writes.create(conversation, recurrence, prompt)?
             };
             json!({"schedule": schedule, "next_due_utc": format_utc_ms(due)})
         }
         Change::Run => {
             let input: ScheduleId = serde_json::from_value(arguments)?;
-            let schedule = store
+            let schedule = writes
                 .schedule(&input.id)?
                 .ok_or_else(|| anyhow!("Schedule not found."))?;
             let occurrence = Occurrence {
@@ -547,14 +557,14 @@ fn apply_change(
                 due_ms: now,
                 manual_id: Some(new_id()),
             };
-            if !store.request_run(origin, &occurrence, &schedule.version, &[], now)? {
+            if !writes.request_run(&occurrence, &schedule.version)? {
                 bail!("This schedule is no longer active.");
             }
             json!({"queued": occurrence})
         }
         Change::Status(status) => {
             let input: ScheduleId = serde_json::from_value(arguments)?;
-            serde_json::to_value(store.set_schedule_status(origin, &input.id, status, now)?)?
+            serde_json::to_value(writes.set_status(&input.id, status)?)?
         }
     })
 }

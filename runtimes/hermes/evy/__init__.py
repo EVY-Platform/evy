@@ -109,8 +109,9 @@ def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
 def post_tool_call(session_id, tool_call_id, status, result, error_type, **_):
     # Hermes calls this for calls that never ran too (blocked, cancelled, arguments it could not
     # read). Such a call may repeat the id of one still running, so only a call that ran takes the
-    # operation. One Hermes gave up waiting for did run, and may still be running: it failed.
-    outcome = {"ok": "completed", "error": "failed", "timeout": "failed"}.get(status)
+    # operation. One Hermes gave up waiting for did run, and may still be running: nobody knows
+    # how it ended.
+    outcome = {"ok": "completed", "error": "failed", "timeout": "unknown"}.get(status)
     if error_type == "invalid_tool_arguments":
         outcome = None
     allowed = _allowed.pop((session_id, tool_call_id), None) if outcome else None

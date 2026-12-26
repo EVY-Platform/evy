@@ -15,10 +15,9 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use evy_contracts::PREFLIGHT;
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
-use evy_host::api::{
-    ApprovalView, AuditOutcome, Event, OwnerDecision, PromptRefusal, RuntimeState,
-};
+use evy_host::api::{ApprovalView, AuditOutcome, Event, OwnerDecision, RuntimeState};
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::native_tools;
 use evy_test_support::environment;
@@ -189,9 +188,9 @@ async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
 
 /// A hook that never attaches the session, because it is missing, cannot load or import, or
 /// holds a token EVY never issued: the check of the runtime finds it, EVY stops the runtime and
-/// takes no message. A missing hook or a refused attach stops it once the check's time is over; a
-/// hook Pi cannot load makes the `pi` of the session exit, so the session cannot be opened and EVY
-/// stops Pi then. Nothing reaches the model and nothing is written.
+/// my message waits for it. A missing hook or a refused attach stops it once the check's time is
+/// over; a hook Pi cannot load makes the `pi` of the session exit, so the session cannot be opened
+/// and EVY stops Pi then. Nothing reaches the model and nothing is written.
 async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fault) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(fault)).await;
     let error = bench.wait_failed().await;
@@ -199,18 +198,26 @@ async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fa
     assert!(error.starts_with(&stopped), "{fault:?}: {error}");
     let prompt = &bench.scenario("write_marker").prompt;
     send_prompt(&bench.host, None, prompt);
-    let refused = tokio::time::timeout(TIMING.live(), async {
-        loop {
-            match bench.host.events.recv().await.expect("engine closed") {
-                Event::PromptRefused { reason, .. } => return reason,
-                Event::TurnStarted { .. } => panic!("{fault:?}: a turn started"),
-                _ => {}
-            }
-        }
-    })
+    let snapshot = tokio::time::timeout(
+        TIMING.timeout(),
+        (bench.host.snapshot).wait_for(|snapshot| !snapshot.waiting.is_empty()),
+    )
     .await
-    .expect("the message was refused");
-    assert_eq!(refused, PromptRefusal::RuntimeFailed, "{fault:?}");
+    .expect("the message waits")
+    .unwrap()
+    .clone();
+    assert_eq!(snapshot.waiting[0].text, *prompt, "{fault:?}");
+    let Some(Blocked::Failed { parts }) = &snapshot.blocked else {
+        panic!("{fault:?}: {:?}", snapshot.blocked)
+    };
+    let agent = |part: &PartStatus| {
+        part.id == PartId::agent(kind) && matches!(part.health, PartHealth::Failed { .. })
+    };
+    assert!(parts.iter().any(agent), "{fault:?}: {parts:?}");
+    while let Ok(event) = bench.host.events.try_recv() {
+        let started = matches!(event, Event::TurnStarted { .. });
+        assert!(!started, "{fault:?}: a turn started");
+    }
     assert!(
         bench.model.messages_for(prompt).is_empty(),
         "the prompt reached the model"

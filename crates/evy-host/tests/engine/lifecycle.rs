@@ -7,10 +7,13 @@ use evy_contracts::runtime_names::{Feature, Features};
 use evy_host::api::{Draft, ModelState, ModelStatus, StartRequest};
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
+use evy_host::runtime::fake::agent_command;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
+use evy_test_support::processes::kill;
 
 use super::start::Window;
+use super::waiting::message;
 use super::*;
 
 #[derive(Deserialize)]
@@ -45,44 +48,6 @@ impl HostTuning {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host.plant().await;
-    let old_pid = fakes.pi.agent_pid().unwrap();
-
-    let crashed = host.prompt(Some(&conv), &FAKE.keywords.crash).await;
-    assert!(
-        crashed.turn_id.is_none() && !crashed.cancelled,
-        "{crashed:?}"
-    );
-    assert_eq!(host.turn_ids(&conv).len(), 1);
-
-    // Default backoff: the first restart comes after 1 s.
-    let snap = host
-        .wait_snap("restarted", |s| {
-            s.runtime.state == RuntimeState::Ready
-                && s.blocked.is_none()
-                && s.runtime.restart_count == 1
-        })
-        .await;
-    assert_eq!(fakes.pi.starts(), 2);
-    assert_ne!(fakes.pi.agent_pid(), Some(old_pid));
-    assert!(snap.runtime.agent.is_some());
-
-    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(reply.ok(), FX.recall.code.answer);
-    assert_eq!(
-        fakes.pi.imports().len(),
-        1,
-        "the crashed turn left the row dirty"
-    );
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
@@ -91,8 +56,7 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let mut host = Host::ready(&fixture.dir, fakes, opts).await;
 
     fakes.pi.fail_next_starts(backoff.attempts);
-    let crashed = host.prompt(None, &FAKE.keywords.crash).await;
-    assert!(crashed.turn_id.is_none());
+    let crashed = host.begin(None, &FAKE.keywords.crash).await;
     let snap = host
         .wait_snap("failed", |s| {
             matches!(s.runtime.state, RuntimeState::Failed { .. })
@@ -100,14 +64,71 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
         .await;
     assert_eq!(snap.runtime.restart_count as usize, backoff.attempts);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 1);
-    let error = host.refused(None, &FX.prompts.probe).await;
-    assert!(error.contains("can't answer"), "{error}");
+    let next = message(&new_id(), &FX.prompts.probe);
+    let blocked = host.held(&next).await;
+    assert!(matches!(blocked, Blocked::Failed { .. }), "{blocked:?}");
 
     host.send(Command::RestartRuntime);
+    host.finish(&crashed).await.ok();
+    host.echoes_next(&next).await;
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
-    host.prompt(None, &FX.prompts.greeting).await.ok();
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Kills the Pi that runs, and waits until EVY has done what follows.
+async fn pi_stops(fixture: &HostFixture, host: &mut Host) -> HostSnapshot {
+    let count = host.snap().runtime.restart_count;
+    kill(fixture.fakes.pi.agent_pid().unwrap());
+    host.wait_snap("the end of Pi dealt with", |s| match &s.runtime.state {
+        RuntimeState::Failed { .. } => true,
+        RuntimeState::Ready => s.runtime.restart_count > count && s.blocked.is_none(),
+        _ => false,
+    })
+    .await
+}
+
+/// Each start works, and passes its check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_starts_then_stops_every_time_ends_failed() {
+    let fixture = HostFixture::new();
+    let backoff = &FX.restart_backoff;
+    let opts = backoff.opts(backoff.delay);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    for _ in 0..backoff.attempts {
+        let snap = pi_stops(&fixture, &mut host).await;
+        assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    }
+    let snap = pi_stops(&fixture, &mut host).await;
+    let RuntimeState::Failed { error } = &snap.runtime.state else {
+        panic!("{:?}", snap.runtime)
+    };
+    assert!(error.contains("keeps stopping"), "{error}");
+    assert_eq!(fixture.fakes.pi.starts(), backoff.attempts + 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_stayed_up_starts_the_count_again() {
+    let fixture = HostFixture::new();
+    let mut opts = Opts::default();
+    opts.hooks.restart_backoff = Some(vec![FX.restart_backoff.delay]);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    assert_eq!(
+        pi_stops(&fixture, &mut host).await.runtime.state,
+        RuntimeState::Ready
+    );
+    let settings = evy_host::config::Settings::defaults();
+    host.clock.advance(settings.engine().restart_settled);
+    assert_eq!(
+        pi_stops(&fixture, &mut host).await.runtime.state,
+        RuntimeState::Ready
+    );
+    let state = pi_stops(&fixture, &mut host).await.runtime.state;
+    assert!(matches!(state, RuntimeState::Failed { .. }), "{state:?}");
     host.shutdown().await;
     fixture.assert_intact();
 }
@@ -148,7 +169,7 @@ async fn a_runtime_that_does_not_fit_is_reinstalled_once_then_fails() {
 
     // After a crash: one supervised restart, one reinstall, no further attempt.
     pi.speak_other_protocol_on_next_starts(4);
-    host.prompt(None, &FAKE.keywords.crash).await;
+    kill(pi.agent_pid().unwrap());
     let snap = host.wait_snap("failed after a crash", failed).await;
     assert_eq!(snap.runtime.restart_count, 1);
     assert_eq!(runs(pi), [2, 3, 4]);
@@ -861,8 +882,9 @@ async fn two_engines_keep_their_own_operational_settings() {
 
     fakes_a.pi.fail_next_starts(tuning.failing_starts);
     fakes_b.pi.fail_next_starts(tuning.failing_starts);
-    let crash = FAKE.keywords.crash.as_str();
-    let (_, _) = tokio::join!(a.prompt(None, crash), b.prompt(None, crash));
+    for fakes in [&fakes_a, &fakes_b] {
+        kill(fakes.pi.agent_pid().unwrap());
+    }
     let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
     let (snap_a, snap_b) = tokio::join!(
         a.wait_snap("A failed", failed),
@@ -898,7 +920,7 @@ async fn the_variable_alone_marks_a_process() {
     // The fake agent waits for its first request. macOS shows its environment, unlike that of the
     // system's own programs.
     let start = |name: &str, mark: Option<&str>| {
-        let mut command = tokio::process::Command::new(AGENT);
+        let mut command = agent_command(AGENT);
         command
             .arg("--state-dir")
             .arg(tmp.path().join(name))

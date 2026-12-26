@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use evy_contracts::MCP;
 use evy_contracts::parts::{PartHealth, PartStatus, SubCheck};
 use evy_contracts::runtime_names::mcp_tool_name;
-use evy_host::api::{ModelState, PromptRefusal};
+use evy_host::api::ModelState;
 use evy_host::config::Settings;
 use evy_host::config::parts::{Limit, packaged};
 use evy_host::engine::{CheckFault, Checked};
@@ -250,12 +250,12 @@ impl Host {
         status
     }
 
-    /// The run of `schedule` came due and was not tried: one that is refused fails in its chat.
+    /// The run of `schedule` came due and was not tried: one that is tried and fails says so in its chat.
     async fn leaves_its_run_waiting(&mut self, schedule: &Schedule) {
         // The scheduler is due to look now, and does before the second of these is taken.
         (self.clock).advance(Settings::defaults().engine().scheduler.tick);
         for _ in 0..2 {
-            self.refused(None, &FX.prompts.greeting).await;
+            self.held_then_withdrawn().await;
         }
         assert!(self.snap().active_turn.is_none());
         let tried = |e: &Event| is_turn_end(e, &schedule.conversation_id);
@@ -321,25 +321,22 @@ async fn a_failed_part_blocks_messages_schedules_and_tool_calls() {
     script.look_finds(Of::Model, Err(not_listed()));
     host.look();
     host.wait_broken(&[PartId::LocalModel]).await;
-    // EVY's own tools need neither the model nor the classifier.
-    let tool = mcp_tool_name(&MCP.server_name, &MCP.tools[0].name);
-    let own = json!({"tool": tool, "arguments": {}});
-    assert!(allowed(&hook.check("own", &own).await));
-    let reply = hook.check("write", call("workspace_write")).await;
-    assert!(denied(&reply, reason("unavailable")), "{reply}");
-    let error = host.finish(&chat).await.error.unwrap();
-    assert!(error.contains(&not_listed().reason()), "{error}");
+    host.paused(&chat).await;
+    let step = hook.ask("write", call("workspace_write"));
+    assert_eq!(step.await.unwrap(), None, "its launch is over");
 
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains(&not_listed().reason()), "{why}");
-    assert_eq!(host.refusal(), PromptRefusal::RuntimeFailed);
+    let Blocked::Failed { parts } = host.held_then_withdrawn().await else {
+        panic!("{:?}", host.snap().blocked)
+    };
+    assert_eq!(parts[0].health, failed(not_listed().reason()));
+    assert!(host.stop(&chat).await.cancelled);
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
     let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
 
-    // The check waited for the task to end. Once it passes, the schedule goes out.
+    // Once its check passes, the schedule goes out.
     script.look_finds(Of::Model, Ok(Vec::new()));
     asks.of(Of::Model).await.send(Ok(())).unwrap();
     host.wait_event(|e| {
@@ -436,9 +433,11 @@ async fn the_loop_takes_commands_while_checks_run() {
     let (script, mut asks) = Script::holding(&[Of::Server, Of::Agent]);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
     let _running = [asks.next().await, asks.next().await];
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("getting ready"), "{why}");
-    assert_eq!(host.refusal(), PromptRefusal::NotReady);
+    let blocked = host.held_then_withdrawn().await;
+    assert!(
+        matches!(blocked, Blocked::GettingReady { .. }),
+        "{blocked:?}"
+    );
     assert!(host.list().await.is_empty());
     host.shutdown().await;
 }
@@ -563,7 +562,7 @@ async fn only_a_full_check_makes_a_part_ready() {
     script.look_finds(Of::Model, Ok(Vec::new()));
     host.look();
     let verdict = asks.of(Of::Model).await;
-    host.refused(None, &FX.prompts.greeting).await;
+    host.held_then_withdrawn().await;
     assert_eq!(broken(&host.snap()), [PartId::LocalModel]);
     verdict.send(Ok(())).unwrap();
     host.wait_ready(RuntimeKind::Pi).await;
@@ -577,7 +576,7 @@ async fn only_a_full_check_makes_a_part_ready() {
     let looked = script.looked();
     host.look();
     waits::until("a look", TIMING.timeout(), || script.looked() == looked + 3).await;
-    host.refused(None, &FX.prompts.greeting).await;
+    host.held_then_withdrawn().await;
     assert_eq!(script.checks(Of::Model), 3);
     assert_eq!(broken(&host.snap()), [PartId::LocalModel]);
     host.shutdown().await;
@@ -903,7 +902,7 @@ async fn a_running_engine_has_its_stores_ready_and_checks_none_of_them() {
 }
 
 /// The model names no page in time: the call is refused at its deadline, and the check that this
-/// set off goes on for the model's health alone.
+/// set off says that the task waits for the model.
 #[tokio::test]
 async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     let fixture = HostFixture::new();
@@ -931,12 +930,11 @@ async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     let reply = held.await.unwrap().unwrap();
     assert!(denied(&reply, reason("unavailable")), "{reply}");
     let verdict = asks.of(Of::Model).await;
-    let ended = host.finish(&chat).await.error;
-    assert_eq!(ended.as_deref(), Some(unchecked("page_in_time")));
-    // Nobody waits for the check any more, and it still counts.
-    assert_eq!(host.snap().blocked, None);
+    assert_eq!(host.open(&chat).await.messages, []);
     verdict.send(Err(not_listed())).unwrap();
-    host.wait_broken(&[PartId::LocalModel]).await;
+    let snap = host.wait_broken(&[PartId::LocalModel]).await;
+    host.paused_for(&chat, &snap).await;
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 

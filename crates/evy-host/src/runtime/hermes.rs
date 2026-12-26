@@ -40,7 +40,7 @@ use crate::deps::toolset::Programs;
 use crate::disk::path_text;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
-use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
@@ -112,7 +112,7 @@ struct Gateway {
 
 #[expect(
     missing_debug_implementations,
-    reason = "holds the tool endpoint's bearer token, which must not be printed"
+    reason = "holds the owner's environment, which must not be printed"
 )]
 pub struct HermesAdapter {
     layout: DataLayout,
@@ -121,7 +121,6 @@ pub struct HermesAdapter {
     acp: AcpSettings,
     programs: ToolPrograms,
     features: FoundFeatures,
-    tools: Option<ToolEndpoint>,
     native: NativeLaunch,
     timing: ToolSettings,
     gateway: tokio::sync::Mutex<Option<Gateway>>,
@@ -147,7 +146,6 @@ impl HermesAdapter {
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.hermes().clone(),
-            tools: None,
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
             log: std::sync::Mutex::new(LogSink::discard()),
@@ -155,22 +153,17 @@ impl HermesAdapter {
         }
     }
 
-    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
-        self.tools = Some(tools);
-        self
-    }
-
     fn launch_from(
         &self,
         programs: &Programs,
-        hook: &HookEndpoint,
+        endpoints: &LaunchEndpoints,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
         let mark = (native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create())
             .context("preparing EVY's command mark")?;
-        let model = self.write_files(groups)?;
+        let model = self.write_files(groups, endpoints.tools.as_ref())?;
         Ok(Launch {
-            specs: self.specs(programs, Some((hook, &mark)))?,
+            specs: self.specs(programs, Some((&endpoints.hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
             model,
         })
@@ -298,16 +291,19 @@ impl HermesAdapter {
     /// a session. The plugin's folder is private, and so is the profile's when this creates it.
     ///
     /// Returns the model the profile names.
-    fn write_files(&self, launch: &LaunchGroups) -> Result<ModelBinding> {
+    fn write_files(
+        &self,
+        launch: &LaunchGroups,
+        tools: Option<&ToolEndpoint>,
+    ) -> Result<ModelBinding> {
         let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         self.create_folders()?;
-        let config =
-            profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
+        let config = profiles::render_hermes(&self.model, tools, launch, &self.timing)?;
         let rules = &profiles::PROFILE_RULES.hermes;
         let env = ProfileFile {
             path: self.env_path(),
             rules: &rules.env,
-            evys: profiles::hermes_env(self.tools.as_ref()),
+            evys: profiles::hermes_env(tools),
         };
         self.settle(&rules.config, config, Some(env), || {
             native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
@@ -620,7 +616,8 @@ impl RuntimeAdapter for HermesAdapter {
         self.ensure_dependencies(&programs, progress).await?;
         let groups = self.native.ensure(progress).await?;
         progress.report("writing Hermes config…");
-        self.write_files(&groups).map(drop)
+        self.write_files(&groups, Some(&ToolEndpoint::unissued()))
+            .map(drop)
     }
 
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
@@ -642,7 +639,7 @@ impl RuntimeAdapter for HermesAdapter {
         self.programs.condemn().await
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -656,7 +653,7 @@ impl RuntimeAdapter for HermesAdapter {
         // `prepare` normally wrote these already. Writing them again takes out what the last run
         // saved of EVY's values (such as a command exception) and restores EVY's copy of the
         // plugin.
-        let launch = self.launch_from(&programs, &hook, &groups)?;
+        let launch = self.launch_from(&programs, &endpoints, &groups)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;
@@ -701,12 +698,12 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
         *self
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.stop_gateway().await.map(drop)
+        self.stop_gateway().await
     }
 }
 

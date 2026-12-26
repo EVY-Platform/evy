@@ -4,14 +4,15 @@ use evy_contracts::parts::{Blocked, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{
-    App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    AnyView, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 
-use super::notices::debug_hint;
+use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
@@ -72,6 +73,7 @@ impl ChatView {
             RuntimeState::Stopped => format!("{runtime} is stopped"),
             RuntimeState::Preparing { step } => format!("Preparing {runtime}: {step}"),
             RuntimeState::Starting => format!("Starting {runtime}…"),
+            RuntimeState::Ready if self.is_paused() => format!("Paused · {}", model()),
             RuntimeState::Ready | RuntimeState::Busy if scheduled => {
                 format!("Running scheduled prompt · {}", model())
             }
@@ -104,6 +106,7 @@ impl ChatView {
             return t.palette.red;
         }
         match &s.runtime.state {
+            RuntimeState::Ready if self.is_paused() => t.palette.yellow,
             RuntimeState::Ready => t.palette.green,
             RuntimeState::Busy => t.palette.accent,
             RuntimeState::Failed { .. } => t.palette.red,
@@ -113,20 +116,19 @@ impl ChatView {
     }
 
     fn switch_runtime(&mut self, kind: RuntimeKind, cx: &mut Context<Self>) {
-        if self.switcher_locked() || self.snapshot.selected_runtime == kind {
+        if self.switcher_locked().is_some() || self.snapshot.selected_runtime == kind {
             return;
         }
         self.commands.tell(Command::SwitchRuntime(kind));
         cx.notify();
     }
 
-    fn switcher_locked(&self) -> bool {
-        self.engine == EngineLink::Closing
-            || self
-                .snapshot
-                .switch
-                .as_ref()
-                .is_some_and(|s| s.error.is_none())
+    /// Why I cannot switch now, which the switcher says while it is locked.
+    fn switcher_locked(&self) -> Option<SharedString> {
+        if self.engine == EngineLink::Closing {
+            return Some(CLOSING.into());
+        }
+        self.snapshot.no_switch.clone().map(SharedString::from)
     }
 
     /// Which runtime the switcher paints as current. During a rollback that has not
@@ -143,7 +145,8 @@ impl ChatView {
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.switcher_shown();
-        let locked = self.switcher_locked();
+        let why = self.switcher_locked();
+        let locked = why.is_some();
         let settings = self.settings;
         let t = &settings.theme;
         h_flex()
@@ -170,9 +173,10 @@ impl ChatView {
                         el.bg(t.palette.selected).text_color(t.palette.foreground)
                     })
                     .when(!selected, |el| {
-                        el.text_color(t.palette.muted_foreground)
+                        el.when(locked, |el| el.text_color(t.palette.subtle_foreground))
                             .when(!locked, |el| {
                                 el.cursor_pointer()
+                                    .text_color(t.palette.muted_foreground)
                                     .hover(|s| s.text_color(t.palette.secondary_foreground))
                             })
                     })
@@ -181,6 +185,12 @@ impl ChatView {
                     .child(kind.display_name())
                     .test_support()
             }))
+            .when_some(why, |el, why| {
+                el.aria_label(why.clone())
+                    .tooltip_show_delay(settings.chat.switcher_hint_delay)
+                    .tooltip(hint("switcher-hint", why))
+            })
+            .test_support()
     }
 
     pub(super) fn render_header(
@@ -281,6 +291,21 @@ fn other_model(runtime: RuntimeKind, other: &OtherModel) -> String {
         named(agents, true),
         named(evys, agents.address != evys.address)
     )
+}
+
+/// What stands by the pointer while it rests on an element.
+fn hint(id: &'static str, text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let text = text.clone();
+        let line = move |_: &mut Window, _: &mut App| {
+            div()
+                .id(id)
+                .aria_label(text.clone())
+                .child(text.clone())
+                .test_support()
+        };
+        Tooltip::element(line).build(window, cx)
+    }
 }
 
 /// A header button that opens and closes a panel, painted as selected while it is open.

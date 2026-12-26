@@ -12,8 +12,8 @@ use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 use evy_contracts::{ACP, PREFLIGHT, Verb, fill};
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
-    ApprovalView, AuditView, Command, Event, HistoryRequest, OwnerDecision, RuntimeState, ToolView,
-    WaitingPrompt,
+    ApprovalView, AuditView, Command, Event, HistoryRequest, HostSnapshot, OwnerDecision,
+    RuntimeState, ToolView, WaitingPrompt,
 };
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
@@ -618,6 +618,14 @@ pub(crate) fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, 
     host.commands.send(Command::SendPrompt(prompt)).unwrap();
 }
 
+/// Fails a live test at once when its message waits for a part that failed: nothing in these tests
+/// repairs one, so the message would never be sent.
+pub(crate) fn assert_not_held(snapshot: &HostSnapshot, prompt: &str) {
+    let failed = matches!(snapshot.blocked, Some(Blocked::Failed { .. }));
+    let held = failed && !snapshot.waiting.is_empty();
+    assert!(!held, "{prompt} waits: {:?}", snapshot.blocked);
+}
+
 /// How one prompt ended.
 #[derive(Debug)]
 pub(crate) struct Ran {
@@ -655,7 +663,11 @@ pub(crate) async fn run_turn(
             activity: BTreeMap::new(),
         };
         loop {
-            let pending = host.snapshot.borrow().pending_approvals.clone();
+            let pending = {
+                let snapshot = host.snapshot.borrow_and_update();
+                assert_not_held(&snapshot, prompt);
+                snapshot.pending_approvals.clone()
+            };
             for question in pending {
                 if ran
                     .asked

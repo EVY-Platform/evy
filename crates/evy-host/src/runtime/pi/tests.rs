@@ -206,7 +206,7 @@ fn the_launch_runs_the_pi_found_with_evys_profile_folders() {
     let l = &FX.launch;
     let (a, programs) = launching(tmp.path());
     let Launch { spec, .. } = a
-        .launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
+        .launch_from(&programs, &HookEndpoint::fixture().into(), &a.launch_now())
         .unwrap();
     let at = |place: &str| a.programs.home().join(place);
     assert_eq!(spec.program, at(&HOME.pi_acp));
@@ -323,7 +323,7 @@ async fn a_start_with_no_pi_found_runs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, _) = launching(tmp.path());
     let error = a
-        .start(LogSink::discard(), HookEndpoint::fixture())
+        .start(LogSink::discard(), HookEndpoint::fixture().into())
         .await
         .err()
         .unwrap();
@@ -346,7 +346,7 @@ async fn import_records_the_configured_model() {
     let a = PiAdapter::new(&config_in(tmp.path()).with_settings(settings));
     let error = a.import_history(&o.session_id, &[]).await.unwrap_err();
     assert_eq!(error.to_string(), "no launch has read Pi's profile");
-    a.write_config(&a.launch_now(), None).unwrap();
+    a.write_config(&a.launch_now(), None, None).unwrap();
     a.import_history(&o.session_id, &[]).await.unwrap();
     let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
     let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
@@ -360,7 +360,7 @@ async fn import_writes_a_new_file_only() {
     let tmp = tempfile::tempdir().unwrap();
     let i = &FX.import;
     let a = adapter_in(tmp.path());
-    a.write_config(&a.launch_now(), None).unwrap();
+    a.write_config(&a.launch_now(), None, None).unwrap();
     let turns = vec![i.turn.clone()];
     a.import_history(&i.session_id, &turns).await.unwrap();
     let text = std::fs::read_to_string(a.import_path(&i.session_id)).unwrap();
@@ -407,7 +407,7 @@ async fn session_id_lengths_for_import_and_discard() {
     let a = adapter_in(tmp.path());
     let id = |len: usize| FX.session_ids.filler.repeat(len);
     let max = a.lifecycle.session_id_bytes;
-    a.write_config(&a.launch_now(), None).unwrap();
+    a.write_config(&a.launch_now(), None, None).unwrap();
     a.import_history(&id(max), &[]).await.unwrap();
     assert!(a.import_history(&id(max + 1), &[]).await.is_err());
     std::fs::write(a.import_path(&id(max + 1)), b"").unwrap();
@@ -452,7 +452,9 @@ fn every_launch_passes_this_launchs_address_and_token() {
     let all = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
     for groups in [&all[..], &[ToolGroup::Browser]] {
         let a = with_groups(tmp.path(), groups);
-        let Launch { spec, .. } = a.launch_from(&programs, &hook, &a.launch_now()).unwrap();
+        let Launch { spec, .. } = a
+            .launch_from(&programs, &hook.clone().into(), &a.launch_now())
+            .unwrap();
         for (name, value) in hook.env() {
             assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
         }
@@ -470,7 +472,7 @@ async fn a_start_without_the_browser_server_runs_nothing() {
     let (a, _) = launching(tmp.path());
     fake_home::put_pi(a.programs.home(), &FX.launch.bare_program);
     let error = a
-        .start(LogSink::discard(), HookEndpoint::fixture())
+        .start(LogSink::discard(), HookEndpoint::fixture().into())
         .await
         .unwrap_err();
     let missing = a.native.for_start().await.unwrap_err();
@@ -552,7 +554,9 @@ async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {
     fake_home::installed_by_evy(&config_in(tmp.path()), PI_ACP, "0.0.8");
     let there = |place: &str| a.programs.home().join(place).exists();
     let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
-    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    let start = a
+        .start(LogSink::discard(), HookEndpoint::fixture().into())
+        .await;
     for error in [prepared, start.unwrap_err()] {
         let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
         assert!(matches!(unfit.why, Unfit::TooOld(_)), "{unfit}");
@@ -594,12 +598,12 @@ async fn a_hook_that_cannot_be_written_fails_the_launch() {
     let (a, programs) = launching(tmp.path());
     std::fs::write(a.layout.hooks_dir(), "").unwrap();
     let error = a
-        .launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
+        .launch_from(&programs, &HookEndpoint::fixture().into(), &a.launch_now())
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
     assert!(
-        a.start(LogSink::discard(), HookEndpoint::fixture())
+        a.start(LogSink::discard(), HookEndpoint::fixture().into())
             .await
             .is_err()
     );
@@ -615,7 +619,10 @@ fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
     // Nothing to read or remove there, so only writing the mark fails.
     std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
     let hook = HookEndpoint::fixture();
-    let error = (a.launch_from(&programs, &hook, &a.launch_now()).err()).unwrap();
+    let error = (a
+        .launch_from(&programs, &hook.into(), &a.launch_now())
+        .err())
+    .unwrap();
     assert!(
         format!("{error:#}").contains("preparing EVY's command prefix"),
         "{error:#}"
@@ -644,7 +651,7 @@ fn run_as_pi(launch: &Launch, args: &[&str], without: Option<&str>) -> std::proc
 }
 
 fn launched(a: &PiAdapter, programs: &Programs) -> Launch {
-    a.launch_from(programs, &HookEndpoint::fixture(), &a.launch_now())
+    a.launch_from(programs, &HookEndpoint::fixture().into(), &a.launch_now())
         .unwrap()
 }
 
@@ -715,7 +722,10 @@ fn an_owner_without_a_home_starts_nothing() {
     let programs = fake_home::programs(a.programs.home());
     assert_eq!(a.file_home(), None);
     let hook = HookEndpoint::fixture();
-    let error = (a.launch_from(&programs, &hook, &a.launch_now()).err()).unwrap();
+    let error = (a
+        .launch_from(&programs, &hook.into(), &a.launch_now())
+        .err())
+    .unwrap();
     assert!(format!("{error:#}").contains("home folder"), "{error:#}");
 }
 

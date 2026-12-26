@@ -69,6 +69,9 @@ pub struct EngineTiming {
     pub restart_delay: Duration,
     pub restart_multiplier: u32,
     pub restart_attempts: u32,
+    /// An agent that ran this long starts the count of its restarts again.
+    #[serde(rename = "restart_settled_ms", with = "ms")]
+    pub restart_settled: Duration,
 }
 
 /// The durations of [`SchedulerSettings`](super::operational::SchedulerSettings).

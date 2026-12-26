@@ -2,13 +2,14 @@
 //! and removes them around what it does otherwise.
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
-use evy_host::api::{ModelState, PromptRefusal};
+use evy_host::api::ModelState;
 use evy_host::config::Settings;
 use evy_host::deps::fake::{FakeFailure, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
 use super::start::store_file;
+use super::waiting::message;
 use super::*;
 
 const OLD: &str = "1.0.0";
@@ -207,9 +208,9 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
     let snap = host.snap();
     let shown = "updating Pi's ACP adapter: replacing it".to_owned();
     assert_eq!(snap.runtime.state, RuntimeState::Preparing { step: shown });
-    assert_eq!(snap.refuses, Some(PromptRefusal::Updating));
-    let why = host.refused(None, &FX.prompts.probe).await;
-    assert!(why.contains("updating Pi's ACP adapter"), "{why}");
+    let next = message(&conv, &FX.prompts.probe);
+    let tool = "Pi's ACP adapter".to_owned();
+    assert_eq!(host.held(&next).await, Blocked::Updating { tool });
     // Neither may start a runtime under the update.
     host.send(Command::RestartRuntime);
     host.wait_logged("restart refused").await;
@@ -225,7 +226,7 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
     assert_eq!(versions["pi-acp"], NEW);
     assert_eq!((fakes.pi.prepares(), fakes.pi.starts()), (2, 2));
     assert_eq!(computer.model.steps(), [], "the model was left alone");
-    host.prompt(Some(&conv), &FX.prompts.probe).await.ok();
+    host.echoes_next(&next).await;
     host.shutdown().await;
     computer.host.assert_intact();
 }
@@ -330,12 +331,12 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
         let snap = host
             .wait_snap("the model's update", |s| s.model.state == updating)
             .await;
-        assert_eq!(snap.refuses, Some(PromptRefusal::Updating));
+        assert!(matches!(snap.blocked, Some(Blocked::Updating { .. })));
         assert_eq!(snap.runtime.state, RuntimeState::Ready, "Pi runs on");
         gate.notify_one();
         host.updated("ollama").await;
         host.wait_snap("the model", |s| {
-            s.model.state == ModelState::Ready && s.refuses.is_none()
+            s.model.state == ModelState::Ready && s.blocked.is_none()
         })
         .await;
         assert_eq!(computer.model.steps(), official);

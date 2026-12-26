@@ -626,50 +626,51 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     let mut host = fixture.ready().await;
     let (tools, data) = (&FX.tools, &FX.schedule_tools);
     let statuses = &data.statuses;
-    let pi = RuntimeKind::Pi;
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
-    let time = host.call_tool(pi, &tools.time, json!({})).await.unwrap();
+    let time = host.call_tool(&tools.time, json!({})).await.unwrap();
     assert!(time["utc"].as_str().unwrap().ends_with('Z'));
     assert!(time.get("local").is_some() && time.get("time_zone").is_some());
 
     // EVY supplies the chat the schedule belongs to. The model supplies the prompt and time.
     let weekly = data.weekly.clone();
-    let created = host.call_tool(pi, &tools.create, weekly.clone()).await;
+    let created = host.call_tool(&tools.create, weekly.clone()).await;
     let created = created.unwrap();
     let id = created["schedule"]["id"].as_str().unwrap().to_owned();
     assert_eq!(created["schedule"]["conversation_id"], chat);
     assert_eq!(created["schedule"]["prompt"], data.weekly_prompt.as_str());
     assert_eq!(created["next_due_utc"], data.weekly_next_due_utc.as_str());
     // A model that repeats the call gets the first answer, not a second schedule.
-    let repeated = host.call_tool(pi, &tools.create, weekly).await;
+    let repeated = host.call_tool(&tools.create, weekly).await;
     assert_eq!(repeated.unwrap(), created);
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
     let by_id = json!({"id": id});
-    // The stopped runtime's credential cannot act in this turn.
-    let other = host
-        .call_tool(RuntimeKind::Hermes, &tools.pause, by_id.clone())
-        .await;
+    // A call of a runtime that was stopped cannot act in this turn.
+    host.observed.hook.shift_stamp(-1, 0);
+    let other = host.call_tool(&tools.pause, by_id.clone()).await;
     assert!(other.unwrap_err().contains("no longer active"));
+    let untouched = host.store.schedule(&id).unwrap().unwrap();
+    assert_eq!(json!(untouched.status), statuses.active.as_str());
+    host.observed.hook.shift_stamp(1, 0);
     let missing = host
-        .call_tool(pi, &tools.pause, json!({"id": data.missing_id}))
+        .call_tool(&tools.pause, json!({"id": data.missing_id}))
         .await;
     assert!(missing.unwrap_err().contains("does not exist"));
     let vague = data.vague.clone();
-    assert!(host.call_tool(pi, &tools.create, vague).await.is_err());
+    assert!(host.call_tool(&tools.create, vague).await.is_err());
 
     // Pausing cancels a run that is still queued behind this turn.
-    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    let queued = host.call_tool(&tools.run, by_id.clone()).await;
     assert!(queued.unwrap()["queued"]["manual_id"].is_string());
     assert_eq!(host.store.requested_runs().unwrap().len(), 1);
-    let paused = host.call_tool(pi, &tools.pause, by_id.clone()).await;
+    let paused = host.call_tool(&tools.pause, by_id.clone()).await;
     assert_eq!(paused.unwrap()["status"], statuses.paused.as_str());
     let runs = host.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].state, RunState::Skipped);
-    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    let queued = host.call_tool(&tools.run, by_id.clone()).await;
     assert!(queued.unwrap_err().contains("no longer active"));
     // Only an immediate repeat is answered from memory: each of these reaches the schedule.
     for (tool, status) in [
@@ -677,35 +678,35 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
         (&tools.pause, &statuses.paused),
         (&tools.resume, &statuses.active),
     ] {
-        let changed = host.call_tool(pi, tool, by_id.clone()).await.unwrap();
+        let changed = host.call_tool(tool, by_id.clone()).await.unwrap();
         assert_eq!(changed["status"], status.as_str());
         let saved = host.store.schedule(&id).unwrap().unwrap();
         assert_eq!(json!(saved.status), status.as_str());
     }
 
     let mut daily = data.daily.clone();
-    let missing_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    let missing_id = host.call_tool(&tools.update, daily.clone()).await;
     assert!(missing_id.unwrap_err().contains("requires an id"));
     daily["id"] = json!(data.missing_id);
-    let unknown_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    let unknown_id = host.call_tool(&tools.update, daily.clone()).await;
     assert!(unknown_id.unwrap_err().contains("does not exist"));
     daily["id"] = json!(id);
-    let create_with_id = host.call_tool(pi, &tools.create, daily.clone()).await;
+    let create_with_id = host.call_tool(&tools.create, daily.clone()).await;
     assert!(create_with_id.unwrap_err().contains("unknown field `id`"));
-    let edited = host.call_tool(pi, &tools.update, daily).await.unwrap();
+    let edited = host.call_tool(&tools.update, daily).await.unwrap();
     assert_eq!(edited["schedule"]["id"], id.as_str());
     assert_eq!(edited["schedule"]["revision"], data.edited_revision);
     assert_eq!(edited["schedule"]["conversation_id"], chat);
-    let removed = host.call_tool(pi, &tools.remove, by_id).await;
+    let removed = host.call_tool(&tools.remove, by_id).await;
     assert_eq!(removed.unwrap()["status"], statuses.removed.as_str());
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed, json!([]));
 
     // A tool's effect is saved when the tool replies. Stopping the turn keeps it, with the chat
     // it belongs to, even though this first turn is never saved.
     host.send(Command::CancelTurn);
     assert!(host.finish(&chat).await.cancelled);
-    let list = host.call_tool(pi, &tools.list, json!({})).await;
+    let list = host.call_tool(&tools.list, json!({})).await;
     assert_eq!(list.unwrap_err(), "This tool needs an active EVY turn");
     assert!(host.turn_ids(&chat).is_empty());
     assert!(host.store.conversation(&chat).unwrap().is_some());
@@ -727,8 +728,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     let chat = schedule.conversation_id.clone();
     host.wait_chunk(&chat).await;
 
-    let pi = RuntimeKind::Pi;
-    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    let listed = host.call_tool(&tools.list, json!({})).await.unwrap();
     assert_eq!(listed[0]["id"], schedule.id.as_str());
     let by_id = json!({"id": schedule.id});
     let another = FX.schedule_tools.another.clone();
@@ -739,7 +739,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
         (&tools.run, by_id),
         (&tools.create, another),
     ] {
-        let refused = host.call_tool(pi, tool, arguments).await.unwrap_err();
+        let refused = host.call_tool(tool, arguments).await.unwrap_err();
         assert!(
             refused.contains("scheduled turn cannot"),
             "{tool}: {refused}"

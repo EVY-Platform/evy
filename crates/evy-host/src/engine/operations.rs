@@ -78,6 +78,16 @@ pub(crate) enum Outcome {
     Unknown,
 }
 
+impl From<evy_contracts::Outcome> for Outcome {
+    fn from(reported: evy_contracts::Outcome) -> Outcome {
+        match reported {
+            evy_contracts::Outcome::Completed => Outcome::Completed { provider_ref: None },
+            evy_contracts::Outcome::Failed => Outcome::Failed,
+            evy_contracts::Outcome::Unknown => Outcome::Unknown,
+        }
+    }
+}
+
 /// A decision recorded without a dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -240,11 +250,16 @@ fn ids_in(conn: &Connection, state: State) -> anyhow::Result<Vec<String>> {
 /// The kind of check that names an operation as a whole: access for the effect an access
 /// request asks for (reading), action for everything else.
 fn class(op: &Operation) -> Kind {
-    if op.effect().kind() == PERMISSIONS.intent.access_effect {
+    if only_reads(op) {
         Kind::Access
     } else {
         Kind::Action
     }
+}
+
+/// Whether `op` changes nothing: its effect is the one an access request asks for.
+pub(super) fn only_reads(op: &Operation) -> bool {
+    op.effect().kind() == PERMISSIONS.intent.access_effect
 }
 
 /// `authority` by kind, access first. Refuses what cannot count for `op` at `now_ms` whatever
@@ -473,7 +488,7 @@ impl PermissionStore {
         })
     }
 
-    #[cfg(test)]
+    /// `None`: it was never dispatched.
     pub(crate) fn state(&self, id: &str) -> Result<Option<State>, StoreUnavailable> {
         Ok(record_in(&self.lock(), id)?.map(|record| record.state))
     }

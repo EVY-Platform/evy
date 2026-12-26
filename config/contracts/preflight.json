@@ -29,6 +29,9 @@
     "unbound": "EVY cannot check what this step would change, so it did not run.",
     "relative_path": "This step needs an absolute path, so it did not run. Try again with the full path, starting with /.",
     "ambiguous_path": "This path goes through .. in a way that can mean two different files, so this step did not run. Try again with the full path, without any .. in it.",
-    "store_unavailable": "EVY could not record this step, so it did not run."
+    "store_unavailable": "EVY could not record this step, so it did not run.",
+    "paused": "EVY paused this task, so this step did not run.",
+    "already_done": "This step was already done earlier in this task, so EVY did not do it again. Go on with what is left.",
+    "skipped": "EVY could not tell whether this step had already happened, and it is not to be done again, so it did not run. Go on with what is left."
   }
 }

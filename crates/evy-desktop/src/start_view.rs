@@ -6,7 +6,7 @@
 //! [`AppView`] away again.
 //!
 //! It also keeps my drafts (`Drafts`): it saves the box when I stop typing, when a message comes
-//! back and when I quit, and fills it with what the last run left.
+//! back, when I open another chat and when I quit, and fills the boxes with what the last run left.
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::RuntimeKind;
@@ -31,7 +31,7 @@ use crate::actions::{FitScreen, Quit, ToggleFullscreen};
 use crate::app_view::{AppView, ShutdownState};
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::chrome::WindowChrome as _;
-use crate::drafts::{self, Drafts};
+use crate::drafts::{self, Boxes, Drafts};
 use crate::settings::{DesktopSettings, current, desktop, window_title};
 use crate::{composer, gone};
 
@@ -63,6 +63,8 @@ pub struct StartView {
     composer: Entity<TextareaState>,
     /// The chat the box belongs to, while there is no [`AppView`] (`None`: a new one).
     chat: Option<String>,
+    /// The boxes of the other chats, while there is no [`AppView`].
+    boxes: Boxes,
     drafts: Drafts,
     /// Saves the box once I stopped typing.
     saving: Option<Task<()>>,
@@ -97,6 +99,7 @@ impl StartView {
             shown: Shown::Opening,
             composer,
             chat: None,
+            boxes: Boxes::default(),
             saving: None,
             quitting: None,
             copied: false,
@@ -163,21 +166,37 @@ impl StartView {
         })
     }
 
-    /// Puts the drafts of the last run in the box, before what I typed meanwhile.
+    /// Puts the drafts of the last run in the boxes. The one of the last chat is on screen, before what I
+    /// typed meanwhile.
     fn read_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((chat, left)) = self.drafts.read() else {
+        let Some(left) = self.drafts.read() else {
             return;
         };
-        self.chat = chat;
-        self.put_in_box(&left, window, cx);
-        self.drafts.take_sent();
+        if let Some((chat, _)) = left.last() {
+            self.chat.clone_from(chat);
+        }
+        drop(self.drafts.take_sent());
+        self.put_in_boxes(left, window, cx);
         self.save_box(cx);
     }
 
-    /// Puts `text` in the start view's box, before what is there.
-    fn put_in_box(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value();
-        composer::set_text(&self.composer, drafts::join([text, &typed]), window, cx);
+    /// Puts each text in the start view's box of its chat, before what is there. Saves all but the one
+    /// on screen.
+    fn put_in_boxes(
+        &mut self,
+        texts: Vec<(Option<String>, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (chat, text) in texts {
+            if chat == self.chat {
+                let typed = self.composer.read(cx).value();
+                composer::set_text(&self.composer, drafts::join([&*text, &typed]), window, cx);
+            } else {
+                let all = self.boxes.put_before(chat.clone(), &text, None);
+                self.drafts.save_box(chat, &all);
+            }
+        }
     }
 
     fn save_soon(&mut self, cx: &Context<Self>) {
@@ -200,12 +219,13 @@ impl StartView {
             None => (self.chat.clone(), self.composer.clone()),
         };
         let text = input.read(cx).value();
-        self.drafts.save_box(chat, &drafts::join([&*text]));
+        self.drafts.save_box(chat, &text);
     }
 
     fn on_chat(&mut self, event: &ChatEvent, cx: &Context<Self>) {
         match event {
             ChatEvent::BoxChanged | ChatEvent::OpenChanged(_) => self.save_soon(cx),
+            ChatEvent::BoxKept { chat, text } => self.drafts.save_box(chat.clone(), text),
             // The message is a draft of its own before its text leaves the one of the box.
             ChatEvent::Sent(prompt) => {
                 self.drafts.sent(prompt);
@@ -254,10 +274,13 @@ impl StartView {
         let app = cx.new(|cx| AppView::new(handle, window, cx));
         let typed = self.composer.read(cx).value();
         let chat = app.read(cx).chat().clone();
+        let boxes = std::mem::take(&mut self.boxes);
         chat.update(cx, |chat, cx| {
             chat.open(self.chat.take(), window, cx);
             chat.set_draft(&typed, window, cx);
+            chat.set_boxes(boxes);
         });
+        app.update(cx, AppView::list_drafts);
         let events = cx.subscribe(&chat, |this, _: Entity<ChatView>, event, cx| {
             this.on_chat(event, cx);
         });
@@ -270,10 +293,12 @@ impl StartView {
         if let Shown::App { app, .. } = &self.shown {
             let chat = app.read(cx).chat().read(cx);
             self.chat = chat.open_conversation().map(str::to_owned);
-            let typed = chat.composer().read(cx).value();
+            let typed = chat.composer().read(cx).value().to_string();
+            self.boxes = chat.boxes().clone();
+            composer::set_text(&self.composer, typed, window, cx);
             // Nobody answers for a message on its way any more.
-            let text = drafts::join([&*self.drafts.take_sent(), &typed]);
-            composer::set_text(&self.composer, text, window, cx);
+            let sent = self.drafts.take_sent();
+            self.put_in_boxes(sent, window, cx);
             (self.composer).update(cx, |state, cx| state.focus(window, cx));
         }
         let saves = !unsaved(&failure);

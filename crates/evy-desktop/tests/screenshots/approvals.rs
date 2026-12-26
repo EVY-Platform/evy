@@ -78,6 +78,7 @@ fn asking_in_ferry(
         s.runtime.kind = runtime;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: ferry().into(),
             message_id: None,
             runtime,
@@ -235,6 +236,7 @@ pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
         *s = snapshot;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: quiz.into(),
             message_id: None,
             runtime: RuntimeKind::Pi,

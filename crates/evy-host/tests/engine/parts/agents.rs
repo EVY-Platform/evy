@@ -216,32 +216,17 @@ async fn an_agent_is_checked_again_between_tasks_and_none_starts_meanwhile() {
     host.stop(&chat).await;
     host.wait_snap("Pi is checked", |s| waited_for(s) == [PI])
         .await;
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("getting ready"), "{why}");
+    let blocked = host.held_then_withdrawn().await;
+    assert!(
+        matches!(blocked, Blocked::GettingReady { .. }),
+        "{blocked:?}"
+    );
     pi.release_sessions().unwrap();
     let status = host.part_checked().await;
     assert_eq!((status.id, status.health), (PI, PartHealth::Ready));
     host.shutdown().await;
 }
 
-/// Its restarts are counted from the last check it passed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_passed_its_check_may_stop_as_often_again() {
-    let backoff = &FX.restart_backoff;
-    let fixture = HostFixture::new();
-    let opts = backoff.opts(Duration::ZERO);
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    for restarts in 1..=backoff.attempts + 1 {
-        host.prompt(None, &FAKE.keywords.crash).await;
-        host.wait_snap("restarted", |s| {
-            s.blocked.is_none() && s.runtime.restart_count as usize == restarts
-        })
-        .await;
-    }
-    host.shutdown().await;
-}
-
-/// Its restarts count until a check passes, so they end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_exits_in_each_check_is_not_restarted_for_ever() {
     let backoff = &FX.restart_backoff;
@@ -386,8 +371,7 @@ async fn both_agents_failed_gives_both_reasons() {
         };
         assert!(reason.contains(&format!("starting {agent}")), "{reason}");
     }
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("Pi is not working") && why.contains("Hermes is not working"));
+    assert_eq!(Some(host.held_then_withdrawn().await), snap.blocked);
 
     // Once one works, what was wrong with the other holds nothing back.
     host.send(Command::RestartRuntime);

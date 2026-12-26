@@ -195,9 +195,13 @@ class HermesOutcomes(unittest.TestCase):
         )
         return [sent["body"] for sent in ROUTE.seen]
 
-    def test_a_call_that_timed_out_is_reported_as_failed(self):
+    def test_a_call_that_timed_out_is_reported_as_unknown(self):
+        unknown = {"verb": "report", "operation": "op-a", "outcome": "unknown"}
+        self.assertEqual(self.result("timeout", "tool_timeout"), [unknown])
+
+    def test_a_call_that_returned_an_error_is_reported_as_failed(self):
         failed = {"verb": "report", "operation": "op-a", "outcome": "failed"}
-        self.assertEqual(self.result("timeout", "tool_timeout"), [failed])
+        self.assertEqual(self.result("error", "tool_error"), [failed])
 
     def test_unreadable_arguments_leave_the_running_calls_operation_in_place(self):
         self.assertEqual(self.result("error", "invalid_tool_arguments"), [])

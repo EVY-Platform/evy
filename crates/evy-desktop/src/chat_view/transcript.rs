@@ -41,7 +41,8 @@ impl ChatView {
     fn tail_rows(&self, said: usize) -> Vec<Row> {
         let later = &self.messages[said..];
         let reply = self.visible_active();
-        let reply = reply.map(|reply| (reply.started_at_ms, unsaved_rows(reply, true)));
+        let reply =
+            reply.map(|reply| (reply.started_at_ms, unsaved_rows(reply, !self.is_paused())));
         let (mut rows, before) = by_time(reply.into_iter().collect(), later);
         rows.extend(later[before..].iter().cloned().map(Row::Message));
         rows.extend(self.starting_row());

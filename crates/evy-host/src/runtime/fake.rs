@@ -24,7 +24,7 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
@@ -42,6 +42,17 @@ pub struct FakeImport {
     pub session_id: String,
     pub turns: Vec<HistoryTurn>,
     pub ok: bool,
+}
+
+/// A command that runs the `evy-fake-agent` binary `program`. Every test starts it with this.
+///
+/// EVY closes an agent's input and may kill it at any moment after that. A build that measures coverage
+/// writes a profile as it exits, and a kill meanwhile cuts the file short, which fails the whole report.
+/// The report leaves the agent's binary out, so its profile goes nowhere.
+pub fn agent_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.env("LLVM_PROFILE_FILE", "/dev/null");
+    command
 }
 
 /// One call to the permission route at `hook`, as a runtime's hook makes it: the status and the
@@ -85,6 +96,10 @@ pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
 
 pub fn check_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.check_hold_file)
+}
+
+pub fn steer_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.steer_hold_file)
 }
 
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
@@ -146,6 +161,7 @@ struct Knobs {
     other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
+    fail_cleanup: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
@@ -316,6 +332,11 @@ impl FakeAdapter {
         self.knobs().fail_stop += 1;
     }
 
+    /// The next `cleanup` fails.
+    pub fn fail_next_cleanup(&self) {
+        self.knobs().fail_cleanup += 1;
+    }
+
     /// The next import writes an unreadable session file, so the `session/load` after it fails.
     pub fn corrupt_next_import(&self) {
         self.knobs().corrupt_import += 1;
@@ -363,6 +384,22 @@ impl FakeAdapter {
 
     pub fn release_check(&self) -> Result<()> {
         remove_if_present(&check_hold_path(&self.state_dir))
+    }
+
+    /// Keep every steering message unanswered until [`FakeAdapter::release_steers`].
+    pub fn hold_steers(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(steer_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    /// Whether the agent has a steering message that [`FakeAdapter::hold_steers`] keeps unanswered.
+    pub fn holds_a_steer(&self) -> bool {
+        std::fs::metadata(steer_hold_path(&self.state_dir)).is_ok_and(|file| file.len() > 0)
+    }
+
+    pub fn release_steers(&self) -> Result<()> {
+        remove_if_present(&steer_hold_path(&self.state_dir))
     }
 
     /// What agents started from now on do with a steering message.
@@ -578,7 +615,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         ensure!(
             !take(&mut self.knobs().fail_start),
@@ -588,7 +625,7 @@ impl RuntimeAdapter for FakeAdapter {
         ensure!(!changed, super::ProgramsChanged);
         let features = self.features.read(&self.agent())?;
         super::native_tools::command_marks_in(&self.state_dir).create()?;
-        let mut cmd = tokio::process::Command::new(&self.agent_bin);
+        let mut cmd = agent_command(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
             .arg("--name")
@@ -597,7 +634,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
             .arg("--runtime")
             .arg(self.kind.as_str());
-        cmd.envs(hook.env());
+        cmd.envs(endpoints.hook.env());
         {
             let mut knobs = self.knobs();
             cmd.arg("--steering").arg(wire_name(&knobs.steering));
@@ -706,8 +743,11 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(crate::runtime::process::LeftRunning(left))
     }
 
-    async fn cleanup(&self, _log: LogSink) -> Result<()> {
+    async fn cleanup(&self, _log: LogSink) -> Result<crate::runtime::process::LeftRunning> {
         self.cleanups.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if take(&mut self.knobs().fail_cleanup) {
+            bail!("scripted cleanup failure");
+        }
+        Ok(crate::runtime::process::LeftRunning::default())
     }
 }

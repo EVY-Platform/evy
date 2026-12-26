@@ -54,6 +54,8 @@ impl From<Component> for String {
 pub struct EngineSettings {
     /// Supervised restart delays; one attempt per entry, then `Failed`.
     pub restart_backoff: Vec<Duration>,
+    /// An agent that ran this long starts the count of its restarts again.
+    pub restart_settled: Duration,
     /// How long a graceful connection shutdown waits for the agent to exit after stdin closes.
     pub stop_grace: Duration,
     /// How long `Shutdown` waits for a cancelled turn to finish.
@@ -251,6 +253,7 @@ impl Operational {
         Views {
             engine: EngineSettings {
                 restart_backoff: t.engine.restart_delays().unwrap_or_default(),
+                restart_settled: t.engine.restart_settled,
                 stop_grace: t.engine.stop_grace,
                 shutdown_turn_wait: t.engine.shutdown_turn_wait,
                 refresh_interval: t.engine.refresh_interval,

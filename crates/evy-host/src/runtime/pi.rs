@@ -31,7 +31,7 @@ use crate::disk::{path_text, write_atomic};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
-use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
@@ -84,7 +84,7 @@ static LAUNCH: LazyLock<PiLaunch> =
 /// history as message chunks.
 #[expect(
     missing_debug_implementations,
-    reason = "holds the tool endpoint's bearer token, which must not be printed"
+    reason = "holds the owner's environment, which must not be printed"
 )]
 pub struct PiAdapter {
     layout: DataLayout,
@@ -93,7 +93,6 @@ pub struct PiAdapter {
     acp: AcpSettings,
     programs: ToolPrograms,
     features: FoundFeatures,
-    tools: Option<ToolEndpoint>,
     native: NativeLaunch,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
     /// lines.
@@ -120,34 +119,28 @@ impl PiAdapter {
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
-            tools: None,
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
             profile: Mutex::new(None),
         }
     }
 
-    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
-        self.tools = Some(tools);
-        self
-    }
-
     fn launch_from(
         &self,
         programs: &Programs,
-        hook: &HookEndpoint,
+        endpoints: &LaunchEndpoints,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
         let owner_path = self.owner_path()?;
         let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
         let command_prefix = super::commands::prefix(&owner_path, &mark);
-        let model = self.write_config(groups, Some(&command_prefix))?;
+        let model = self.write_config(groups, endpoints.tools.as_ref(), Some(&command_prefix))?;
         native_tools::write_pi_launcher(
             &self.launcher_path(),
             &self.data_home().join(&LAUNCH.node),
         )?;
         Ok(Launch {
-            spec: self.spec(programs, &owner_path, Some((hook, &mark)))?,
+            spec: self.spec(programs, &owner_path, Some((&endpoints.hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
             model,
         })
@@ -303,19 +296,14 @@ impl PiAdapter {
     fn write_config(
         &self,
         launch: &LaunchGroups,
+        tools: Option<&ToolEndpoint>,
         command_prefix: Option<&str>,
     ) -> Result<ModelBinding> {
         let mut written = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let agent = self.agent_dir();
         create_folder(&self.workspace())?;
         let hook = native_tools::write_pi_hook(&self.layout)?;
-        let profile = profiles::render_pi(
-            &self.model,
-            self.tools.as_ref(),
-            launch,
-            &hook,
-            command_prefix,
-        )?;
+        let profile = profiles::render_pi(&self.model, tools, launch, &hook, command_prefix)?;
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let file = |name: &str, rules, evys| ProfileFile {
             path: agent.join(name),
@@ -451,7 +439,8 @@ impl RuntimeAdapter for PiAdapter {
         self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.ensure(progress).await?;
         progress.report("writing Pi settings…");
-        self.write_config(&groups, None).map(drop)
+        self.write_config(&groups, Some(&ToolEndpoint::unissued()), None)
+            .map(drop)
     }
 
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
@@ -487,7 +476,7 @@ impl RuntimeAdapter for PiAdapter {
         self.programs.condemn().await
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -498,7 +487,7 @@ impl RuntimeAdapter for PiAdapter {
         let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start().await?;
         // `prepare` has no command prefix, and the owner may have edited the profile since.
-        let launch = self.launch_from(&programs, &hook, &groups)?;
+        let launch = self.launch_from(&programs, &endpoints, &groups)?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", launch.spec.describe()),
@@ -606,12 +595,12 @@ impl RuntimeAdapter for PiAdapter {
         self.end_recorded().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
         *self
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.end_recorded().await.map(drop)
+        self.end_recorded().await
     }
 }
 
