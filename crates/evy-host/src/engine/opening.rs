@@ -12,6 +12,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
+#[cfg(feature = "test-support")]
+use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -19,6 +21,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
+#[cfg(feature = "test-support")]
+use super::fixes_state::FixHandler;
 use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
@@ -105,7 +109,8 @@ impl Engine {
     }
 
     /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
-    /// between the engine and a real runtime, such as one that breaks the runtime's hook.
+    /// between the engine and a real runtime, such as one that breaks the runtime's hook. EVY stays on
+    /// that runtime and tells of it: the other agent does not stand in.
     #[cfg(feature = "test-support")]
     pub fn start_observed_wrapped(
         config: HostConfig,
@@ -116,6 +121,8 @@ impl Engine {
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
+            let stays = |kind| (PartId::agent(kind), FixKind::OtherAgent, FixHandler::TellMe);
+            parts.hooks.fixes.extend(RuntimeKind::ALL.map(stays));
             Ok(parts)
         })
     }

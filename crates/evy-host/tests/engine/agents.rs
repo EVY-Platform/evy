@@ -352,19 +352,23 @@ async fn the_paused_task_starts_again_on_the_other_agent_and_asks_for_every_perm
     let (fixture, mut host) = Box::pin(approval_host(opts)).await;
     let Fakes { pi, hermes } = &fixture.fakes;
     hermes.hold_turns().unwrap();
-    let (chat, hook) = (host.streaming_request(&FX.approvals.intents["taxes"])).await;
-    hook.run("open", call("taxly_page")).await;
+    let chat = (host.streaming_request(&FX.approvals.intents["taxes"]))
+        .await
+        .0;
     kill(pi.agent_pid().unwrap());
     host.on_hermes().await;
     host.goes_on(&chat).await;
     let said = host.said_in(&chat).await;
     assert!(said.contains(&REPAIR_TEXT.paused.again), "{said:?}");
-    // My request covered it on Pi.
+    // My request covers it, and does not count any more.
     let hook = host.hook(host.snap().runtime.session_id.unwrap());
     host.asks_about(&hook, "taxly_page").await;
     assert_eq!(hermes.prompted().len(), 1);
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
+    // Hermes was not asked for the chat that Pi had.
+    let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
+    assert!(!log.contains("starting the task again"), "{log}");
     fixture.assert_intact();
 }
 
