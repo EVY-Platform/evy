@@ -120,7 +120,8 @@ async fn a_tool_evy_does_not_know_is_refused_when_its_score_fails() {
     let held = hook.ask("unknown", call("unknown_tool"));
     host.paused_unchecked(&fixture, &chat, vec![held], next)
         .await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // The last one is the check of the fix.
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     host.shutdown().await;
 }
 

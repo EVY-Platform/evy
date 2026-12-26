@@ -6,7 +6,8 @@
   "purposes": {
     "model_server": { "use": "ollama", "options": ["ollama"] },
     "agent_runtime": { "options": ["pi", "hermes"] },
-    "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] }
+    "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] },
+    "step_checker": { "use": "catboost", "options": ["catboost"] }
   },
   "runtimes": { "pi": "pi-acp", "hermes": "hermes" },
   "tools": {
@@ -37,6 +38,7 @@
       "provider": "system",
       "spec": "config/install/chrome-devtools-mcp.json",
       "needs": ["node"]
-    }
+    },
+    "catboost": { "label": "the step checker’s library", "provider": "system", "spec": "config/install/catboost.json" }
   }
 }

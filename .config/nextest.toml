@@ -42,4 +42,4 @@ fail-fast = false
 
 # The pre-push hook, in a release build: the budgets are for one.
 [profile.classifier-cost]
-default-filter = 'package(evy-host) & kind(lib) & test(=engine::classifier::replay::classifier_cost)'
+default-filter = 'package(evy-host) & binary(classifier_cost)'

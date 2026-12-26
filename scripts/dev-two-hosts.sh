@@ -111,7 +111,8 @@ main() {
     load_hosts || exit 1
     [ "${#names[@]}" -eq 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
 
-    cargo build -p "$package"
+    # The host's own package has the program that EVY starts beside itself.
+    cargo build -p "$package" -p evy-host
 
     local ids=() i
     for i in 0 1; do

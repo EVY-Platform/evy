@@ -12,6 +12,7 @@ use evy_contracts::{fill, version};
 use tokio::time::Instant;
 
 use super::fixes_state::Stopper;
+use crate::deps::Purpose;
 use crate::deps::installs::MESSAGES;
 use crate::deps::manager::{Changed, FailedChange, Looked, ManagedTool, ToolManager, ToolUpdate};
 use crate::deps::provider::{Resolved, UpdateWay};
@@ -352,7 +353,9 @@ impl Tools {
     fn in_use(&self, tool: usize, uses: &Uses) -> bool {
         let tool = &self.all()[tool];
         let runs = |kind: &RuntimeKind| uses.runtimes.contains(&Some(*kind));
-        tool.serves_model || tool.runtimes.iter().any(runs)
+        // Every step needs it, whatever runs.
+        let checks_steps = tool.purposes.contains(&Purpose::StepChecker);
+        checks_steps || tool.serves_model || tool.runtimes.iter().any(runs)
     }
 
     /// The version that is there: what its running server says, for the model server.
@@ -582,5 +585,34 @@ mod tests {
         assert_eq!(tools.next(true, true, true), Some(Job::Check));
         tools.begin(running(Job::Check));
         assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
+    }
+
+    /// Every step needs it, so only EVY itself brings it or takes it away.
+    #[test]
+    fn the_library_of_the_step_checker_offers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = FakeTool::manager(dir.path(), &[FakeTool::new("catboost")]).unwrap();
+        let mut tools = Tools::new(Some(Arc::new(manager)), &[], Instant::now());
+        tools.next(true, true, true);
+        let there = Resolved {
+            tool: "catboost".to_owned(),
+            program: PathBuf::from("/library"),
+            version: Some("1.0.0".to_owned()),
+            source: Source::InstalledByEvy,
+        };
+        for program in [None, Some(there)] {
+            tools.found(vec![Looked {
+                tool: "catboost".to_owned(),
+                program,
+                way: None,
+                failure: None,
+            }]);
+            let uses = Uses {
+                runtimes: [None; 3],
+                served: None,
+            };
+            let view = tools.new_views(uses).unwrap().remove(0);
+            assert_eq!((view.activity, view.actions), (ToolActivity::Idle, vec![]));
+        }
     }
 }

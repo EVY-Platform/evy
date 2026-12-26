@@ -226,7 +226,7 @@ pub(crate) enum Decision {
     Deny(Reason),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Opinion {
     /// Sensitive access, or a consequential action.
@@ -242,7 +242,7 @@ impl Opinion {
 
 /// What the local classifier said about one operation, in the decision table's terms. A head
 /// that abstained has no rating or subject.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Prediction {
     pub access: Opinion,

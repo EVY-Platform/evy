@@ -26,8 +26,8 @@ pub enum FakeFailure {
     Closed,
 }
 
-/// What a [`FakeTool`] calls when it is updated.
-type OnUpdate = Arc<dyn Fn() + Send + Sync>;
+/// What a [`FakeTool`] calls when it is changed.
+type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 struct State {
     found: Option<Resolved>,
@@ -37,7 +37,8 @@ struct State {
     way: UpdateWay,
     fails: Option<FakeFailure>,
     held: Option<Arc<Notify>>,
-    on_update: Option<OnUpdate>,
+    on_update: Option<OnChange>,
+    on_install: Option<OnChange>,
     newest_asked: usize,
     updates: usize,
     installs: usize,
@@ -76,6 +77,7 @@ impl FakeTool {
                 fails: None,
                 held: None,
                 on_update: None,
+                on_install: None,
                 newest_asked: 0,
                 updates: 0,
                 installs: 0,
@@ -160,6 +162,11 @@ impl FakeTool {
         self.state().on_update = Some(Arc::new(f));
     }
 
+    /// Called as each install that does not fail puts the tool there.
+    pub fn on_install(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.state().on_install = Some(Arc::new(f));
+    }
+
     /// How often its latest version was asked for.
     pub fn checks(&self) -> usize {
         self.state().newest_asked
@@ -233,6 +240,10 @@ impl Provider for FakeTool {
             bail!("{why}");
         }
         let newest = self.newest().await?;
+        let on_install = self.state().on_install.clone();
+        if let Some(on_install) = on_install {
+            on_install();
+        }
         self.put(&newest, Source::InstalledByEvy);
         Ok(self.at(&newest, Source::InstalledByEvy))
     }

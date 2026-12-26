@@ -37,15 +37,19 @@ impl Window {
         opened: impl Fn(&Arc<Store>) + Send + 'static,
     ) -> Window {
         let fakes = fakes.clone();
-        let (requests, results, drafts) = Engine::starter_with(config, move |_, store| {
+        Self::with_parts(config, move |store| {
             opened(store);
-            let model = Arc::new(NoopModelManager::new());
-            EngineParts::new(fakes.adapters(), model, SyncConfig::disabled())
-                .with_working_parts()
-                .with_intent_script(neutral_intent())
-                .with_classifier_script(scripts::same_prediction("clears"))
-                .with_page_script(scripted_pages().0)
-        });
+            working_parts(&fakes).with_classifier_script(scripts::same_prediction("clears"))
+        })
+    }
+
+    /// `parts` makes those of each attempt, given its chat store.
+    pub(super) fn with_parts(
+        config: impl Fn() -> anyhow::Result<HostConfig> + Send + 'static,
+        parts: impl Fn(&Arc<Store>) -> EngineParts + Send + 'static,
+    ) -> Window {
+        let (requests, results, drafts) =
+            Engine::starter_with(config, move |_, store| parts(store));
         Window {
             requests,
             results,
@@ -90,6 +94,15 @@ impl Window {
     pub(super) async fn failure(&mut self) -> StartFailure {
         self.result().await.expect_err("EVY started")
     }
+}
+
+/// Parts that work, but for the classifier, which is EVY's own.
+pub(super) fn working_parts(fakes: &Fakes) -> EngineParts {
+    let model = Arc::new(NoopModelManager::new());
+    EngineParts::new(fakes.adapters(), model, SyncConfig::disabled())
+        .with_working_parts()
+        .with_intent_script(neutral_intent())
+        .with_page_script(scripted_pages().0)
 }
 
 /// The stop has to outlast every write that began before it, or **Try again** would open a store that

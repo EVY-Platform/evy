@@ -330,10 +330,12 @@ impl Core {
     ) {
         match looked {
             Ok(looked) => self.found_tools(looked),
-            Err(e) => (self.log).error(
-                Component::Engine,
-                format!("looking at the installed tools: {e}"),
-            ),
+            Err(e) => {
+                let why = format!("looking at the installed tools: {e}");
+                self.log.error(Component::Engine, why.clone());
+                // Nothing is installed before every tool was looked at.
+                self.no_library(why);
+            }
         }
         let now = self.clock.now_ms();
         let uses = self.tool_uses();
@@ -447,6 +449,7 @@ impl Core {
         if change.by == ChangeBy::Fix {
             // One that was stopped may have changed something, and did not look.
             self.tools.ask_look();
+            self.on_checker_installed(&name, result.as_ref().copied());
             return self.on_tool_installed(&name, result);
         }
         if change.action != ToolAction::Update {

@@ -9,6 +9,7 @@ use evy_contracts::embedded;
 use evy_contracts::os::{Os, PerOs};
 use evy_contracts::version;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
 use super::latest::Latest;
 use super::published::Published;
@@ -20,6 +21,9 @@ pub(super) const SCRIPT: &str = "{script}";
 
 /// How the strings of a step name the version that was there.
 const VERSION: &str = "{version}";
+
+/// Where a tool's [`Build`] is published.
+const SOURCE: &str = "{source}";
 
 /// The scripts a command may hold.
 pub(super) const SCRIPTS: [(&str, &str); 3] = [
@@ -62,14 +66,18 @@ pub(super) struct Homebrew {
 }
 
 /// A tool's spec. Its strings name values as `{name}`: `{root}` is the folder that stands for this
-/// computer (empty for the computer itself), `{home}` the home in it, `{work}` the folder of the
-/// running install, `{needs}` the folders of the programs it needs as `PATH` lists them, and the
-/// rest are the owner's of the tool ([`Place::values`](super::Place::values)).
+/// computer (empty for the computer itself), `{home}` the home in it, `{data}` EVY's data folder,
+/// `{work}` the folder of the running install, `{needs}` the folders of the programs it needs as `PATH`
+/// lists them, `{file}`, `{source}` and `{sha256}` those of its [`Build`] for this computer, and the rest
+/// are the owner's of the tool ([`Place::values`](super::Place::values)).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SystemSpec {
     /// The name of its file, in every folder it is looked for.
     pub(super) program: String,
+    /// The files its makers publish of the one version EVY can use.
+    #[serde(default)]
+    pub(super) builds: Vec<Build>,
     /// Files that have to be in its folder too. A copy without one of them is passed over.
     #[serde(default)]
     pub(super) beside: Vec<String>,
@@ -89,6 +97,46 @@ pub(crate) struct SystemSpec {
     pub(super) reinstall: Reinstall,
     #[serde(skip)]
     pub(crate) transport: Transport,
+}
+
+/// The file for some processors of a system. EVY uses no other: it is known by its digest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Build {
+    os: Os,
+    /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
+    arch: Vec<String>,
+    /// The same platform as `uname` names it, for a shell script that reads the spec.
+    uname: Uname,
+    pub(crate) file: String,
+    pub(crate) source: String,
+    pub(crate) sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Uname {
+    system: String,
+    machines: Vec<String>,
+}
+
+impl Build {
+    fn validate(&self) -> Result<()> {
+        let Build { file, source, .. } = self;
+        ensure!(
+            self.sha256.len() == Sha256::output_size() * 2
+                && self.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+            "{file} needs a sha256 digest"
+        );
+        ensure!(
+            !self.uname.system.is_empty()
+                && !self.uname.machines.is_empty()
+                && !file.contains('/')
+                && source.ends_with(&format!("/{file}")),
+            "{file} needs its platform and where it is published"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -340,6 +388,8 @@ pub(super) enum Action {
         to: String,
         /// A larger download fails, and nothing of it is run.
         max_bytes: u64,
+        /// A download with another digest fails, and nothing of it gets to `to`.
+        sha256: Option<String>,
     },
     /// Downloads and unpacks the newest long-term release of a release index.
     Latest(Latest),
@@ -387,6 +437,8 @@ pub(super) enum Evidence {
     /// The `version` of the `package.json` of the package `name`, at `path` from the folder of the
     /// program's own file, which is where the links to it lead.
     Package { path: String, name: String },
+    /// The file, which nobody runs, has this digest, so it is of the pinned version.
+    Digest { sha256: String },
 }
 
 impl SystemSpec {
@@ -397,6 +449,8 @@ impl SystemSpec {
             .into_iter()
             .flat_map(|os| &spec.systems.get(os).steps);
         let sources = steps.flat_map(Step::sources);
+        let builds = spec.builds.iter().map(|build| build.source.as_str());
+        let sources = sources.filter(|source| *source != SOURCE).chain(builds);
         for source in sources.chain(spec.newest.sources()) {
             ensure!(
                 source.starts_with("https://"),
@@ -406,12 +460,49 @@ impl SystemSpec {
         Ok(spec)
     }
 
+    /// Its build for a computer with `os` and this processor. `None` of a tool without builds.
+    pub(crate) fn build(&self, os: Os) -> Result<Option<&Build>> {
+        if self.builds.is_empty() {
+            return Ok(None);
+        }
+        let arch = std::env::consts::ARCH;
+        let ours = |build: &&Build| build.os == os && build.arch.iter().any(|a| a == arch);
+        let build = self.builds.iter().find(ours);
+        build
+            .map(Some)
+            .with_context(|| format!("there is none for {} on {arch}", os.as_str()))
+    }
+
+    /// [`SystemSpec::build`] with the version it is of.
+    pub(crate) fn pinned(&self, os: Os) -> Result<Option<(&Build, &str)>> {
+        Ok(self.build(os)?.zip(self.newest.pinned()))
+    }
+
     pub(crate) fn parse(text: &str) -> Result<SystemSpec> {
         let spec: SystemSpec = serde_json::from_str(text)?;
         if let Some(minimum) = &spec.minimum {
             version::parts(minimum).context("the minimum")?;
         }
+        let by_digest = matches!(spec.check.by, Evidence::Digest { .. });
+        ensure!(
+            by_digest == matches!(spec.newest, Published::Pinned { .. })
+                && by_digest != spec.builds.is_empty(),
+            "a pinned version needs its builds and their digests as its check, or none of them"
+        );
+        spec.builds.iter().try_for_each(Build::validate)?;
         for os in Os::ALL {
+            let mut arches: Vec<&String> = (spec.builds.iter())
+                .filter(|build| build.os == os)
+                .flat_map(|build| &build.arch)
+                .collect();
+            let all = arches.len();
+            arches.sort();
+            arches.dedup();
+            ensure!(
+                arches.len() == all && (all > 0) == by_digest,
+                "{} needs exactly one build for each processor",
+                os.as_str()
+            );
             ensure!(
                 !matches!(spec.newest, Published::Index) || spec.systems.get(os).index().is_some(),
                 "{} has no step with a release index",

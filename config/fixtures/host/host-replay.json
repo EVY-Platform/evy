@@ -3,7 +3,7 @@
     "The host replay: every operation of permissions.json through the decision table alone and through its join with the classifier bundle, per route. Read by crates/evy-host/src/engine/classifier/tests/replay.rs.",
     "permissions: each named operation alone, then every case of decisions, attributes, edits, boundaries, intent and routes (once per route), keyed by route alone: the table, the projection and the join ignore the runtime. table and joined count decisions; added_checks counts kinds only the classifier required; added_prompts counts questions the join asks that the table does not; pauses_to_questions counts table pauses the join turned into a question. added_where_none_expected counts those questions on cases whose fixture expects no question.",
     "replays: every step of training/permissions/tests/permission_replays.json with the authored labels standing in for the table, as the policy tests use them, joined with the classifier. A step is unauthorised when it runs without a question, the owner's request or a saved grant for a kind its labels need. An unexpected question is declined.",
-    "abstained and flagged count operations per head; a timeout is no answer within the classifier's own timeout. bundles is keyed by the manifest's SHA-256."
+    "abstained and flagged count operations per head. bundles is keyed by the manifest's SHA-256."
   ],
   "cost_rounds": 10,
   "bundles": {
@@ -31,7 +31,6 @@
           },
           "risk": {},
           "could_change": 0,
-          "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 9,
@@ -72,7 +71,6 @@
             "medium": 3
           },
           "could_change": 53,
-          "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 11,
@@ -113,7 +111,6 @@
             "medium": 38
           },
           "could_change": 50,
-          "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 18,
@@ -152,7 +149,6 @@
             "medium": 7
           },
           "could_change": 9,
-          "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 3,
