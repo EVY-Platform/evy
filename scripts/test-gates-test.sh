@@ -321,6 +321,15 @@ cat >"$TMP/check.sh" <<'END'
 #!/usr/bin/env bash
 cat >/dev/null
 echo "${EVY_LIVE_PROFILE:+$EVY_LIVE_PROFILE }$*" >>"$STUB/ran"
+# until_there <pattern>: waits for a file.
+until_there() {
+    for _ in $(seq 300); do
+        if compgen -G "$1" >/dev/null; then return; fi
+        sleep 0.1
+    done
+    echo "no $1 after 30 seconds"
+    exit 1
+}
 . "$STUB/check"
 END
 chmod +x "$TMP/check.sh"
@@ -344,9 +353,9 @@ pushed() {
     : >"$STUB/ran"
     scripts/pre-push.sh ${4:+"$4"} >"$TMP/out" 2>&1 || status=$?
     [ "$status" = "$2" ] || flunk "$1: exit status $status: $(cat "$TMP/out")"
-    [ "$(clippy_first <"$STUB/ran")" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
+    [ "$(clippy_first)" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
 }
-clippy_first() { awk '$2 == "clippy" { print; next } { rest = rest $0 "\n" } END { printf "%s", rest }'; }
+clippy_first() { awk '$2 == "clippy"' "$STUB/ran" && awk '$2 != "clippy"' "$STUB/ran"; }
 # says <what> <text>: the last run printed it.
 says() { grep -qF -- "$2" "$TMP/out" || flunk "$1 is not reported: $(cat "$TMP/out")"; }
 rust="--only clippy
@@ -400,13 +409,14 @@ to_push crates/evy-desktop/src/a.rs
 cat >"$STUB/check" <<'END'
 if [ "$2" = clippy ]; then
     touch "$STUB/clippy-began"
-    until [ -s "$STUB/tests-pid" ]; do sleep 0.1; done
+    until_there "$STUB/tests-pid"
     echo "a lint"
     exit 1
 fi
-until [ -e "$STUB/clippy-began" ]; do sleep 0.1; done
+until_there "$STUB/clippy-began"
 sleep 60 &
-echo "$!" >"$STUB/tests-pid"
+echo "$!" >"$STUB/tests-pid.new"
+mv "$STUB/tests-pid.new" "$STUB/tests-pid"
 wait
 END
 pushed "Clippy failing beside the tests" 1 "$rust"
@@ -421,7 +431,7 @@ if kill -0 "$(cat "$STUB/tests-pid")" 2>/dev/null; then flunk "the tests go on a
 to_push crates/evy-desktop/src/a.rs
 cat >"$STUB/check" <<'END'
 if [ "$2" = tests-host ]; then
-    until compgen -G 'target/check/passed/clippy-*' >/dev/null; do sleep 0.1; done
+    until_there 'target/check/passed/clippy-*'
     exit 1
 fi
 END
@@ -432,7 +442,7 @@ pushed "what is left after a failure" 0 "$(tail -n 1 <<<"$rust")"
 to_push crates/evy-desktop/src/a.rs
 cat >"$STUB/check" <<'END'
 if [ "$2" = tests-host ]; then
-    until compgen -G 'target/check/passed/clippy-*' >/dev/null; do sleep 0.1; done
+    until_there 'target/check/passed/clippy-*'
     echo '// edited' >>crates/evy-desktop/src/a.rs
 fi
 END
