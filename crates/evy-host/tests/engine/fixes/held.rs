@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::start::Window;
+use evy_host::api::model::ModelPair;
 use evy_host::api::{ModelState, StartRequest, StoreName};
 use evy_host::model::ModelStep;
 
@@ -453,5 +454,39 @@ async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
     let held = host.offers(&["ask_again"]).await;
     assert_eq!(record(&held).len(), 1, "the reinstall is not spent");
     assert_eq!((pi.prompts(), pi.condemns()), (1, 1));
+    bench.end(host).await;
+}
+
+/// Without Ollama here I use another computer's: EVY needs none here, and says nothing of it. What I
+/// said of the install stays for when it does.
+#[tokio::test]
+async fn a_stopped_install_of_ollama_is_not_told_while_another_computer_has_the_model() {
+    let mut bench = Bench::new(&all_of_ollama());
+    bench.checks.breaks(OLLAMA);
+    let mut host = bench.start();
+    stopped_install(&mut bench, &mut host).await;
+    let kept = bench.holds();
+    let elsewhere = ModelPair {
+        address: FX.model_change.remote.clone(),
+        model: FX.model_change.model.clone(),
+    };
+    host.wait_snap("I can choose", |s| s.model_use.no_pair_change.is_none())
+        .await;
+    host.send(Command::ChangeModel(elsewhere.clone()));
+    let quiet = |s: &HostSnapshot| {
+        s.model_use.pair == elsewhere && s.blocked.is_none() && fixes_in(s).is_empty()
+    };
+    host.wait_snap("no word of Ollama", quiet).await;
+    host.look_now();
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    assert_eq!(fixes_in(&host.snap()), []);
+    host.shutdown().await;
+
+    let mut host = bench.start();
+    host.wait_snap("no word of Ollama after a restart", quiet)
+        .await;
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    assert_eq!(fixes_in(&host.snap()), []);
+    assert_eq!(bench.holds(), kept);
     bench.end(host).await;
 }

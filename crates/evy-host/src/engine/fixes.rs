@@ -252,8 +252,8 @@ impl Core {
             return;
         }
         let Some(status) = self.settled_part(part) else {
-            // My decision stands for an agent that is not in use too.
-            if self.part_now(part).is_none() && !matches!(end, End::Held { .. }) {
+            let held = matches!(end, End::Held { .. });
+            if self.is_out_of_use(part) || (self.part_now(part).is_none() && !held) {
                 self.drop_mend(target);
             }
             return;

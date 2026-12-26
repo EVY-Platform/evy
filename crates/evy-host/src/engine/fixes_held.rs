@@ -156,6 +156,9 @@ impl Core {
             let Some(target) = self.held_target(&hold.tool) else {
                 continue;
             };
+            if matches!(target, Target::Part(part) if self.is_out_of_use(part)) {
+                continue;
+            }
             let held = self.held(&target, hold, None);
             match self.fixes.mend(&target).map(Mend::end) {
                 None => self.add_mend(target, held),
@@ -163,6 +166,12 @@ impl Core {
                 Some(_) => {}
             }
         }
+    }
+
+    /// `part` is not required now. My decision about an agent stands while the other is in use too, so
+    /// only a part that is no agent is out of use: what I said of it is told again when it is required.
+    pub(super) fn is_out_of_use(&self, part: PartId) -> bool {
+        part.as_agent().is_none() && self.part_now(part).is_none()
     }
 
     /// Whether something of `target` waits for me. Then the work on it ends there.
