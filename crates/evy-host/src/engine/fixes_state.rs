@@ -129,6 +129,15 @@ impl Handlers {
         self.needs.iter().find(|need| need.tool == tool)
     }
 
+    /// What needs `held`, by its own name or for its fix.
+    pub(super) fn need_of(&self, held: &str) -> Option<Target> {
+        let its = |need: &&Need| {
+            need.tool == held || matches!(&need.handler, FixHandler::Tool(tool) if tool == held)
+        };
+        let need = self.needs.iter().find(its)?;
+        Some(Target::Tool(need.tool.clone()))
+    }
+
     pub(super) fn of(&self, target: &Target, kind: FixKind) -> Option<FixHandler> {
         match target {
             Target::Part(part) => (self.of_parts.iter())
@@ -213,6 +222,15 @@ pub(super) enum End {
 }
 
 impl End {
+    /// I stopped the fix of `kind`, which holds `tool`.
+    pub(super) fn stopped(tool: String, kind: Option<FixKind>) -> End {
+        End::Held {
+            tool,
+            reason: HoldReason::Stopped,
+            kind,
+        }
+    }
+
     pub(super) fn works(&self) -> bool {
         matches!(self, End::Ready(_) | End::OtherAgent(_))
     }
@@ -502,6 +520,18 @@ impl Mend {
         }
     }
 
+    /// Its message says that `held` waits for me, or will once what I stopped ended.
+    pub(super) fn tells_of(&self, held: &str) -> bool {
+        match &self.state {
+            State::Ended(End::Held { tool, .. })
+            | State::Stopping {
+                then: AfterHand::Held(tool),
+                ..
+            } => tool == held,
+            _ => false,
+        }
+    }
+
     /// Starts the list from its first fix.
     pub(super) fn begin_again(&mut self) {
         self.at = 0;
@@ -704,6 +734,18 @@ impl Mend {
     }
 
     fn saved(&self) -> SavedMend {
+        let (in_hand, end) = match &self.state {
+            State::Working(hand) => (Some(hand.kind), None),
+            // I stopped it, whether or not EVY sees it end.
+            State::Stopping {
+                then: AfterHand::Held(tool),
+                kind,
+                ..
+            } => (None, Some(End::stopped(tool.clone(), *kind))),
+            State::Stopping { kind, .. } | State::Judging { kind, .. } => (*kind, None),
+            State::Waiting | State::Parked => (None, None),
+            State::Ended(end) => (None, Some(end.clone())),
+        };
         SavedMend {
             target: self.target.clone(),
             name: self.name.clone(),
@@ -712,12 +754,8 @@ impl Mend {
             tried: self.tried.clone(),
             no_network: self.no_network,
             repeated: self.repeated,
-            in_hand: match &self.state {
-                State::Working(hand) => Some(hand.kind),
-                State::Stopping { kind, .. } | State::Judging { kind, .. } => *kind,
-                State::Waiting | State::Parked | State::Ended(_) => None,
-            },
-            end: self.end().cloned(),
+            in_hand,
+            end,
         }
     }
 }

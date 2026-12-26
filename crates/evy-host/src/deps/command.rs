@@ -13,7 +13,9 @@ use tokio::process::Child;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::config::InstallSettings;
-use crate::process_group::{Signalled, group_alive, new_session, signal_group};
+use crate::process_group::{
+    Killing, Signalled, end_group_now, gone_within, group_alive, new_session, signal_group,
+};
 
 tokio::task_local! {
     static LEFT: Left;
@@ -208,6 +210,7 @@ fn keep_end(end: &mut Vec<u8>, more: &[u8], kept: usize) {
 struct Running {
     child: Child,
     group: u32,
+    killing: Killing,
     /// Its file name.
     program: String,
     over: bool,
@@ -235,8 +238,10 @@ impl Running {
             .kill_on_drop(true);
         new_session(&mut command);
         let child = (command.spawn()).with_context(|| format!("starting {program}"))?;
+        let group = child.id().context("it has no process id")?;
         Ok(Running {
-            group: child.id().context("it has no process id")?,
+            group,
+            killing: Killing::of(group),
             child,
             program: (Path::new(program).file_name()).map_or_else(
                 || program.clone(),
@@ -248,43 +253,31 @@ impl Running {
         })
     }
 
-    /// Ends what runs of it, and says what was left to end. A process that is just being started can miss
-    /// the signal, so this is to be asked again until nothing is.
-    fn kill(&mut self) -> Result<Signalled> {
+    /// Kills what runs of it, and says what was left to end.
+    fn kill(&mut self) -> Signalled {
         // An ended process counts until it is waited for.
-        let waited_for = self.child.try_wait()?.is_some();
-        Ok(
-            match signal_group(self.group, rustix::process::Signal::KILL) {
-                Signalled::Gone if !waited_for => Signalled::Sent,
-                signalled => signalled,
-            },
-        )
+        let waited_for = matches!(self.child.try_wait(), Ok(Some(_)));
+        match self.killing.look() {
+            Signalled::Gone if !waited_for => Signalled::Sent,
+            left => left,
+        }
     }
 
     async fn end(mut self) -> Result<()> {
-        let limit = self.limit;
-        let mut refused = false;
-        let gone = async {
-            let mut looks = tokio::time::interval(self.poll);
-            loop {
-                looks.tick().await;
-                match self.kill()? {
-                    Signalled::Gone => return anyhow::Ok(()),
-                    signalled => refused = signalled == Signalled::Refused,
-                }
-            }
+        let (limit, poll) = (self.limit, self.poll);
+        let mut left = Signalled::Sent;
+        let look = || {
+            left = self.kill();
+            left == Signalled::Gone
         };
-        let ended = timeout(limit, gone).await;
+        gone_within(limit, poll, look).await;
         // Another wait for it would end no better.
         self.over = true;
-        ended.with_context(|| {
-            let why = if refused {
-                ", and is not EVY's to end"
-            } else {
-                ""
-            };
-            format!("what it started still runs{why}")
-        })?
+        match left {
+            Signalled::Gone => Ok(()),
+            Signalled::Sent => bail!("what it started still runs"),
+            Signalled::Refused => bail!("what it started still runs, and is not EVY's to end"),
+        }
     }
 }
 
@@ -293,26 +286,8 @@ impl Drop for Running {
         if self.over {
             return;
         }
-        let deadline = std::time::Instant::now() + self.limit;
-        // Something of it was EVY's to end. A command that already runs as root is not: it ends by its own
-        // limits and holds a lock of its own.
-        let mut ours = false;
-        let mut refused = false;
-        while std::time::Instant::now() < deadline {
-            match self.kill() {
-                Ok(Signalled::Gone) => return,
-                Ok(Signalled::Sent) => ours = true,
-                // An ended process is refused too, until it was waited for.
-                Ok(Signalled::Refused) if ours || !refused => refused = true,
-                Ok(Signalled::Refused) | Err(_) => break,
-            }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "a drop cannot await, and only a look says that a process group is empty"
-            )]
-            std::thread::sleep(self.poll);
-        }
-        if group_alive(self.group) {
+        let (limit, poll) = (self.limit, self.poll);
+        if end_group_now(|| self.kill(), limit, poll) != Signalled::Gone {
             Left::note(self.group, &self.program);
         }
     }

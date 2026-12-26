@@ -65,13 +65,20 @@ impl Computer {
 
     /// [`Self::start`] with the rest of `opts`.
     pub(super) async fn start_with(&self, opts: Opts) -> Host {
+        let mut host = self.start_broken(opts).await;
+        host.wait_ready(RuntimeKind::Pi).await;
+        host
+    }
+
+    /// [`Self::start_with`], where a part does not work.
+    pub(super) async fn start_broken(&self, opts: Opts) -> Host {
         let dir = self.host.dir.parent().unwrap();
         let opts = Opts {
             model: self.model.clone(),
             tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
             ..opts
         };
-        let mut host = Host::ready(&self.host.dir, &self.host.fakes, opts).await;
+        let mut host = Host::start(&self.host.dir, &self.host.fakes, opts);
         host.wait_tool("node", |node| node.program.is_some()).await;
         host
     }

@@ -30,12 +30,17 @@ impl Chrome {
     }
 }
 
+fn page_tool() -> &'static str {
+    call("public_page")["tool"].as_str().unwrap()
+}
+
 /// `bench` makes the fix that brings `chrome`, which each public page needs.
 pub(super) fn needs_chrome(bench: &Bench, chrome: &Arc<Chrome>) -> Need {
     // The part is only what the runs of a test tell of.
-    let work = bench.work(PI, FixKind::Install, Applies::Yes);
+    let applies = Arc::new(Mutex::new(Applies::Yes));
+    let work = bench.work(PI, FixKind::Install, applies);
     Need {
-        tool: call("public_page")["tool"].as_str().unwrap().to_owned(),
+        tool: page_tool().to_owned(),
         name: "Chrome".to_owned(),
         kind: FixKind::Install,
         handler: FixHandler::Work(work),
@@ -60,6 +65,7 @@ pub(super) async fn paused_for_the_fix(host: &mut Host) -> String {
     let reply = hook.check("page", call("public_page")).await;
     assert!(denied(&reply, reason("paused")), "{reply}");
     host.paused(&chat).await;
+    assert_eq!(host.said_in(&chat).await, [pausing::paused_text(WHY)]);
     chat
 }
 
@@ -185,5 +191,34 @@ async fn stop_on_the_fix_ends_its_task_and_keeps_my_waiting_messages() {
     bench.checks.works(MODEL);
     host.look_now();
     host.echoes_next(&next).await;
+    bench.end(host).await;
+}
+
+/// As after a new start with an empty chat history, which has no message of it.
+#[tokio::test]
+async fn a_fix_that_i_stopped_is_not_made_for_the_next_call() {
+    let mut bench = Bench::new(&[]);
+    let chrome = Arc::new(Chrome::default());
+    let mut opts = bench.opts();
+    opts.hooks.needs = vec![needs_chrome(&bench, &chrome)];
+    bench.fixture.fakes.pi.hold_turns().unwrap();
+    let kept = bench.stopped_before(page_tool());
+    let mut host = bench.ready_with(opts).await;
+    let held = host.offers(&["go_on"]).await;
+    assert!(held.text.contains("I stopped the install of Chrome."));
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    let reply = hook.check("page", call("public_page")).await;
+    assert!(denied(&reply, reason("unavailable")), "{reply}");
+    bench.fixture.fakes.pi.release_turns().unwrap();
+    assert_eq!(host.finish(&chat).await.error.as_ref(), Some(&held.text));
+    assert!(bench.runs.try_recv().is_err(), "a fix was made");
+    assert_eq!(bench.holds(), kept);
+
+    host.press(&held, "go_on");
+    let run = bench.run().await;
+    assert_eq!(bench.holds(), json!([]));
+    chrome.is_there();
+    run.succeeds();
+    host.fixed().await;
     bench.end(host).await;
 }

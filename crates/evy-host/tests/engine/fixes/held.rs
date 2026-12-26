@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::start::Window;
-use evy_host::api::{StartRequest, StoreName};
+use evy_host::api::{ModelState, StartRequest, StoreName};
+use evy_host::model::ModelStep;
 
 fn stopped(kind: FixKind, name: &str) -> String {
     let stopped = named(&of_kind(kind).stopped, name);
@@ -188,7 +189,15 @@ async fn a_button_drawn_for_another_reason_clears_nothing() {
     host.press(&drawn, "try_again");
     left_alone(&mut bench, &mut host).await;
     assert_eq!(bench.holds(), kept);
-    assert_eq!(fixes_in(&host.snap()), [now]);
+    assert_eq!(fixes_in(&host.snap()), std::slice::from_ref(&now));
+
+    // Its installer was refused for something else since, which no message tells yet.
+    let holds = bench.model.install_holds();
+    holds.hold("ollama", HoldReason::ClosedPrompt);
+    host.press(&now, "try_again");
+    host.wait_logged("for another reason by now").await;
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(bench.holds(), kept);
     bench.end(host).await;
 }
 
@@ -266,7 +275,8 @@ async fn a_stopped_install_that_cannot_be_ended_names_what_still_runs() {
 async fn try_again_after_a_network_failure_does_not_meet_a_hold() {
     let bench = Bench::new(&[]);
     let pi = &bench.fixture.fakes.pi;
-    // As the install of an agent leaves it: nothing is tried for a while.
+    pi.take_away();
+    // As its install leaves it: nothing is tried for a while.
     (pi.install_holds()).hold(RuntimeKind::Pi.features_program(), HoldReason::Network);
     let mut host = bench.start();
     let told = host.offers(&["try_again"]).await;
@@ -312,5 +322,130 @@ async fn the_four_refusals_read_differently() {
     bench.checks.works(OLLAMA);
     run.succeeds();
     host.fixed().await;
+    bench.end(host).await;
+}
+
+/// Whoever installs has it only from the file.
+#[tokio::test]
+async fn what_the_file_holds_is_held_whatever_an_installer_knows() {
+    let mut bench = Bench::new(&all_of_ollama());
+    bench.checks.breaks(OLLAMA);
+    let mut host = bench.start();
+    let held = stopped_install(&mut bench, &mut host).await;
+    let kept = bench.holds();
+    bench.forget_holds();
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(fixes_in(&host.snap()), [held]);
+    assert_eq!(bench.holds(), kept);
+    // It ends when the part works after all.
+    bench.checks.works(OLLAMA);
+    host.look_now();
+    let works = named(&texts().works_again, "Ollama");
+    assert_eq!(host.fixed().await.text, works);
+    assert_eq!(bench.holds(), json!([]));
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_stop_that_a_quit_cuts_short_is_still_a_stop() {
+    let mut bench = Bench::new(&[
+        (MODEL, FixKind::DownloadAgain),
+        (MODEL, FixKind::StartAgain),
+    ]);
+    bench.checks.breaks(MODEL);
+    *bench.left.lock().unwrap() = vec!["curl (4121)".to_owned()];
+    let mut host = bench.start();
+    let run = bench.run_of(MODEL, FixKind::DownloadAgain).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    host.fix("it is stopping", |m| m.buttons.is_empty()).await;
+    let kept = bench.holds();
+    host.shutdown().await;
+    drop(run);
+
+    let mut host = bench.start();
+    let held = host.offers(&["go_on"]).await;
+    assert_eq!(held.id, message.id);
+    assert_eq!(record(&held).len(), record(&message).len(), "none is spent");
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(bench.holds(), kept);
+    host.press(&held, "go_on");
+    let run = bench.run_of(MODEL, FixKind::DownloadAgain).await;
+    bench.checks.works(MODEL);
+    run.succeeds();
+    host.fixed().await;
+    bench.end(host).await;
+}
+
+/// A switch reinstalls its target by itself, without the runner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
+    let bench = Bench::new(&[]);
+    let pi = &bench.fixture.fakes.pi;
+    let mut host = bench.fixture.ready_on(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+    let kept = bench.stopped_before("pi-acp");
+    pi.speak_other_protocol_on_next_starts(1);
+    let mut host = bench.start_with(Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..bench.opts()
+    });
+    host.wait_ready(RuntimeKind::Hermes).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    let back = |s: &HostSnapshot| {
+        s.switch
+            .as_ref()
+            .is_some_and(|switch| switch.error.is_some())
+            && s.runtime.kind == RuntimeKind::Hermes
+            && s.blocked.is_none()
+    };
+    let snap = host.wait_snap("back on Hermes", back).await;
+    let error = snap.switch.unwrap().error.unwrap();
+    assert!(
+        error.ends_with("EVY does not try again until I say so."),
+        "{error}"
+    );
+    assert_eq!([pi.condemns(), pi.starts()], [0, 1]);
+    assert_eq!(bench.holds(), kept);
+    bench.end(host).await;
+}
+
+/// It is paused only to begin again.
+#[tokio::test]
+async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
+    let mut bench = Bench::new(&[(MODEL, FixKind::Install)]);
+    let model = bench.model.clone();
+    model.say(|s| s.state = ModelState::Failed("no answer".to_owned()));
+    let mut host = bench.start();
+    let gate = model.hold_next_pause();
+    bench.run().await.succeeds();
+    wait_until("the pause", || model.steps() == [ModelStep::Pause]).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    host.offers(&["go_on"]).await;
+    gate.notify_one();
+    host.fixed().await;
+    assert_eq!(model.steps(), [ModelStep::Pause, ModelStep::Resume]);
+    host.wait_ready(RuntimeKind::Pi).await;
+    bench.end(host).await;
+}
+
+/// Another agent is no way around what I did not want installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
+    let bench = Bench::new(&[(PI, FixKind::OtherAgent)]);
+    let pi = &bench.fixture.fakes.pi;
+    pi.speak_other_protocol_on_next_starts(1);
+    let first = pi.hold_next_prepare();
+    let mut host = bench.start();
+    wait_until("the first install", || pi.prepares() == 1).await;
+    let second = pi.hold_next_prepare();
+    first.notify_one();
+    wait_until("the reinstall", || pi.prepares() == 2).await;
+    pi.close_next_prompt();
+    second.notify_one();
+    let held = host.offers(&["ask_again"]).await;
+    assert_eq!(record(&held).len(), 1, "the reinstall is not spent");
+    assert_eq!((pi.prompts(), pi.condemns()), (1, 1));
     bench.end(host).await;
 }

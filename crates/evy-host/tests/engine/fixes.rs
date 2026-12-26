@@ -131,7 +131,7 @@ impl Run {
 #[derive(Debug)]
 struct Scripted {
     of: (PartId, FixKind),
-    applies: Applies,
+    applies: Arc<Mutex<Applies>>,
     runs: mpsc::UnboundedSender<Run>,
     left: Arc<Mutex<Vec<String>>>,
 }
@@ -139,7 +139,7 @@ struct Scripted {
 #[async_trait]
 impl FixWork for Scripted {
     fn applies(&self) -> Applies {
-        self.applies.clone()
+        self.applies.lock().unwrap().clone()
     }
 
     async fn run(&self, progress: ProgressSink) -> Result<(), FixFailed> {
@@ -185,12 +185,15 @@ impl Bench {
         bench
     }
 
-    fn add(&mut self, part: PartId, kind: FixKind, applies: Applies) {
-        let handler = FixHandler::Work(self.work(part, kind, applies));
+    /// The fix of `kind` for `part` can be made as the returned value says.
+    fn add(&mut self, part: PartId, kind: FixKind, applies: Applies) -> Arc<Mutex<Applies>> {
+        let applies = Arc::new(Mutex::new(applies));
+        let handler = FixHandler::Work(self.work(part, kind, applies.clone()));
         self.handlers.push((part, kind, handler));
+        applies
     }
 
-    fn work(&self, part: PartId, kind: FixKind, applies: Applies) -> Arc<dyn FixWork> {
+    fn work(&self, part: PartId, kind: FixKind, applies: Arc<Mutex<Applies>>) -> Arc<dyn FixWork> {
         Arc::new(Scripted {
             of: (part, kind),
             applies,
@@ -271,6 +274,21 @@ impl Bench {
 
     fn holds(&self) -> Value {
         start::local_file(&self.fixture)["holds"].clone()
+    }
+
+    /// `held` waits for me as EVY starts, because I pressed Stop. Returns what the file says of it.
+    fn stopped_before(&self, held: &str) -> Value {
+        let layout = DataLayout::new(&self.fixture.dir);
+        std::fs::create_dir_all(&self.fixture.dir).unwrap();
+        let holds = json!([{"tool": held, "why": "stopped"}]);
+        let mut local = if layout.local_file().exists() {
+            start::local_file(&self.fixture)
+        } else {
+            json!({"stores": {}, "drafts": [], "computers": []})
+        };
+        local["holds"] = holds.clone();
+        std::fs::write(layout.local_file(), local.to_string()).unwrap();
+        holds
     }
 
     async fn end(mut self, mut host: Host) {
@@ -656,6 +674,60 @@ async fn a_fix_that_changed_a_program_checks_again_what_depends_on_it() {
     release.send(()).unwrap();
     host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(bench.checks.count(MODEL), before + 1);
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_fix_that_applies_later_is_made_and_a_spent_one_after_it_is_not_made_again() {
+    let mut bench = Bench::new(&[(OLLAMA, FixKind::StartAgain)]);
+    let skip = Applies::Skip("there is no network".to_owned());
+    let applies = bench.add(OLLAMA, FixKind::Install, skip);
+    bench.checks.breaks(OLLAMA);
+    let mut host = bench.start();
+    let run = bench.run_of(OLLAMA, FixKind::StartAgain).await;
+    run.fails("nothing answers");
+    host.offers(&["try_again"]).await;
+    *applies.lock().unwrap() = Applies::Yes;
+    host.look_now();
+    let run = bench.run_of(OLLAMA, FixKind::Install).await;
+    run.fails("the disk is full");
+    let told = host.offers(&["try_again"]).await;
+    let made: Vec<String> = (record(&told).into_iter())
+        .filter(|line| line.contains("tried"))
+        .collect();
+    let expected = [
+        line(FixKind::StartAgain, &failed("nothing answers")),
+        line(FixKind::Install, &failed("the disk is full")),
+    ];
+    assert_eq!(made, expected);
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_part_whose_need_is_given_up_waits_and_is_fixed_after_it() {
+    let mut bench = Bench::new(&[(MODEL, FixKind::Install)]);
+    let mut host = bench.ready().await;
+    bench.break_part(&host, MODEL);
+    let run = bench.run().await;
+    let shown = host.offers(&[STOP]).await;
+    bench.break_part(&host, OLLAMA);
+    host.offers(&["try_again"]).await;
+    wait_until("its fix ended", || run.end.is_closed()).await;
+    let waits = host
+        .fix("it waits", |m| m.id == shown.id && m.buttons.is_empty())
+        .await;
+    let trouble = "The model EVY thinks with is not working: the server does not have gone:1b";
+    assert_eq!(waits.text, fill(&texts().told, &[("trouble", trouble)]));
+    assert_eq!(waits.progress, None);
+    host.held_then_withdrawn().await;
+    assert!(bench.runs.try_recv().is_err(), "a fix was made");
+
+    bench.checks.works(OLLAMA);
+    host.look_now();
+    let run = bench.run_of(MODEL, FixKind::Install).await;
+    bench.checks.works(MODEL);
+    run.succeeds();
+    host.wait_ready(RuntimeKind::Pi).await;
     bench.end(host).await;
 }
 

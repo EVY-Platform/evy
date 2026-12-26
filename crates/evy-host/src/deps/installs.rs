@@ -82,7 +82,7 @@ pub(crate) struct Messages {
     /// `{minutes}` until the next attempt.
     retried: String,
     /// It waits for me.
-    stopped: String,
+    pub(crate) stopped: String,
     /// The reason of an install that I stopped.
     pub(crate) by_me: String,
 }
@@ -188,6 +188,19 @@ impl InstallHolds {
             Some((tool.clone(), reason))
         });
         lasting.collect()
+    }
+
+    /// The last attempt to install `tool` left this `pause`, or it is there. What waits for me stays: only
+    /// [`Self::clear_hold`] ends that.
+    fn set_wait(&self, tool: &str, pause: Option<Pause>) {
+        let mut holds = self.lock();
+        if holds.get(tool).is_some_and(|held| held.wait.is_none()) {
+            return;
+        }
+        match pause {
+            Some(pause) => holds.insert(tool.to_owned(), pause),
+            None => holds.remove(tool),
+        };
     }
 
     /// Why `tool` is held, for whatever reason. The outer `None`: it is not.
@@ -375,7 +388,7 @@ impl Installs {
     }
 
     fn release(&mut self) {
-        self.holds.lock().remove(&self.tool);
+        self.holds.set_wait(&self.tool, None);
         self.backoff.reset();
     }
 
@@ -389,7 +402,7 @@ impl Installs {
             why: error.to_string(),
         };
         let message = self.told(&pause);
-        self.holds.lock().insert(self.tool.clone(), pause);
+        self.holds.set_wait(&self.tool, Some(pause));
         message
     }
 
@@ -508,6 +521,36 @@ mod tests {
         );
     }
 
+    /// I pressed Stop as an installer ran, which then ended; or I put the tool there, and took it away.
+    #[tokio::test]
+    async fn neither_an_install_nor_a_find_ends_what_waits_for_me() {
+        let holds = InstallHolds::default();
+        let mut stopped = refusing(&holds);
+        holds.hold("tool", HoldReason::Stopped);
+        failed(&mut stopped).await;
+        let kept = [("tool".to_owned(), HoldReason::Stopped)];
+        assert_eq!(holds.lasting(), kept);
+
+        let provider = Arc::new(Failing::default());
+        let settings = *Settings::defaults().install();
+        let mut installs = Installs::new(("tool", "The tool"), provider.clone(), &settings, &holds);
+        *provider.found.lock().unwrap() = Some(by_hand());
+        let look = installs.look(&[]).await.unwrap();
+        assert_eq!(look, Look::Found(by_hand()));
+        *provider.found.lock().unwrap() = None;
+        assert!(is_held(&mut installs).await);
+        assert_eq!(holds.lasting(), kept);
+    }
+
+    fn by_hand() -> Resolved {
+        Resolved {
+            tool: "tool".to_owned(),
+            program: PathBuf::from("tool"),
+            version: None,
+            source: Source::Found,
+        }
+    }
+
     fn told_of_closed() -> String {
         let reason = Refused::Closed.to_string();
         let values = [
@@ -558,14 +601,8 @@ mod tests {
         }
         assert_eq!(failed(&mut installs).await, told(settings.retry_max));
 
-        let found = Resolved {
-            tool: "tool".to_owned(),
-            program: PathBuf::from("tool"),
-            version: None,
-            source: Source::Found,
-        };
-        *provider.found.lock().unwrap() = Some(found.clone());
-        assert_eq!(installs.look(&[]).await.unwrap(), Look::Found(found));
+        *provider.found.lock().unwrap() = Some(by_hand());
+        assert_eq!(installs.look(&[]).await.unwrap(), Look::Found(by_hand()));
         *provider.found.lock().unwrap() = None;
         assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
         assert_eq!(failed(&mut installs).await, told(settings.retry_min));

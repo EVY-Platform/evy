@@ -10,7 +10,8 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::time::Instant;
 
-use super::{TagsResponse, VersionResponse, http_client};
+use super::answers::{TagsResponse, VersionResponse};
+use super::http_client;
 use crate::config::Settings;
 use crate::config::defaults::MODEL;
 

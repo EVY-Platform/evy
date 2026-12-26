@@ -5,8 +5,9 @@
 //! one runs in a task, in the manager's queue or as a launch of the runtime ([`By`]). A call of a tool
 //! can ask for a fix that is of no part ([`Core::request_fix`]).
 //!
-//! My Stop, and a password I did not enter, are kept in `local.json` before anything else happens. EVY
-//! does nothing for what they hold until I press the button of its message ([`Core::answer_fix`]).
+//! My Stop, and a password I did not enter, are kept in `local.json` before anything else happens
+//! ([`super::fixes_held`]). EVY does nothing for what they hold until I press the button of its message
+//! ([`Core::answer_fix`]).
 
 use std::sync::Arc;
 
@@ -68,12 +69,6 @@ impl Fixes {
 fn name_of(part: PartId) -> String {
     let entry = parts::packaged().iter().find(|entry| entry.id == part);
     entry.map_or_else(|| part.as_str().to_owned(), |entry| entry.name.clone())
-}
-
-/// How a fix that is ended by me names what is held, and which one it is.
-struct Stopped {
-    tool: String,
-    kind: Option<FixKind>,
 }
 
 impl Core {
@@ -295,7 +290,7 @@ impl Core {
                 self.set_state(target, State::Ended(End::Ready(None)));
                 return false;
             }
-            return self.begin_next(target);
+            return !self.meets_refusal(target, None) && self.begin_next(target);
         };
         let Some(status) = self.part_now(part) else {
             self.drop_mend(target);
@@ -319,7 +314,7 @@ impl Core {
             self.set_state(target, State::Ended(End::Ready(None)));
             return false;
         }
-        if self.meets_refusal(target, part, None) {
+        if self.meets_refusal(target, None) {
             return false;
         }
         if let Some(mend) = self.fixes.mend_mut(target) {
@@ -525,7 +520,7 @@ impl Core {
                         State::Judging { kind, .. } => kind,
                         _ => None,
                     };
-                    self.held_by_me(target, Stopped { tool, kind });
+                    self.held_by_me(target, tool, kind);
                 }
                 return;
             }
@@ -600,7 +595,7 @@ impl Core {
         let (kind, then) = (*kind, then.clone());
         match (then, kind) {
             (AfterHand::Held(tool), kind) => {
-                self.held_by_me(target, Stopped { tool, kind });
+                self.held_by_me(target, tool, kind);
                 false
             }
             (AfterHand::Failed(why), Some(kind)) => {
@@ -615,12 +610,8 @@ impl Core {
     }
 
     /// I stopped the work on `target`, and all of it ended. The task that waited for it ends too.
-    fn held_by_me(&mut self, target: &Target, Stopped { tool, kind }: Stopped) {
-        let end = End::Held {
-            tool,
-            reason: HoldReason::Stopped,
-            kind,
-        };
+    fn held_by_me(&mut self, target: &Target, tool: String, kind: Option<FixKind>) {
+        let end = End::stopped(tool, kind);
         self.set_state(target, State::Ended(end.clone()));
         let told = self.fixes.mend(target).map_or_default(|m| m.told(&end));
         let waited = match self.turn.as_ref().map(|turn| &turn.phase) {
@@ -685,6 +676,7 @@ impl Core {
         let step = MESSAGES.beginning.clone();
         let work = async move {
             model.pause(step).await;
+            model.resume();
             judged(Ok(()))
         };
         self.spawn_task(work, move |panic| judged(Err(panic)));
@@ -725,7 +717,7 @@ impl Core {
                 return false;
             }
         };
-        if !moves && self.meets_refusal(target, part, kind) {
+        if !moves && self.meets_refusal(target, kind) {
             return false;
         }
         if let Some(kind) = kind {
@@ -765,8 +757,6 @@ impl Core {
                 };
                 if let Target::Part(_) = mend.target {
                     *op = None;
-                    // It was only paused to begin again.
-                    self.model.resume();
                     self.snap.model = self.model.status().borrow().clone();
                     return;
                 }
