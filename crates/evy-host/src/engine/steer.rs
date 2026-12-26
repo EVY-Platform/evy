@@ -29,7 +29,11 @@ impl Core {
             return;
         };
         let mine = turn.conversation_id == prompt.conversation_id && turn.scheduled.is_none();
-        if !mine || turn.cancelling || !self.snap.has(turn.runtime, Feature::Steering) {
+        if !mine
+            || turn.cancelling
+            || turn.paused()
+            || !self.snap.has(turn.runtime, Feature::Steering)
+        {
             return;
         }
         let question = SteerQuestion {

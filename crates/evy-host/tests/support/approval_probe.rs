@@ -229,7 +229,7 @@ impl RuntimeAdapter for Hooked {
         self.inner.stop().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<LeftRunning> {
         self.inner.cleanup(log).await
     }
 }

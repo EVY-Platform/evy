@@ -14,6 +14,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 
 use super::supervise::{prepare, unfit_install};
 use super::switch_state::{Held, Switch};
+use super::turn::Turn;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
@@ -67,6 +68,9 @@ impl Core {
     fn no_switch_now(&self) -> Option<String> {
         if let Some(Held::Switch(s)) = self.held_by() {
             return Some(format!("a switch to {} is already running", s.to));
+        }
+        if self.turn.as_ref().is_some_and(Turn::paused) {
+            return Some("a task is paused; stop it first".to_owned());
         }
         match self.blocked()? {
             Blocked::Closing => Some("closing".to_owned()),

@@ -341,12 +341,13 @@ impl Core {
         (self.log).warn(Component::Engine, format!("{what}; stopping {kind}"));
         let error = fill(&why.turn, &[("runtime", kind.display_name())]);
         self.revoke_launch();
-        if let Some(turn) = self.turn.as_mut() {
+        // A paused turn has no agent of its own to stop, and waits for the next one.
+        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.paused()) {
             turn.approvals.interrupted = true;
             turn.approvals.end_error = Some(error.clone());
+            self.cancel_turn();
+            self.fail_turn(error);
         }
-        self.cancel_turn();
-        self.fail_turn(error);
         let conn = self.take_conn();
         let why = why.runtime.clone();
         self.stop(conn, kind, AfterStop::Fail { why });

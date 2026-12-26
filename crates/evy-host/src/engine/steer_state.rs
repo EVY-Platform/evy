@@ -74,6 +74,11 @@ impl Steering {
         sent.map(|sent| sent.withdrawn = true).is_some()
     }
 
+    /// The agent is gone: nothing that waits steers the turn any more.
+    pub(super) fn cut(&mut self) {
+        self.candidates.clear();
+    }
+
     /// Nothing is in flight any more. Returns the id of what was, and whether I took it back
     /// meanwhile.
     pub(super) fn landed(&mut self) -> Option<(String, bool)> {

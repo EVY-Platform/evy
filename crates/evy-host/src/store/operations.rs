@@ -20,7 +20,54 @@ pub(crate) struct Link<'a> {
     pub reads: bool,
 }
 
+/// A step as it was saved.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TaskStep {
+    pub operation: String,
+    /// Its place in the task, from 1.
+    pub position: i64,
+    pub digest: String,
+    pub step: String,
+    pub reads: bool,
+    /// The permission store cannot say what became of it.
+    pub unsure: bool,
+    /// What I chose, when it may have happened.
+    pub answer: Option<String>,
+}
+
 impl Store {
+    /// The steps of the task `turn_id`, in order.
+    pub(crate) fn task_steps(&self, turn_id: &str) -> Result<Vec<TaskStep>> {
+        let conn = self.lock();
+        let mut query = conn.prepare_cached(
+            "SELECT operation, position, digest, step, reads, unsure, answer
+             FROM task_operations WHERE turn_id = ?1 ORDER BY position",
+        )?;
+        let rows = query.query_map([turn_id], |row| {
+            Ok(TaskStep {
+                operation: row.get(0)?,
+                position: row.get(1)?,
+                digest: row.get(2)?,
+                step: row.get(3)?,
+                reads: row.get(4)?,
+                unsure: row.get(5)?,
+                answer: row.get(6)?,
+            })
+        })?;
+        (rows.collect::<rusqlite::Result<_>>()).context("reading the steps of a task")
+    }
+
+    /// Saves what I chose for the step `operation`.
+    pub(crate) fn answer_operation(&self, operation: &str, answer: &str) -> Result<()> {
+        self.lock()
+            .execute(
+                "UPDATE task_operations SET answer = ?2 WHERE operation = ?1",
+                [operation, answer],
+            )
+            .context("saving an answer about a step")?;
+        Ok(())
+    }
+
     /// Saves `link` as the last step of its task.
     pub(crate) fn link_operation(&self, link: &Link<'_>) -> Result<()> {
         self.lock()

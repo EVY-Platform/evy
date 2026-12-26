@@ -115,13 +115,20 @@ async fn a_message_with_no_conversation_starts_a_new_local_one() {
     fixture.assert_intact();
 }
 
-/// A host whose task in the returned chat ended since the score of a step failed as `how` says.
-async fn refused_unchecked(how: NoScore) -> (HostFixture, Host, String) {
-    let opts = Opts {
-        classifier: failing_classifier(how).0,
+/// EVY can never check a step, and no part is at fault.
+pub(super) fn uncheckable() -> Opts {
+    Opts {
+        hooks: EngineHooks {
+            no_classifier_inputs: Arc::new(true.into()),
+            ..EngineHooks::default()
+        },
         ..Opts::default()
-    };
-    let (fixture, mut host) = approval_host(opts).await;
+    }
+}
+
+/// A host whose task in the returned chat ended since a step of it could not be checked.
+async fn refused_unchecked() -> (HostFixture, Host, String) {
+    let (fixture, mut host) = approval_host(uncheckable()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let reply = hook.ask("write", call("workspace_write")).await.unwrap();
     assert!(denied(&reply.unwrap(), reason("unavailable")));
@@ -130,7 +137,7 @@ async fn refused_unchecked(how: NoScore) -> (HostFixture, Host, String) {
 
 #[tokio::test]
 async fn a_step_1_refusal_shows_as_a_notice_in_its_conversation() {
-    let (fixture, mut host, chat) = refused_unchecked(NoScore::Failed).await;
+    let (fixture, mut host, chat) = refused_unchecked().await;
     let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
     let Event::TurnFailed { error, said, .. } = ended else {
         panic!("{ended:?}");
@@ -171,8 +178,7 @@ async fn a_reply_that_ended_for_another_reason_than_its_notice_says_gives_its_ow
     let kind = RuntimeKind::Hermes;
     let opts = Opts {
         runtime: Some(kind),
-        classifier: failing_classifier(NoScore::Failed).0,
-        ..Opts::default()
+        ..uncheckable()
     };
     let fixture = HostFixture::new();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
@@ -187,21 +193,19 @@ async fn a_reply_that_ended_for_another_reason_than_its_notice_says_gives_its_ow
     assert!(!said, "no message says why the reply ended");
     let notices = host.open(&chat).await.messages;
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].text, unchecked("score"));
+    assert_eq!(notices[0].text, unchecked("inputs"));
     host.shutdown().await;
 }
 
 /// Not the words of what failed, which are for the log.
 #[tokio::test]
 async fn a_reason_shown_to_me_comes_from_the_fixed_list() {
-    for how in [NoScore::Silent, NoScore::Failed, NoScore::Malformed] {
-        let (_fixture, mut host, chat) = refused_unchecked(how).await;
-        host.wait_event(|e| is_turn_end(e, &chat)).await;
-        let said = host.open(&chat).await.messages;
-        assert_eq!(said.len(), 1, "{how:?}: {said:?}");
-        assert_eq!(said[0].text, unchecked("score"), "{how:?}");
-        host.shutdown().await;
-    }
+    let (_fixture, mut host, chat) = refused_unchecked().await;
+    host.wait_event(|e| is_turn_end(e, &chat)).await;
+    let said = host.open(&chat).await.messages;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].text, unchecked("inputs"));
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -220,7 +224,7 @@ async fn a_message_that_cannot_be_saved_stops_evy() {
     assert!(failure.error.contains(faults::MESSAGE), "{failure}");
     // EVY can close before it answers the step, which the runtime takes as a refusal.
     if let Some(reply) = step.await.unwrap() {
-        assert!(denied(&reply, reason("unavailable")), "{reply}");
+        assert!(denied(&reply, reason("paused")), "{reply}");
     }
 }
 

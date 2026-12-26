@@ -236,11 +236,12 @@ async fn stop_ends_the_task_and_the_next_message_starts() {
     fixture.assert_intact();
 }
 
-/// A task the agent failed, and one the agent died in: then the line waits for the restart.
+/// A task the agent failed, and one the agent died in, which goes on in its next launch. The line waits
+/// for both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_task_does_not_drop_the_line() {
     let backoff = &FX.restart_backoff;
-    for (failing, starts) in [(&FAKE.keywords.fail, 1), (&FAKE.keywords.crash, 2)] {
+    for (failing, fails) in [(&FAKE.keywords.fail, true), (&FAKE.keywords.crash, false)] {
         let fixture = HostFixture::new();
         let pi = &fixture.fakes.pi;
         let opts = backoff.opts(backoff.delay);
@@ -253,10 +254,11 @@ async fn a_failed_task_does_not_drop_the_line() {
         host.wait_line(&[&next]).await;
         pi.release_sessions().unwrap();
 
-        let failed = host.finish(&chat).await;
-        assert!(failed.error.is_some() && !failed.cancelled, "{failed:?}");
+        let ended = host.finish(&chat).await;
+        assert_eq!(ended.error.is_some(), fails, "{ended:?}");
+        assert!(!ended.cancelled, "{ended:?}");
         host.echoes_next(&next).await;
-        assert_eq!(pi.starts(), starts, "{failing}");
+        assert_eq!(pi.starts(), 2, "{failing}");
         host.shutdown().await;
         fixture.assert_intact();
     }

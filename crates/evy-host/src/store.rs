@@ -49,7 +49,7 @@ mod waiting;
 use columns::{stored, unreadable};
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 use message_rows::{message_only_in, messages_in};
-pub(crate) use operations::Link;
+pub(crate) use operations::{Link, TaskStep};
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {

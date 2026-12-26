@@ -595,12 +595,12 @@ impl RuntimeAdapter for PiAdapter {
         self.end_recorded().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
         *self
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.end_recorded().await.map(drop)
+        self.end_recorded().await
     }
 }
 

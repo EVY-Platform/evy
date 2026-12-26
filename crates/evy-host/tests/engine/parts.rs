@@ -310,26 +310,22 @@ async fn a_failed_part_blocks_messages_schedules_and_tool_calls() {
     script.look_finds(Of::Model, Err(not_listed()));
     host.look();
     host.wait_broken(&[PartId::LocalModel]).await;
-    // EVY's own tools need neither the model nor the classifier.
-    let tool = mcp_tool_name(&MCP.server_name, &MCP.tools[0].name);
-    let own = json!({"tool": tool, "arguments": {}});
-    assert!(allowed(&hook.check("own", &own).await));
-    let reply = hook.check("write", call("workspace_write")).await;
-    assert!(denied(&reply, reason("unavailable")), "{reply}");
-    let error = host.finish(&chat).await.error.unwrap();
-    assert!(error.contains(&not_listed().reason()), "{error}");
+    host.paused(&chat).await;
+    let step = hook.ask("write", call("workspace_write"));
+    assert_eq!(step.await.unwrap(), None, "its launch is over");
 
     let Blocked::Failed { parts } = host.held_then_withdrawn().await else {
         panic!("{:?}", host.snap().blocked)
     };
     assert_eq!(parts[0].health, failed(not_listed().reason()));
+    assert!(host.stop(&chat).await.cancelled);
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
     let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
 
-    // The check waited for the task to end. Once it passes, the schedule goes out.
+    // Once its check passes, the schedule goes out.
     script.look_finds(Of::Model, Ok(Vec::new()));
     asks.of(Of::Model).await.send(Ok(())).unwrap();
     host.wait_event(|e| {
@@ -914,7 +910,7 @@ async fn a_running_engine_has_its_stores_ready_and_checks_none_of_them() {
 }
 
 /// The model names no page in time: the call is refused at its deadline, and the check that this
-/// set off goes on for the model's health alone.
+/// set off says that the task waits for the model.
 #[tokio::test]
 async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     let fixture = HostFixture::new();
@@ -942,12 +938,11 @@ async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     let reply = held.await.unwrap().unwrap();
     assert!(denied(&reply, reason("unavailable")), "{reply}");
     let verdict = asks.of(Of::Model).await;
-    let ended = host.finish(&chat).await.error;
-    assert_eq!(ended.as_deref(), Some(unchecked("page_in_time")));
-    // Nobody waits for the check any more, and it still counts.
-    assert_eq!(host.snap().blocked, None);
+    assert_eq!(host.open(&chat).await.messages, []);
     verdict.send(Err(not_listed())).unwrap();
-    host.wait_broken(&[PartId::LocalModel]).await;
+    let snap = host.wait_broken(&[PartId::LocalModel]).await;
+    host.paused_for(&chat, &snap).await;
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 

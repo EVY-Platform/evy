@@ -488,7 +488,7 @@ impl PermissionStore {
         })
     }
 
-    #[cfg(test)]
+    /// `None`: it was never dispatched.
     pub(crate) fn state(&self, id: &str) -> Result<Option<State>, StoreUnavailable> {
         Ok(record_in(&self.lock(), id)?.map(|record| record.state))
     }

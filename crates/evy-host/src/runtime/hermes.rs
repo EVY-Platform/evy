@@ -698,12 +698,12 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await
     }
 
-    async fn cleanup(&self, log: LogSink) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
         *self
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.stop_gateway().await.map(drop)
+        self.stop_gateway().await
     }
 }
 

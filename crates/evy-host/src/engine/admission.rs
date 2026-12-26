@@ -7,7 +7,7 @@ use evy_contracts::record::TurnBody;
 use super::Core;
 use super::switch_state::Held;
 use super::turn::Turn;
-use super::turn_state::ScheduledTurn;
+use super::turn_state::{PauseCause, Resume, ScheduledTurn, TurnPhase};
 use super::waiting_state::WaitingTask;
 use crate::api::{Event, PromptRefusal, StoreName, WaitingPrompt};
 use crate::config::Component;
@@ -16,22 +16,41 @@ use crate::store::{RuntimeSession, Store};
 
 /// A chat as the store has it, read for a turn in it.
 pub(super) struct Chat {
-    history: Vec<TurnBody>,
+    pub(super) history: Vec<TurnBody>,
     /// Its native session on the current runtime.
-    session: Option<RuntimeSession>,
+    pub(super) session: Option<RuntimeSession>,
 }
 
 impl Core {
     /// Starts the turn of `task` in its `chat`. The caller checked that none runs and that nothing
-    /// blocks, and the rows of the task have its id.
+    /// blocks, and the rows of the task have its id. One that an earlier run began is held first, for
+    /// what I say about its steps.
     pub(super) fn admit_prompt(&mut self, task: WaitingTask, chat: Chat) {
         let WaitingTask {
             turn_id,
             message,
             joined,
+            again,
         } = task;
-        let mut turn = self.open_turn(turn_id, message.conversation_id, message.text, chat);
-        turn.message_id = Some(message.message_id);
+        let WaitingPrompt {
+            message_id,
+            conversation_id,
+            text,
+        } = message;
+        let mut turn = if again {
+            let held = TurnPhase::Paused {
+                resume: Resume::Send,
+                cause: PauseCause::Checking,
+                then: None,
+            };
+            let base = chat.history.into_iter().map(|t| t.id).collect();
+            let generation = self.next_op();
+            self.new_turn(turn_id, conversation_id, text, base, generation, held)
+        } else {
+            self.open_turn(turn_id, conversation_id, text, chat)
+        };
+        turn.life.again = again;
+        turn.message_id = Some(message_id);
         let started = turn.started_event();
         let mut told = Vec::new();
         for prompt in joined {
@@ -49,6 +68,9 @@ impl Core {
         self.emit(started);
         for event in told {
             self.emit(event);
+        }
+        if again {
+            self.resume_turn();
         }
     }
 
@@ -99,8 +121,9 @@ impl Core {
             chat.session.as_ref(),
             base_hash,
         );
-        let op = self.open_session(job);
-        self.new_turn(turn_id, conversation_id, text, base, op)
+        let (op, open) = self.open_session(job);
+        let phase = TurnPhase::Session { op, _open: open };
+        self.new_turn(turn_id, conversation_id, text, base, op, phase)
     }
 
     pub(super) fn held_by(&self) -> Option<Held<'_>> {

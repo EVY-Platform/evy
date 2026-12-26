@@ -47,44 +47,6 @@ impl HostTuning {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host.plant().await;
-    let old_pid = fakes.pi.agent_pid().unwrap();
-
-    let crashed = host.prompt(Some(&conv), &FAKE.keywords.crash).await;
-    assert!(
-        crashed.turn_id.is_none() && !crashed.cancelled,
-        "{crashed:?}"
-    );
-    assert_eq!(host.turn_ids(&conv).len(), 1);
-
-    // Default backoff: the first restart comes after 1 s.
-    let snap = host
-        .wait_snap("restarted", |s| {
-            s.runtime.state == RuntimeState::Ready
-                && s.blocked.is_none()
-                && s.runtime.restart_count == 1
-        })
-        .await;
-    assert_eq!(fakes.pi.starts(), 2);
-    assert_ne!(fakes.pi.agent_pid(), Some(old_pid));
-    assert!(snap.runtime.agent.is_some());
-
-    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(reply.ok(), FX.recall.code.answer);
-    assert_eq!(
-        fakes.pi.imports().len(),
-        1,
-        "the crashed turn left the row dirty"
-    );
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
@@ -93,8 +55,7 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let mut host = Host::ready(&fixture.dir, fakes, opts).await;
 
     fakes.pi.fail_next_starts(backoff.attempts);
-    let crashed = host.prompt(None, &FAKE.keywords.crash).await;
-    assert!(crashed.turn_id.is_none());
+    let crashed = host.begin(None, &FAKE.keywords.crash).await;
     let snap = host
         .wait_snap("failed", |s| {
             matches!(s.runtime.state, RuntimeState::Failed { .. })
@@ -107,6 +68,7 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     assert!(matches!(blocked, Blocked::Failed { .. }), "{blocked:?}");
 
     host.send(Command::RestartRuntime);
+    host.finish(&crashed).await.ok();
     host.echoes_next(&next).await;
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
@@ -206,7 +168,7 @@ async fn a_runtime_that_does_not_fit_is_reinstalled_once_then_fails() {
 
     // After a crash: one supervised restart, one reinstall, no further attempt.
     pi.speak_other_protocol_on_next_starts(4);
-    host.prompt(None, &FAKE.keywords.crash).await;
+    kill(pi.agent_pid().unwrap());
     let snap = host.wait_snap("failed after a crash", failed).await;
     assert_eq!(snap.runtime.restart_count, 1);
     assert_eq!(runs(pi), [2, 3, 4]);
@@ -919,8 +881,9 @@ async fn two_engines_keep_their_own_operational_settings() {
 
     fakes_a.pi.fail_next_starts(tuning.failing_starts);
     fakes_b.pi.fail_next_starts(tuning.failing_starts);
-    let crash = FAKE.keywords.crash.as_str();
-    let (_, _) = tokio::join!(a.prompt(None, crash), b.prompt(None, crash));
+    for fakes in [&fakes_a, &fakes_b] {
+        kill(fakes.pi.agent_pid().unwrap());
+    }
     let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
     let (snap_a, snap_b) = tokio::join!(
         a.wait_snap("A failed", failed),

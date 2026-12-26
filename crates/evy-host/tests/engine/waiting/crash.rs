@@ -274,15 +274,17 @@ async fn a_withdrawn_message_the_agent_refused_is_gone() {
 
 /// The agent dies before it answers for the message.
 #[tokio::test]
-async fn a_withdrawn_message_is_gone_when_its_task_ends_without_an_answer() {
+async fn a_withdrawn_message_is_gone_when_its_task_pauses_without_an_answer() {
     let (fixture, mut host, sent) = withdrawn_on_its_way(FakeSteering::Takes).await;
     let pi = &fixture.fakes.pi;
     kill(pi.agent_pid().unwrap());
-    let failed = host.finish(&sent.conversation_id).await;
-    assert!(failed.error.is_some(), "{failed:?}");
-    assert_eq!(saved_line(&fixture.dir), []);
-    host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(pi.prompted().len(), 1);
+    host.paused(&sent.conversation_id).await;
+    let task = saved_line(&fixture.dir);
+    assert!(matches!(task.as_slice(), [(_, true)]), "{task:?}");
+    host.goes_on(&sent.conversation_id).await;
+    assert_eq!(saved_line(&fixture.dir), task);
+    assert_eq!(pi.prompted().len(), 2);
+    assert!(host.stop(&sent.conversation_id).await.cancelled);
     host.shutdown().await;
     fixture.assert_intact();
 }

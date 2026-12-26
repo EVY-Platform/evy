@@ -89,7 +89,7 @@ async fn a_message_sent_to_a_failed_agent_waits() {
     let opts = backoff.opts(Duration::ZERO);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     fixture.fakes.pi.fail_next_starts(backoff.attempts);
-    host.prompt(None, &FAKE.keywords.crash).await;
+    let chat = host.begin(None, &FAKE.keywords.crash).await;
     host.wait_snap("Pi failed", |s| {
         matches!(s.runtime.state, RuntimeState::Failed { .. })
     })
@@ -103,6 +103,7 @@ async fn a_message_sent_to_a_failed_agent_waits() {
     assert_eq!(host.came_back(), [""; 0]);
 
     host.send(Command::RestartRuntime);
+    host.finish(&chat).await.ok();
     host.echoes_next(&sent).await;
     host.shutdown().await;
 }

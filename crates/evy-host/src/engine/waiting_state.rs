@@ -35,6 +35,8 @@ pub(super) struct WaitingTask {
     pub(super) message: WaitingPrompt,
     /// What steered it in the last run, in order.
     pub(super) joined: Vec<WaitingPrompt>,
+    /// An earlier run began it.
+    pub(super) again: bool,
 }
 
 pub(super) struct WaitingLine {
@@ -150,6 +152,7 @@ impl WaitingLine {
             turn_id: turn_id.clone().unwrap_or_else(new_id),
             message: prompt.clone(),
             joined: joined.collect(),
+            again: turn_id.is_some(),
         })
     }
 

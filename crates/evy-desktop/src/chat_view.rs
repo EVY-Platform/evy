@@ -15,7 +15,7 @@ use evy_contracts::messages::{EvyMessage, SettingsPage};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, PeerStatus, WaitingPrompt,
+    HostSnapshot, PeerStatus, TurnStage, WaitingPrompt,
 };
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -271,6 +271,11 @@ impl ChatView {
 
     pub fn is_replying(&self) -> bool {
         self.visible_active().is_some()
+    }
+
+    /// Whether the task in progress waits for a part. It goes on by itself, and Stop still ends it.
+    pub(crate) fn is_paused(&self) -> bool {
+        (self.snapshot.active_turn.as_ref()).is_some_and(|turn| turn.stage == TurnStage::Paused)
     }
 
     /// Why I cannot send: nothing is there to take a message. Whatever holds the work back is no

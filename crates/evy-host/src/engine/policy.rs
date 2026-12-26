@@ -106,6 +106,12 @@ impl Coverage {
             prohibited: false,
         }
     }
+
+    /// Only what the instruction forbids counts.
+    pub(crate) fn allow_nothing(&mut self) {
+        self.kinds.clear();
+        self.requests.clear();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

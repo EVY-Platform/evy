@@ -1,10 +1,14 @@
-//! The scene of EVY checking its parts.
+//! The scenes of EVY checking its parts, and of a task that waits for one.
 
 use anyhow::Result;
-use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
-use evy_host::api::RuntimeState;
+use evy_contracts::fill;
+use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_host::api::{Event, RuntimeState, TurnStage};
+use evy_host::fresh::now_ms;
 
-use crate::Scene;
+use crate::{Scene, ferry, replying};
 
 /// The parts of a first start, two of them not ready.
 fn parts_getting_ready() -> Vec<PartStatus> {
@@ -52,4 +56,70 @@ pub(super) fn scene_getting_ready(scene: &mut Scene) -> Result<()> {
     });
     scene.cx.run_until_parked();
     scene.click("status-line")
+}
+
+/// What EVY says in the ferry chat, `id` in the order it came.
+fn said(id: &str, text: String, buttons: Vec<MessageButton>) -> EvyMessage {
+    let open = !buttons.is_empty();
+    EvyMessage {
+        id: id.into(),
+        revision: 1,
+        conversation_id: ferry().into(),
+        created_at_ms: now_ms() + 1,
+        kind: if open {
+            MessageKind::UnsureAction
+        } else {
+            MessageKind::Notice
+        },
+        subject: id.into(),
+        text,
+        progress: None,
+        buttons,
+        details: None,
+        open,
+    }
+}
+
+/// The model stopped working part way through a reply: the task waits, and EVY says why.
+pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
+    let chunks = ["I found two ferries on Saturday. Now I look at"];
+    let prompt = "Book the earlier ferry for two";
+    replying(scene, RuntimeKind::Pi, prompt, &chunks)?;
+    let reason = "it did not answer in time".to_owned();
+    let failed = PartStatus {
+        health: PartHealth::Failed { reason },
+        step: None,
+        ..parts_getting_ready().swap_remove(3)
+    };
+    let why = troubles(std::slice::from_ref(&failed));
+    scene.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.blocked = Some(Blocked::Failed {
+            parts: vec![failed],
+        });
+        s.active_turn.as_mut().unwrap().stage = TurnStage::Paused;
+    });
+    let text = fill(&REPAIR_TEXT.paused.paused, &[("why", &why)]);
+    say(scene, said("paused", text, Vec::new()))
+}
+
+/// The part works again, but a step may or may not have happened: EVY asks before the task goes on.
+pub(super) fn scene_repeat_or_skip(scene: &mut Scene) -> Result<()> {
+    scene_paused(scene)?;
+    scene.set_snapshot(|s| s.blocked = None);
+    let texts = &REPAIR_TEXT.paused;
+    let step = "git push origin main";
+    let buttons = vec![
+        MessageButton::answer("repeat", &texts.repeat),
+        MessageButton::answer("skip", &texts.skip),
+    ];
+    let text = fill(&texts.unsure, &[("step", step)]);
+    say(scene, said("unsure", text, buttons))
+}
+
+fn say(scene: &mut Scene, message: EvyMessage) -> Result<()> {
+    scene.store.save_message(&message)?;
+    scene.send(Event::MessageChanged(message));
+    scene.cx.run_until_parked();
+    Ok(())
 }

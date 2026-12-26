@@ -48,7 +48,8 @@ impl Core {
         };
         match message.kind {
             MessageKind::MissedRun => self.answer_missed(message, choice),
-            kind @ (MessageKind::Fix | MessageKind::UnsureAction | MessageKind::Notice) => {
+            MessageKind::UnsureAction => self.answer_unsure(message, choice),
+            kind @ (MessageKind::Fix | MessageKind::Notice) => {
                 let line = format!("nothing acts on an answer to a {} message", kind.as_str());
                 self.log.error(Component::Engine, line);
             }

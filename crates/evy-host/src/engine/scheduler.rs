@@ -115,15 +115,15 @@ impl Core {
             }
         };
         for (occurrence, version) in open {
-            let closed = self.store.finish_run(
-                &self.host_id,
-                &occurrence,
-                &version,
-                None,
-                self.clock.now_ms(),
-            );
-            self.run_recorded(&occurrence, closed);
+            self.interrupt_run(&occurrence, &version);
         }
+    }
+
+    /// The run `occurrence` was cut off, and nobody knows how far it came.
+    pub(super) fn interrupt_run(&self, occurrence: &Occurrence, version: &str) {
+        let now = self.clock.now_ms();
+        let closed = (self.store).finish_run(&self.host_id, occurrence, version, None, now);
+        self.run_recorded(occurrence, closed);
     }
 
     pub(super) fn close_scheduled_turn(&self, run: &ScheduledTurn, error: &str, cancelled: bool) {

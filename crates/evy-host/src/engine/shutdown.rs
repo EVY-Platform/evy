@@ -5,6 +5,7 @@ use std::fmt::Display;
 
 use super::grants::StoreUnavailable;
 use super::supervise::Runtime;
+use super::turn::Turn;
 use super::{Core, Exit};
 use crate::api::{Event, StartFailure, StoreName};
 use crate::config::Component;
@@ -15,7 +16,9 @@ impl Core {
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
     /// release the lock. Ollama keeps running. Returns the failure of a required part meanwhile.
     pub(super) async fn shutdown(&mut self) -> Option<StartFailure> {
-        if let Some(turn) = self.retire_turn() {
+        if self.turn.as_ref().is_some_and(Turn::paused) {
+            self.leave_paused();
+        } else if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),

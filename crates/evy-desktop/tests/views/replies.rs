@@ -1,10 +1,15 @@
 //! Sending a prompt, the reply as it streams, and what is left once it finishes, fails or is
 //! stopped.
 
+use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
-use evy_host::api::{ChunkKind, Command, Event, RuntimeState, SwitchStatus, SwitchStep};
+use evy_host::api::{
+    ChunkKind, Command, Event, HostSnapshot, RuntimeState, SwitchStatus, SwitchStep, TurnStage,
+};
+use evy_host::fresh::now_ms;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::sync::mpsc;
 
@@ -557,4 +562,107 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
             .any(|r| r.contains("Thursday") || r.contains("model stopped")),
         "the failure stays off the chat that is open"
     );
+}
+
+#[gpui::test]
+fn a_paused_reply_keeps_its_text_and_shows_stop(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.start_user_turn("c1", "t2", "book it", RuntimeKind::Pi);
+    fx.send(message("c1", "I found one"));
+    fx.set_snapshot(busy_in("c1"));
+    cx.run_until_parked();
+    let shown = summary(&rows(&app, cx));
+    assert!(at_work(&app, cx));
+
+    fx.set_snapshot(paused_in("c1"));
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), shown);
+    assert_eq!(shown.last().unwrap(), "streaming: I found one");
+    assert!(!at_work(&app, cx), "nobody works on a paused reply");
+    let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
+    assert!(status.starts_with("Paused"), "{status}");
+    click(cx, "stop");
+    assert_eq!(fx.commands(), [Command::CancelTurn]);
+
+    // It goes on in the same reply.
+    fx.set_snapshot(busy_in("c1"));
+    fx.send(message("c1", " and booked it"));
+    cx.run_until_parked();
+    assert!(at_work(&app, cx));
+    let shown = summary(&rows(&app, cx));
+    assert_eq!(
+        shown.last().unwrap(),
+        "streaming: I found one and booked it"
+    );
+}
+
+#[gpui::test]
+fn the_repeat_or_skip_question_stays_until_i_answer(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.start_user_turn("c1", "t2", "book it", RuntimeKind::Pi);
+    fx.set_snapshot(paused_in("c1"));
+    let texts = &REPAIR_TEXT.paused;
+    let mut asked = EvyMessage {
+        id: "q".into(),
+        revision: 1,
+        conversation_id: "c1".into(),
+        created_at_ms: now_ms(),
+        kind: MessageKind::UnsureAction,
+        subject: "t2".into(),
+        text: "Did it happen?".into(),
+        progress: None,
+        buttons: vec![
+            MessageButton::answer("repeat", &texts.repeat),
+            MessageButton::answer("skip", &texts.skip),
+        ],
+        details: None,
+        open: true,
+    };
+    fx.store.save_message(&asked).unwrap();
+    fx.send(Event::MessageChanged(asked.clone()));
+    cx.run_until_parked();
+    assert_eq!(label(cx, "message-q-repeat").as_deref(), Some("Repeat it"));
+    assert_eq!(label(cx, "message-q-skip").as_deref(), Some("Skip it"));
+
+    // Neither another chat, nor a message I send meanwhile, takes it away.
+    click(cx, "new-chat");
+    assert!(!has(cx, "message-q-skip"));
+    click(cx, "conversation-c1");
+    cx.simulate_input("and a hotel");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.sent_in("c1"), ["and a hotel"]);
+    click(cx, "message-q-skip");
+    let answer = Command::AnswerMessage {
+        message: "q".into(),
+        revision: 1,
+        choice: "skip".into(),
+    };
+    assert_eq!(fx.commands(), [answer]);
+    assert!(has(cx, "message-q-skip"), "EVY did not take the answer yet");
+
+    asked.open = false;
+    asked.revision = 2;
+    fx.store.save_message(&asked).unwrap();
+    fx.send(Event::MessageChanged(asked));
+    cx.run_until_parked();
+    assert!(!has(cx, "message-q-skip"));
+}
+
+/// The task of `conversation` waits for a part.
+fn paused_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
+    let busy = busy_in(conversation);
+    move |s| {
+        busy(s);
+        s.runtime.state = RuntimeState::Ready;
+        s.active_turn.as_mut().unwrap().stage = TurnStage::Paused;
+    }
+}
+
+/// Whether the last reply shows that the agent works on it.
+fn at_work(app: &Entity<AppView>, cx: &mut VisualTestContext) -> bool {
+    rows(app, cx)
+        .iter()
+        .any(|row| matches!(row, Row::Streaming { replying: true, .. }))
 }

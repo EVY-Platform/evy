@@ -72,6 +72,7 @@ impl ChatView {
             RuntimeState::Stopped => format!("{runtime} is stopped"),
             RuntimeState::Preparing { step } => format!("Preparing {runtime}: {step}"),
             RuntimeState::Starting => format!("Starting {runtime}…"),
+            RuntimeState::Ready if self.is_paused() => format!("Paused · {}", model()),
             RuntimeState::Ready | RuntimeState::Busy if scheduled => {
                 format!("Running scheduled prompt · {}", model())
             }
@@ -104,6 +105,7 @@ impl ChatView {
             return t.palette.red;
         }
         match &s.runtime.state {
+            RuntimeState::Ready if self.is_paused() => t.palette.yellow,
             RuntimeState::Ready => t.palette.green,
             RuntimeState::Busy => t.palette.accent,
             RuntimeState::Failed { .. } => t.palette.red,

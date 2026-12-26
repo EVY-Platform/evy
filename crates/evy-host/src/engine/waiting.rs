@@ -23,7 +23,8 @@ impl Turn {
             started_at_ms: self.started_at_ms,
             stage: match self.phase {
                 TurnPhase::Streaming { .. } => TurnStage::Sent,
-                _ => TurnStage::Preparing,
+                TurnPhase::Paused { .. } => TurnStage::Paused,
+                TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => TurnStage::Preparing,
             },
             cancelling: self.cancelling,
             scheduled: self.scheduled.is_some(),

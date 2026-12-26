@@ -441,6 +441,12 @@ wire_enum! {
         /// A path the runtime and the file system resolve to different files.
         AmbiguousPath => "ambiguous_path",
         StoreUnavailable => "store_unavailable",
+        /// The task paused before the step ran.
+        Paused => "paused",
+        /// The task did it before it paused.
+        AlreadyDone => "already_done",
+        /// It may have happened before the pause, and is not to be repeated.
+        Skipped => "skipped",
     }
 }
 

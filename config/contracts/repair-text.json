@@ -8,7 +8,9 @@
     "wrong_answer": "it could not answer a plain question",
     "too_slow": "it took {took} s to answer a plain question, and EVY needs an answer within {limit} s",
     "agents_model": "its own model, {model}, does not work: {reason}",
-    "session": "it did not open a chat: {error}"
+    "session": "it did not open a chat: {error}",
+    "left_running": "a process of the last launch is still running ({ids})",
+    "not_stopped": "a process of the last launch may still be running ({error})"
   },
   "steps": {
     "downloading": "downloading",
@@ -34,15 +36,30 @@
     "copy_details": "Copy the details"
   },
   "unchecked": {
-    "score": "EVY tried twice to check this step and couldn’t, so the step didn’t run and EVY stopped this task. No step can be checked until I start EVY again.",
     "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",
     "inputs": "EVY has no way to check a step like this one, so the step didn’t run and EVY stopped this task.",
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
     "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box.",
-    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it.",
-    "blocked": "The step didn’t run and EVY stopped this task. {why}."
+    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it."
+  },
+  "paused": {
+    "paused": "EVY paused this task. {why}. EVY does nothing in this task until that works, and then carries on by itself. I can also stop the task.",
+    "carries_on": "It works again. EVY is carrying on.",
+    "again": "It works again. EVY could not pick this task up where it stopped, so it is starting it again from my message. It will ask before each step that needs my permission.",
+    "unsure": "Before the pause, EVY let the agent run “{step}”. No result came back, so it may or may not have happened. Should the agent do it again?",
+    "repeat": "Repeat it",
+    "skip": "Skip it",
+    "skipped": "EVY skipped one step: it could not tell whether “{step}” had already happened."
+  },
+  "resume_prompt": {
+    "begin": "You were stopped in the middle of this task and started again. Go on with the task from where you stopped, and do not start over.",
+    "done": "These steps are done. Do not do them again:",
+    "not_started": "These steps did not run. Ask for them again if the task still needs them:",
+    "repeat": "It is not known whether these steps happened. The owner wants them done again, once:",
+    "skip": "It is not known whether these steps happened. They are not to be done again:",
+    "step": "- {step}"
   },
   "waiting": {
     "queued": "Queued",

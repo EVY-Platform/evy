@@ -939,6 +939,8 @@ pub enum TurnStage {
     Preparing,
     /// The prompt went to the agent.
     Sent,
+    /// Nothing of it runs until what it waits for is there. It then goes on by itself.
+    Paused,
 }
 
 /// A message I send. While EVY is working it waits, until its turn starts or the running one takes

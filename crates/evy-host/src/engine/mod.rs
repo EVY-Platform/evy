@@ -35,6 +35,7 @@ mod missed_state;
 mod opening;
 pub(crate) mod operations;
 mod parts;
+mod pause;
 mod peers;
 pub(crate) mod policy;
 #[cfg(feature = "test-support")]
@@ -67,7 +68,7 @@ pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;
 pub use history::Gate;
-pub use parts::{EngineHooks, EngineParts, Projected};
+pub use parts::{EngineHooks, EngineParts, FixSeam, FixState, Projected};
 #[cfg(feature = "test-support")]
 pub use parts::{HookWatch, Observed};
 #[cfg(feature = "test-support")]
@@ -251,6 +252,8 @@ enum Input {
     /// `false`: the watch's sender is gone.
     Peers(bool),
     Model(bool),
+    /// The fix a task waits for went on, or its sender is gone.
+    Fix(bool),
     Timer,
 }
 
@@ -346,7 +349,7 @@ impl Core {
             if let Some(exit) = self.stop.take() {
                 break exit;
             }
-            if self.closing.is_some() && self.turn.is_none() {
+            if self.closing.is_some() && self.turn.as_ref().is_none_or(Turn::paused) {
                 break Exit::Shutdown;
             }
             self.reap_tasks();
@@ -359,6 +362,8 @@ impl Core {
                 self.end(exit);
             }
             if self.stop.get().is_none() {
+                self.pause_for_parts();
+                self.resume_turn();
                 self.continue_switch();
                 self.steer_next();
                 self.start_waiting();
@@ -396,24 +401,26 @@ impl Core {
             return self.end(Exit::Failed(failure));
         }
 
+        let mut not_cleaned = None;
         for kind in RuntimeKind::ALL {
             let adapter = self.adapter(kind);
-            match AssertUnwindSafe(adapter.cleanup(self.log.clone()))
+            let (left, failed) = match AssertUnwindSafe(adapter.cleanup(self.log.clone()))
                 .catch_unwind()
                 .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => self.log.warn(
-                    Component::Engine,
-                    format!("cleaning up {kind} leftovers: {e:#}"),
-                ),
-                Err(panic) => self.log.error(
-                    Component::Engine,
-                    format!(
-                        "cleaning up {kind} panicked: {}",
-                        panic_message(panic.as_ref())
-                    ),
-                ),
+                Ok(Ok(left)) if left.0.is_empty() => continue,
+                Ok(Ok(left)) => (left, None),
+                Ok(Err(e)) => (LeftRunning::default(), Some(format!("{e:#}"))),
+                Err(panic) => {
+                    let why = panic_message(panic.as_ref());
+                    (LeftRunning::default(), Some(why))
+                }
+            };
+            let error = supervise::still_running(&left, failed);
+            let line = format!("cleaning up {kind} leftovers: {error}");
+            self.log.error(Component::Engine, line);
+            if kind == self.selected {
+                not_cleaned = Some(error.to_string());
             }
         }
 
@@ -428,7 +435,11 @@ impl Core {
             self.start_model();
         }
 
-        self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
+        if let Some(error) = not_cleaned {
+            self.runtime = Runtime::Failed { error };
+        } else {
+            self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
+        }
         self.recover_schedules();
     }
 
@@ -476,6 +487,7 @@ impl Core {
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
+            ok = watch_changed(self.hooks.fix.as_mut().map(|fix| &mut fix.state)) => Input::Fix(ok),
             ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
             ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
             () = self.clock.wait(deadline) => Input::Timer,
@@ -515,6 +527,8 @@ impl Core {
                 }
                 _ => self.model_rx = None,
             },
+            Input::Fix(true) => {}
+            Input::Fix(false) => self.hooks.fix = None,
             Input::Timer => return self.on_timer(),
         }
         None
@@ -546,7 +560,10 @@ impl Core {
                     self.log.info(Component::Engine, "shutdown requested");
                     self.closing =
                         Some(self.clock.now() + self.config.settings.engine().shutdown_turn_wait);
-                    self.cancel_turn();
+                    // One that is paused starts again when EVY does.
+                    if self.turn.as_ref().is_some_and(|turn| !turn.paused()) {
+                        self.cancel_turn();
+                    }
                 }
             }
         }

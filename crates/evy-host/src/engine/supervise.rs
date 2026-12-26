@@ -4,7 +4,7 @@
 //! - **Starting and stopping** run in tasks of their own, tagged with an operation id, so an answer
 //!   for an abandoned one is recognised and dropped. Nothing starts before a stop ended.
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
-//!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
+//!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), pause any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. A run of [`EngineSettings::restart_settled`] and `RestartRuntime` reset the
 //!   counter.
@@ -18,13 +18,14 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
+use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
-use super::turn_state::TurnEnd;
+use super::turn_state::{PauseCause, TurnEnd};
 use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::{OtherModel, RuntimeState, StoreName};
@@ -93,6 +94,8 @@ pub(super) enum AfterStop {
     /// The runtime stays failed for a reason of EVY's own ([`Core::stop_runtime_itself`]), told
     /// with how the stop went.
     Fail { why: String },
+    /// It stopped by itself, for `reason`, in the middle of a turn: it starts again after its delay.
+    Retry { reason: String },
     /// A tool it runs from is updated ([`Core::on_stopped_for_update`]), and then it starts again.
     Update,
     /// `kind` starts, after `preparation`. A stop that failed starts nothing in a switch: the old
@@ -150,7 +153,7 @@ impl Core {
         let op = self.next_op();
         match &then {
             AfterStop::Start { kind, .. } => self.show_starting(*kind),
-            AfterStop::Fail { .. } | AfterStop::Update => {
+            AfterStop::Fail { .. } | AfterStop::Retry { .. } | AfterStop::Update => {
                 self.snap.runtime.agent = None;
                 self.snap.runtime.started_at_ms = None;
             }
@@ -210,6 +213,15 @@ impl Core {
                 self.runtime = Runtime::Failed { error: text };
             }
             AfterStop::Update => self.on_stopped_for_update(cleanup),
+            // What is left could go on with a step while the next launch does it again.
+            AfterStop::Retry { .. }
+            | AfterStop::Start {
+                reason: StartReason::Initial | StartReason::Manual | StartReason::Supervised,
+                ..
+            } if cleanup.is_some() || !left.0.is_empty() => {
+                self.fail_start(&still_running(left, cleanup));
+            }
+            AfterStop::Retry { reason } => self.schedule_restart(&reason, Preparation::Skip),
             AfterStop::Start {
                 kind,
                 reason,
@@ -524,15 +536,23 @@ impl Core {
         if u128::try_from(ran).is_ok_and(|ran| ran >= settled) {
             self.restart_failures = 0;
         }
+        self.runtime = Runtime::Stopped;
         if self.closing.is_some() {
-            self.runtime = Runtime::Stopped;
-        } else {
-            self.schedule_restart(reason, Preparation::Skip);
+            let error = format!("EVY stopped unexpectedly while answering ({reason}).");
+            return self.fail_turn(error);
         }
-        if self.turn.is_some() {
-            self.fail_turn(format!(
-                "EVY stopped unexpectedly while answering ({reason})."
-            ));
+        let Some(turn) = self.turn.as_ref().filter(|turn| !turn.paused()) else {
+            return self.schedule_restart(reason, Preparation::Skip);
+        };
+        let cancelling = turn.cancelling;
+        let again = AfterStop::Retry {
+            reason: reason.to_owned(),
+        };
+        self.stop(None, kind, again);
+        if cancelling {
+            self.fail_reply(&format!("connection closed: {reason}"));
+        } else {
+            self.pause_turn(PauseCause::Part(PartId::agent(kind)), None);
         }
     }
 
@@ -625,7 +645,7 @@ impl Core {
         }
         self.log
             .info(Component::Engine, format!("restarting {kind} on request"));
-        if self.turn.is_some() {
+        if self.turn.as_ref().is_some_and(|turn| !turn.paused()) {
             self.cancel_turn();
             self.finish_turn(TurnEnd::Failed {
                 error: "EVY restarted before finishing this reply.".to_owned(),
@@ -668,7 +688,7 @@ impl Core {
             Runtime::Running(_) => {
                 if self.switch.as_ref().is_some_and(Switch::draining) {
                     RuntimeState::Draining
-                } else if self.turn.is_some() {
+                } else if self.turn.as_ref().is_some_and(|turn| !turn.paused()) {
                     RuntimeState::Busy
                 } else {
                     RuntimeState::Ready
@@ -676,6 +696,17 @@ impl Core {
             }
         }
     }
+}
+
+/// Why nothing starts after a stop that ended not all of the last launch.
+pub(super) fn still_running(left: &LeftRunning, error: Option<String>) -> anyhow::Error {
+    let reasons = &REPAIR_TEXT.reasons;
+    anyhow!(if let Some(error) = error {
+        fill(&reasons.not_stopped, &[("error", &error)])
+    } else {
+        let ids: Vec<String> = left.0.iter().map(ToString::to_string).collect();
+        fill(&reasons.left_running, &[("ids", &ids.join(", "))])
+    })
 }
 
 /// The step the owner is shown until `kind`'s own preparation names one.

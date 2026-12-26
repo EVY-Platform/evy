@@ -150,6 +150,7 @@ struct Knobs {
     other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
+    fail_cleanup: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
@@ -318,6 +319,11 @@ impl FakeAdapter {
     /// The next `stop` fails (after counting it and running the `on_stop` hook).
     pub fn fail_next_stop(&self) {
         self.knobs().fail_stop += 1;
+    }
+
+    /// The next `cleanup` fails.
+    pub fn fail_next_cleanup(&self) {
+        self.knobs().fail_cleanup += 1;
     }
 
     /// The next import writes an unreadable session file, so the `session/load` after it fails.
@@ -726,8 +732,11 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(crate::runtime::process::LeftRunning(left))
     }
 
-    async fn cleanup(&self, _log: LogSink) -> Result<()> {
+    async fn cleanup(&self, _log: LogSink) -> Result<crate::runtime::process::LeftRunning> {
         self.cleanups.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if take(&mut self.knobs().fail_cleanup) {
+            bail!("scripted cleanup failure");
+        }
+        Ok(crate::runtime::process::LeftRunning::default())
     }
 }

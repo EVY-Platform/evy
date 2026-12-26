@@ -224,7 +224,7 @@ pub trait RuntimeAdapter: Send + Sync {
 
     /// End what a previous crash left running (recorded runtime processes, and what their
     /// commands left running). Called at startup; what it did goes to `log`.
-    async fn cleanup(&self, log: LogSink) -> Result<()>;
+    async fn cleanup(&self, log: LogSink) -> Result<LeftRunning>;
 }
 
 #[cfg(test)]

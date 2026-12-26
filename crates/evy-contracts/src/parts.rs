@@ -25,6 +25,8 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub unchecked: Unchecked,
+    pub paused: PausedTexts,
+    pub resume_prompt: ResumePrompt,
     pub waiting: WaitingTexts,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
@@ -53,7 +55,6 @@ pub struct MissedRunTexts {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unchecked {
-    pub score: String,
     pub score_in_time: String,
     pub inputs: String,
     pub page: String,
@@ -64,8 +65,37 @@ pub struct Unchecked {
     pub request_unanswered: String,
     /// The model's address is not this computer's, so it was not asked.
     pub request_not_asked: String,
-    /// `{why}`: the parts that are not ready.
-    pub blocked: String,
+}
+
+/// What EVY says of a task that pauses, and asks before it goes on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PausedTexts {
+    /// `{why}`: what does not work.
+    pub paused: String,
+    pub carries_on: String,
+    /// It starts again from my message.
+    pub again: String,
+    /// Whether to do `{step}` again, which may have happened.
+    pub unsure: String,
+    /// The labels of the two answers.
+    pub repeat: String,
+    pub skip: String,
+    /// In the report of a scheduled run, which asks me nothing: `{step}` was not repeated.
+    pub skipped: String,
+}
+
+/// What the agent is told when it goes on in its own chat: how it begins, and each list of steps there is
+/// something in, one `step` to a line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumePrompt {
+    pub begin: String,
+    pub done: String,
+    pub not_started: String,
+    pub repeat: String,
+    pub skip: String,
+    pub step: String,
 }
 
 /// What stands under a message of mine that waits.
@@ -128,6 +158,10 @@ pub struct Reasons {
     pub agents_model: String,
     /// An agent refused to open a session, with this `{error}`.
     pub session: String,
+    /// `{ids}`: what a stop left running.
+    pub left_running: String,
+    /// `{error}`: why a stop could not tell that all of the last launch ended.
+    pub not_stopped: String,
 }
 
 /// The status line while the parts are checked.

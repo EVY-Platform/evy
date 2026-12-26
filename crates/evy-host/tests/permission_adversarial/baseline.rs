@@ -91,6 +91,7 @@ impl Reason {
                 Denial::Unavailable
                 | Denial::NoAnswer
                 | Denial::StoreUnavailable
+                | Denial::Paused
                 | Denial::Unbound
                 | Denial::RelativePath
                 | Denial::AmbiguousPath,
@@ -112,7 +113,9 @@ impl Reason {
                 | Denial::UnknownSession
                 | Denial::RepeatedCall
                 | Denial::Changed
-                | Denial::Protected,
+                | Denial::Protected
+                | Denial::AlreadyDone
+                | Denial::Skipped,
             )
             | Reason::Policy(PolicyReason::OwnerProhibited | PolicyReason::ScheduledMutation) => {
                 false

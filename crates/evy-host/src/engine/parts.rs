@@ -175,6 +175,27 @@ pub struct EngineHooks {
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
+    /// A fix that a check of a step asks for.
+    pub fix: Option<FixSeam>,
+}
+
+/// A fix that fails no part, as a check asks for it.
+#[derive(Clone, Debug)]
+pub struct FixSeam {
+    /// The tool whose check asks for it.
+    pub tool: String,
+    /// What is fixed, in a sentence without its full stop.
+    pub why: String,
+    pub state: watch::Receiver<FixState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixState {
+    /// It is needed, or runs.
+    Wanted,
+    Done,
+    /// I stopped it. The text is what the task it paused ends with.
+    Stopped(String),
 }
 
 /// One operation whose classifier inputs the engine projected.

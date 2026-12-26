@@ -411,11 +411,30 @@ impl Core {
             && check.running.is_none()
             && match subject {
                 Subject::Server { .. } => true,
-                Subject::Agent(_) => self.turn.is_none(),
+                Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    self.turn.is_none() && !self.health.asks_a_model()
+                    !self.agent_answers() && !self.health.asks_a_model()
                 }
             }
+    }
+
+    /// A turn has the agent. A paused one has none.
+    fn agent_answers(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| !turn.paused())
+    }
+
+    /// Has every required part checked in full.
+    pub(super) fn check_every_part(&mut self) {
+        let parts: Vec<PartId> = self.required_parts().map(|part| part.id).collect();
+        for part in parts {
+            self.request_full_check(part, Asker::Health);
+        }
+    }
+
+    /// A check that was asked for has not ended.
+    pub(super) fn checks_due(&self) -> bool {
+        (self.subjects().iter())
+            .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
     fn start_check(&mut self, part: &Part, subject: &Subject) {
