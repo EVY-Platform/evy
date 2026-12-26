@@ -152,6 +152,10 @@ fn each_state_has_its_status_and_exactly_its_buttons(cx: &mut TestAppContext) {
         update: UpdateState::Unknown,
         ..pi()
     };
+    let mine = ToolView {
+        update: UpdateState::Mine,
+        ..pi()
+    };
     let cases: Vec<(ToolView, Option<&str>, &[&str])> = vec![
         (pi(), Some("Up to date"), &[]),
         (outdated(), Some("Update available: 1.9.0"), &["update"]),
@@ -163,6 +167,11 @@ fn each_state_has_its_status_and_exactly_its_buttons(cx: &mut TestAppContext) {
         (
             unknown,
             Some("EVY does not know yet if there is a newer version"),
+            &[],
+        ),
+        (
+            mine,
+            Some("I update this one myself: EVY did not install it."),
             &[],
         ),
         (missing(), None, &["install"]),

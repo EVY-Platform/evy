@@ -339,6 +339,7 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     ] {
         let computer = Computer::new();
         let ollama = computer.tool("ollama");
+        ollama.put(OLD, Source::InstalledByEvy);
         ollama.publish(NEW);
         ollama.updated_by(way.clone());
         let ended = Arc::new(Mutex::new(Vec::new()));
@@ -370,6 +371,29 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
         assert_eq!(computer.host.fakes.pi.starts(), 1);
         host.shutdown().await;
     }
+}
+
+/// An update would end its servers, which are mine.
+#[tokio::test]
+async fn a_found_ollama_is_not_updated_or_stopped_by_evy_or_from_the_tools_panel() {
+    let computer = Computer::new();
+    let ollama = computer.tool("ollama");
+    ollama.publish(NEW);
+    ollama.updated_by(UpdateWay::Homebrew(Servers::EndAfter));
+    let mut host = computer.start().await;
+    let snap = host.checked(Host::first_check).await;
+    let found = view(&snap, "ollama");
+    assert_eq!(found.version.as_deref(), Some(OLD));
+    assert_eq!(
+        (found.update, found.actions),
+        (UpdateState::Mine, Vec::new())
+    );
+    // Not offered, and refused if it is asked for all the same.
+    host.change_tool("ollama", ToolAction::Update);
+    host.checked(Host::next_check).await;
+    assert_eq!((ollama.updates(), computer.model.steps()), (0, Vec::new()));
+    assert_eq!(host.snap().blocked, None);
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

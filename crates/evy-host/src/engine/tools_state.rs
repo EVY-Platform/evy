@@ -367,7 +367,12 @@ impl Tools {
     }
 
     pub(super) fn update_state(&self, tool: usize, uses: &Uses) -> UpdateState {
-        self.entries[tool].update(self.version(tool, uses))
+        let entry = &self.entries[tool];
+        let found = |program: &Resolved| program.source == Source::Found;
+        if self.all()[tool].serves_model && entry.program().is_some_and(found) {
+            return UpdateState::Mine;
+        }
+        entry.update(self.version(tool, uses))
     }
 
     /// Whether EVY does `action` with `tool`, once nothing else is done with it.

@@ -66,6 +66,7 @@ pub struct UpdateTexts {
     pub available: String,
     /// `{latest}` and `{reason}`, which has no full stop.
     pub not_by_evy: String,
+    pub mine: String,
     pub unknown: String,
 }
 
@@ -116,6 +117,7 @@ impl ToolsPanelSettings {
             ("source none", &self.sources.none),
             ("update up to date", &updates.up_to_date),
             ("update unknown", &updates.unknown),
+            ("update of mine", &updates.mine),
             ("activity waiting", &activities.waiting),
             ("activity checking", &activities.checking),
             ("activity removing", &activities.removing),

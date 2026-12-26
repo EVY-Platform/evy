@@ -192,6 +192,7 @@
       "up_to_date": "Up to date",
       "available": "Update available: {latest}",
       "not_by_evy": "Update available: {latest}. {reason}.",
+      "mine": "I update this one myself: EVY did not install it.",
       "unknown": "EVY does not know yet if there is a newer version"
     },
     "activities": {

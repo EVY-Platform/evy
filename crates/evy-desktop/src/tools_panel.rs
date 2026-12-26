@@ -236,6 +236,7 @@ impl ToolsPanel {
                 ),
                 palette.yellow,
             ),
+            UpdateState::Mine => (updates.mine.clone(), palette.subtle_foreground),
             UpdateState::Unknown => (updates.unknown.clone(), palette.subtle_foreground),
         })
     }
