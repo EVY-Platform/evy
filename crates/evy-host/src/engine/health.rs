@@ -76,6 +76,10 @@ fn server_settled(state: &ModelState) -> bool {
     }
 }
 
+fn gave_up(state: &ModelState) -> bool {
+    matches!(state, ModelState::Failed(_))
+}
+
 fn pulling(completed: Option<u64>, total: Option<u64>) -> String {
     let steps = &REPAIR_TEXT.steps;
     match completed.zip(total) {
@@ -237,9 +241,7 @@ impl Core {
         let Some(target) = self.agents_target() else {
             return agent;
         };
-        if self.is_on_evys_server(&target)
-            && let Some(server) = self.server_not_ready()
-        {
+        if let Some(server) = self.server_awaited_by(&target) {
             return Found::waiting_for(server);
         }
         let subject = self.agents_model(target.clone());
@@ -260,12 +262,10 @@ impl Core {
         let state = &self.snap.model.state;
         match part.full.check {
             Check::Start | Check::Classifier => None,
-            Check::Ollama => {
-                server_settled(state).then_some(Subject::Server(self.health.server_run))
-            }
-            Check::Model => {
-                (*state == ModelState::Ready).then_some(Subject::EvysModel(self.health.model_run))
-            }
+            Check::Ollama => server_settled(state).then_some(Subject::Server {
+                gave_up: gave_up(state),
+            }),
+            Check::Model => (*state == ModelState::Ready).then_some(Subject::EvysModel),
             Check::AgentSession => {
                 self.conn()?;
                 Some(Subject::Agent(self.launched.as_ref()?.number))
@@ -283,7 +283,7 @@ impl Core {
             all.extend(self.subject(part).map(|subject| (part, subject)));
             if part.full.check == Check::AgentSession
                 && let Some(target) = self.agents_target()
-                && !(self.is_on_evys_server(&target) && self.server_not_ready().is_some())
+                && self.server_awaited_by(&target).is_none()
             {
                 let model = self.agents_model(target);
                 all.extend(model.map(|subject| (part, subject)));
@@ -292,7 +292,11 @@ impl Core {
         all
     }
 
-    fn server_not_ready(&self) -> Option<PartId> {
+    /// The server EVY manages, when `target` is on it and it is not ready.
+    fn server_awaited_by(&self, target: &ModelTarget) -> Option<PartId> {
+        if !self.is_on_evys_server(target) {
+            return None;
+        }
         self.required_parts()
             .find(|part| part.full.check == Check::Ollama)
             .filter(|part| self.found(part).health != PartHealth::Ready)
@@ -336,10 +340,9 @@ impl Core {
 
     fn agents_model(&self, target: ModelTarget) -> Option<Subject> {
         self.conn()?;
-        let on_evys = self.is_on_evys_server(&target);
         Some(Subject::AgentsModel {
             launch: self.launched.as_ref()?.number,
-            server: on_evys.then_some(self.health.server_run),
+            gave_up: self.is_on_evys_server(&target) && gave_up(&self.snap.model.state),
             target,
         })
     }
@@ -347,11 +350,11 @@ impl Core {
     /// What is asked of `subject`, as it is there now.
     pub(super) fn as_checked(&self, subject: &Subject) -> Checked {
         match subject {
-            Subject::Server(_) => Checked::Server {
+            Subject::Server { .. } => Checked::Server {
                 address: self.snap.model.endpoint.clone(),
                 program: self.tools.server_program().map(|p| p.program.clone()),
             },
-            Subject::EvysModel(_) => Checked::Model(self.evys_target()),
+            Subject::EvysModel => Checked::Model(self.evys_target()),
             Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
             Subject::Agent(_) => {
                 let programs = self.adapter(self.kind).programs();
@@ -365,28 +368,16 @@ impl Core {
     /// `subject` in words, for the debug panel.
     fn asked_for(&self, subject: &Subject) -> String {
         match subject {
-            Subject::Server(_) => {
+            Subject::Server { .. } => {
                 let version = self.snap.model.version.as_deref().unwrap_or_default();
                 format!("{} {version}", self.snap.model.endpoint)
             }
-            Subject::EvysModel(_) => said(&self.evys_target()),
+            Subject::EvysModel => said(&self.evys_target()),
             Subject::AgentsModel { target, .. } => said(target),
             Subject::Agent(launch) => match &self.snap.runtime.agent {
                 Some(agent) => format!("{} {}, launch {launch}", agent.name, agent.version),
                 None => format!("launch {launch}"),
             },
-        }
-    }
-
-    /// The model manager's state was `before`, and [`Self::snap`] has the new one.
-    pub(super) fn model_moved(&mut self, before: &ModelState) {
-        let now = &self.snap.model.state;
-        let gave_up = |state: &ModelState| matches!(state, ModelState::Failed(_));
-        if server_settled(now) && (!server_settled(before) || gave_up(now) != gave_up(before)) {
-            self.health.server_run += 1;
-        }
-        if *now == ModelState::Ready && *before != ModelState::Ready {
-            self.health.model_run += 1;
         }
     }
 
@@ -420,9 +411,9 @@ impl Core {
         check.wanted.is_some()
             && check.running.is_none()
             && match subject {
-                Subject::Server(_) => true,
+                Subject::Server { .. } => true,
                 Subject::Agent(_) => self.turn.is_none(),
-                Subject::EvysModel(_) | Subject::AgentsModel { .. } => {
+                Subject::EvysModel | Subject::AgentsModel { .. } => {
                     free && !self.health.asks_a_model()
                 }
             }
@@ -464,9 +455,13 @@ impl Core {
 
     pub(super) fn on_health(&mut self, msg: HealthMsg) {
         match msg {
-            HealthMsg::Looked { subject, result } => {
+            HealthMsg::Looked {
+                op,
+                subject,
+                result,
+            } => {
                 if let Some(check) = self.health.of_mut(&subject) {
-                    check.looked(result.map_err(|fault| fault.reason()));
+                    check.looked(op, result.map_err(|fault| fault.reason()));
                 }
             }
             HealthMsg::Checked {
@@ -517,14 +512,21 @@ impl Core {
             return;
         };
         let (checks, of) = (self.health.checks.clone(), self.as_checked(&subject));
+        let op = self.next_op();
         let Some(check) = (self.health.of_mut(&subject))
-            .filter(|check| check.last.is_some() && !check.is_due() && !check.looking)
+            .filter(|check| check.last.is_some() && !check.is_due() && check.looking.is_none())
         else {
             return;
         };
-        check.looking = true;
+        check.looking = Some(op);
         let limit = Limit::total(&quick.limit, &self.config.settings);
-        let answer = move |result| TaskMsg::Health(HealthMsg::Looked { subject, result });
+        let answer = move |result| {
+            TaskMsg::Health(HealthMsg::Looked {
+                op,
+                subject,
+                result,
+            })
+        };
         let panicked = answer.clone();
         self.spawn_task(
             async move {

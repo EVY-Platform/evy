@@ -48,6 +48,8 @@ struct Said {
     /// The full checks that wait for the test.
     held: BTreeSet<Of>,
     looks: BTreeMap<Of, Result<Vec<SubCheck>, CheckFault>>,
+    /// The next quick look at this waits for the test, and then finds what was said as it began.
+    held_look: Option<(Of, oneshot::Receiver<()>)>,
     /// Every full check that was asked for, in order.
     checked: Vec<Checked>,
     looked: usize,
@@ -81,6 +83,13 @@ impl Script {
         self.said.lock().unwrap().looks.insert(of, result);
     }
 
+    /// The next quick look at `of` ends when the test says so.
+    fn hold_look(&self, of: Of) -> oneshot::Sender<()> {
+        let (end, ended) = oneshot::channel();
+        self.said.lock().unwrap().held_look = Some((of, ended));
+        end
+    }
+
     /// How many full checks of `what` were asked for.
     fn checks(&self, what: Of) -> usize {
         let said = self.said.lock().unwrap();
@@ -95,9 +104,16 @@ impl Script {
 #[async_trait]
 impl PartChecks for Script {
     async fn look(&self, asked: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
-        let mut said = self.said.lock().unwrap();
-        said.looked += 1;
-        let found = said.looks.get(&of(asked)).cloned();
+        let (found, held) = {
+            let mut said = self.said.lock().unwrap();
+            said.looked += 1;
+            let found = said.looks.get(&of(asked)).cloned();
+            let held = said.held_look.take_if(|(held, _)| *held == of(asked));
+            (found, held)
+        };
+        if let Some((_, ended)) = held {
+            ended.await.unwrap();
+        }
         found.unwrap_or_else(|| Ok(Vec::new()))
     }
 
@@ -601,6 +617,45 @@ async fn a_late_result_for_a_replaced_version_is_dropped() {
     let checked = part(&snap, PartId::Ollama).checked.clone().unwrap();
     assert!(checked.contains(NEW), "{checked}");
     host.shutdown().await;
+}
+
+/// A look began, and what it looked at was replaced and checked before it ended.
+#[tokio::test]
+async fn a_late_look_at_what_was_replaced_is_dropped() {
+    for (what, id) in [
+        (Of::Server, PartId::Ollama),
+        (Of::Model, PartId::LocalModel),
+    ] {
+        let fixture = HostFixture::new();
+        let (script, _asks) = Script::holding(&[]);
+        let model = Arc::new(NoopModelManager::new());
+        let opts = Opts {
+            model: model.clone(),
+            ..checked_by(&script)
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        script.look_finds(what, Err(silent()));
+        let late = script.hold_look(what);
+        host.look();
+        let all = "the looks at the server, the model and the agent";
+        waits::until(all, TIMING.timeout(), || script.looked() == 3).await;
+        script.look_finds(what, Ok(Vec::new()));
+        let step = "replacing it".to_owned();
+        model.say(|s| s.state = ModelState::Updating { step });
+        host.wait_part(id, PartHealth::Checking).await;
+        model.say(|s| s.state = ModelState::Ready);
+        host.wait_ready(RuntimeKind::Pi).await;
+        // Were it taken, the check that follows would wait for the test.
+        script.hold(&[what]);
+        late.send(()).unwrap();
+        for _ in 0..2 {
+            host.send(Command::CheckPart(PartId::Settings));
+            host.part_checked().await;
+        }
+        assert_eq!(host.snap().blocked, None, "{what:?}");
+        assert_eq!(script.checks(what), 2, "{what:?}");
+        host.shutdown().await;
+    }
 }
 
 #[tokio::test]

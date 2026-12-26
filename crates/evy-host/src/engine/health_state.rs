@@ -17,30 +17,26 @@ pub(super) struct Health {
     full: BTreeMap<Subject, FullCheck>,
     /// When the next quick looks are due.
     pub look_at: Instant,
-    /// How often the model server was brought up, or was given up on.
-    pub server_run: u64,
-    /// How often its manager said that EVY's model is there.
-    pub model_run: u64,
     /// The parts whose full check I wait for, once for each time I asked.
     pub askers: Vec<PartId>,
     /// Why each agent does not work, until it does.
     pub failed_agents: BTreeMap<RuntimeKind, String>,
 }
 
-/// What a full check is asked for. A result for anything that is not there any more is dropped.
+/// What a full check is asked for. What is not there for a while is checked anew when it is back.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Subject {
-    /// The model server, as its manager brought it up the `n`th time.
-    Server(u64),
-    /// EVY's own model, likewise.
-    EvysModel(u64),
+    /// The model server. One its manager brings up after it gave up on it is another to check.
+    Server { gave_up: bool },
+    /// EVY's own model.
+    EvysModel,
     /// The agent of this launch.
     Agent(u64),
     /// The model only the agent's profile names.
     AgentsModel {
         launch: u64,
-        /// [`Health::server_run`] when it is on the server EVY manages.
-        server: Option<u64>,
+        /// It is on the server EVY manages, which its manager gave up on.
+        gave_up: bool,
         target: ModelTarget,
     },
 }
@@ -53,7 +49,8 @@ pub(super) struct FullCheck {
     pub running: Option<Run>,
     /// The last result, or why a quick look failed after it.
     pub last: Option<Result<(), String>>,
-    pub looking: bool,
+    /// The quick look that runs.
+    pub looking: Option<u64>,
     /// The last quick look failed.
     pub look_failed: bool,
     pub sub_checks: Vec<SubCheck>,
@@ -93,6 +90,7 @@ pub(super) enum Asker {
 /// What a task tells of a check.
 pub(super) enum HealthMsg {
     Looked {
+        op: u64,
         subject: Subject,
         result: Result<Vec<SubCheck>, CheckFault>,
     },
@@ -115,8 +113,6 @@ impl Health {
             checks,
             full: BTreeMap::new(),
             look_at: first_look,
-            server_run: 0,
-            model_run: 0,
             askers: Vec::new(),
             failed_agents: BTreeMap::new(),
         }
@@ -173,7 +169,7 @@ impl Health {
 
 impl Subject {
     pub(super) fn is_model(&self) -> bool {
-        matches!(self, Subject::EvysModel(_) | Subject::AgentsModel { .. })
+        matches!(self, Subject::EvysModel | Subject::AgentsModel { .. })
     }
 }
 
@@ -202,10 +198,14 @@ impl FullCheck {
         }
     }
 
-    /// Takes the result of a quick look. The full check follows when it failed, and when it finds
-    /// again what a look before it missed: only that check makes the part ready.
-    pub(super) fn looked(&mut self, result: Result<Vec<SubCheck>, String>) {
-        self.looking = false;
+    /// Takes the result of the quick look `op`, unless it was of what was there before. The full
+    /// check follows when it failed, and when it finds again what a look before it missed: only that
+    /// check makes the part ready.
+    pub(super) fn looked(&mut self, op: u64, result: Result<Vec<SubCheck>, String>) {
+        if self.looking != Some(op) {
+            return;
+        }
+        self.looking = None;
         let failed_before = std::mem::replace(&mut self.look_failed, result.is_err());
         match result {
             Ok(sub_checks) => self.sub_checks = sub_checks,

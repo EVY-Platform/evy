@@ -511,9 +511,7 @@ impl Core {
             }
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {
-                    let now = rx.borrow_and_update().clone();
-                    let before = std::mem::replace(&mut self.snap.model, now);
-                    self.model_moved(&before.state);
+                    self.snap.model = rx.borrow_and_update().clone();
                     self.check_model_context();
                 }
                 _ => self.model_rx = None,
