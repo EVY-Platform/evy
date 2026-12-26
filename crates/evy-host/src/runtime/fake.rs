@@ -44,6 +44,17 @@ pub struct FakeImport {
     pub ok: bool,
 }
 
+/// A command that runs the `evy-fake-agent` binary `program`. Every test starts it with this.
+///
+/// EVY closes an agent's input and may kill it at any moment after that. A build that measures coverage
+/// writes a profile as it exits, and a kill meanwhile cuts the file short, which fails the whole report.
+/// The report leaves the agent's binary out, so its profile goes nowhere.
+pub fn agent_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.env("LLVM_PROFILE_FILE", "/dev/null");
+    command
+}
+
 /// One call to the permission route at `hook`, as a runtime's hook makes it: the status and the
 /// JSON answer (`Null` when there is none).
 pub async fn hook_post(
@@ -614,7 +625,7 @@ impl RuntimeAdapter for FakeAdapter {
         ensure!(!changed, super::ProgramsChanged);
         let features = self.features.read(&self.agent())?;
         super::native_tools::command_marks_in(&self.state_dir).create()?;
-        let mut cmd = tokio::process::Command::new(&self.agent_bin);
+        let mut cmd = agent_command(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
             .arg("--name")
