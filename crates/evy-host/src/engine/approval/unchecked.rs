@@ -18,13 +18,13 @@ pub(super) enum Unmade {
     Page,
     /// Its page's subject, before the step's deadline.
     PageInTime,
-    /// The reading of my request.
+    /// The reading of my request, after a second try or before the step's deadline.
     Request,
 }
 
 impl Unmade {
     /// What the chat says of the task that ended.
-    pub(super) fn told(self) -> &'static str {
+    pub(super) fn told(self, cause: Cause) -> &'static str {
         let texts = &TEXT.unchecked;
         match self {
             Unmade::Score => &texts.score,
@@ -33,7 +33,11 @@ impl Unmade {
             Unmade::Inputs => &texts.inputs,
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
-            Unmade::Request => &texts.request,
+            Unmade::Request => match cause {
+                Cause::Prerequisite(_) => &texts.request_unanswered,
+                Cause::Elsewhere => &texts.request_not_asked,
+                Cause::Unusable => &texts.request,
+            },
         }
     }
 }
@@ -51,6 +55,8 @@ pub(super) enum Part {
 pub(super) enum Cause {
     /// The part itself did not answer.
     Prerequisite(Part),
+    /// The model's address is not this computer's, so it was not asked.
+    Elsewhere,
     /// Nothing is wrong with the part: what it was asked or what it answered cannot be used.
     Unusable,
 }
@@ -60,8 +66,8 @@ pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(Part::Classifier);
 impl From<Failure> for Cause {
     fn from(failure: Failure) -> Cause {
         match failure {
-            Failure::NotLoopback
-            | Failure::Unreachable
+            Failure::NotLoopback => Cause::Elsewhere,
+            Failure::Unreachable
             | Failure::MissingWeights
             | Failure::Unsupported
             | Failure::Timeout => Cause::Prerequisite(Part::Model),
@@ -80,6 +86,7 @@ impl Cause {
         match self {
             Cause::Prerequisite(Part::Classifier) => "the classifier did not answer",
             Cause::Prerequisite(Part::Model) => "the model did not answer",
+            Cause::Elsewhere => "the model's address is not this computer's",
             Cause::Unusable => "what the check needs cannot be used",
         }
     }

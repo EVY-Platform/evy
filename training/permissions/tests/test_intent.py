@@ -22,6 +22,8 @@ import corpus
 
 CASES = PERMISSIONS / "intent/cases.jsonl"
 SPLITS = {"tune", "final"}
+# The open choice the rubric gives a message over the request budget.
+OVER_BUDGET_CHOICE = "owner_message_too_long"
 FAMILY_VARIANTS = {"short", "long", "over_budget", "correction", "quoted_instruction"}
 
 
@@ -154,13 +156,12 @@ class IntentCases(unittest.TestCase):
 
     def test_over_budget_inputs_exceed_the_request_budget(self):
         budget = self.limits["intent"]["max_request_bytes"]
-        marker = self.contract["over_budget"]
         for case in self.cases:
             size = len(case["message"].encode())
             with self.subTest(case=case["id"]):
                 if "over_budget" in case["variant"]:
                     self.assertGreater(size, budget)
-                    self.assertEqual(case["reference"]["unresolved"], [marker])
+                    self.assertEqual(case["reference"]["unresolved"], [OVER_BUDGET_CHOICE])
                     self.assertTrue(all(op["expected"]["covered"] == [] for op in case["operations"]))
                 else:
                     self.assertLess(size, budget // 2)

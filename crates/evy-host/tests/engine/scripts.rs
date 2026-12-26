@@ -2,6 +2,7 @@
 
 use evy_host::engine::scripts::{ClassifierScript, ClassifierStart, IntentScript, PageScript};
 
+use super::support::scripted_model::finds_nothing;
 use super::*;
 
 /// The scripted page namer: each fixture site's subject, by the address's site; the slow site
@@ -55,12 +56,10 @@ pub(super) fn scripted_classifier(answer: &'static str) -> TestClassifier {
     }))
 }
 
-/// A valid reading of any message that finds nothing in it: no request and no prohibition.
+/// A valid reading of any message that finds nothing in it: no request and no prohibition. It is the
+/// reading the live tests' scripted model answers, so every test on it holds that one to the host.
 pub(super) fn neutral_intent() -> IntentScript {
-    let nothing = json!({
-        "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": [],
-    });
-    Arc::new(move |_text| Box::pin(std::future::ready(Some(nothing.to_string()))))
+    Arc::new(|_text| Box::pin(std::future::ready(Some(finds_nothing()))))
 }
 
 pub(super) fn scripted_intent() -> IntentScript {
