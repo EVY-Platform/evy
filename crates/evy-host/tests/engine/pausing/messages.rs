@@ -3,7 +3,7 @@
 use evy_host::runtime::fake::FakeOpen;
 
 use super::*;
-use crate::steer::{OTHER, held_reader, reader};
+use crate::steer::{OTHER, held_reader, next_question, reader};
 
 /// A host with a paused task, where `steer` reads my messages.
 async fn paused_with(steer: Option<SteerScript>, opts: Opts) -> (HostFixture, Model, Host, String) {
@@ -74,7 +74,7 @@ async fn a_message_sent_just_before_the_pause_steers_the_task_before_those_sent_
     let (chat, _) = host.streaming(&FX.prompts.long).await;
     let before = message(&chat, &FX.prompts.probe);
     host.send_message(&before);
-    let (_, mut unread) = questions.recv().await.unwrap();
+    let (_, mut unread) = next_question(&mut questions).await;
     host.break_for(&model, &chat).await;
     timeout(TIMING.timeout(), unread.closed())
         .await
@@ -84,7 +84,7 @@ async fn a_message_sent_just_before_the_pause_steers_the_task_before_those_sent_
     host.wait_line(&[&before, &during]).await;
     model.works();
     for _ in 0..2 {
-        let (_, answer) = questions.recv().await.unwrap();
+        let (_, answer) = next_question(&mut questions).await;
         answer.send("now".to_owned()).unwrap();
     }
     host.takes(&[&before, &during]).await;

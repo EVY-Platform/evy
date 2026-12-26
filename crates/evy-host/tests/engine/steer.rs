@@ -42,7 +42,7 @@ pub(super) fn held_reader() -> (Option<SteerScript>, mpsc::UnboundedReceiver<Que
     (Some(script), questions)
 }
 
-async fn next_question(questions: &mut mpsc::UnboundedReceiver<Question>) -> Question {
+pub(super) async fn next_question(questions: &mut mpsc::UnboundedReceiver<Question>) -> Question {
     (timeout(TIMING.timeout(), questions.recv()).await)
         .expect("the reader was asked in time")
         .expect("the engine is running")
