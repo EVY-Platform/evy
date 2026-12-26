@@ -559,6 +559,11 @@ impl RuntimeAdapter for PiAdapter {
         .context("import task panicked")?
     }
 
+    /// Pi takes the next prompt whatever became of the turn before it.
+    async fn give_up_lost_turn(&self, _session_id: &str) -> Result<()> {
+        Ok(())
+    }
+
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
         super::close_session(RuntimeKind::Pi, self.features.get(), conn, session_id, &log).await;
