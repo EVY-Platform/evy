@@ -18,7 +18,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::disk::{remove_if_present, write_atomic};
 use crate::log::LogSink;
-use crate::process_group::{Signalled, group_alive, raw_pid, signal_group};
+use crate::process_group::{Killing, Signalled, gone_within, group_alive, raw_pid, signal_group};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -63,25 +63,12 @@ pub async fn stop_group(group: u32, grace: Duration, poll: Duration) -> bool {
     if signal_group(group, Signal::TERM) == Signalled::Gone {
         return true;
     }
-    if wait_gone(group, grace, poll).await {
+    if gone_within(grace, poll, || !group_alive(group)).await {
         return true;
     }
-    if signal_group(group, Signal::KILL) != Signalled::Gone {
-        wait_gone(group, grace, poll).await;
-    }
+    let mut killing = Killing::of(group);
+    gone_within(grace, poll, || killing.look() == Signalled::Gone).await;
     false
-}
-
-/// Whether process group `group` is gone within `limit`. A process can join the group at any time, so
-/// no exit says that it is empty: it is looked at every `poll`.
-async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
-    let gone = async {
-        let mut looks = tokio::time::interval(poll);
-        while group_alive(group) {
-            looks.tick().await;
-        }
-    };
-    tokio::time::timeout(limit, gone).await.is_ok()
 }
 
 /// What identifies a running process beyond its pid: when it started, and a text its command
@@ -296,6 +283,7 @@ mod tests {
     use evy_test_support::waits;
 
     use super::*;
+    use crate::process_group::tests::{OFTEN, ROUNDS, chain, started};
     use crate::runtime::tests::{KillsGroup, grace, poll, start_child};
     use evy_contracts::fill;
 
@@ -358,6 +346,17 @@ mod tests {
         waits::until("the shell's trap", TIMING.timeout(), || ready.exists()).await;
         assert!(!stop_group(stubborn, Duration::from_millis(F.short_grace_ms), poll()).await);
         assert!(!group_alive(stubborn));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_starts_as_its_group_is_stopped_ends_too() {
+        for _ in 0..ROUNDS {
+            let (folder, script) = chain();
+            start(&script);
+            let group = started(folder.path()).await;
+            assert!(!stop_group(group, Duration::from_millis(F.short_grace_ms), OFTEN).await);
+            assert!(!group_alive(group), "it still runs");
+        }
     }
 
     #[tokio::test]
