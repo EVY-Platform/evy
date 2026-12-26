@@ -16,6 +16,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, PeerState, RuntimeState};
 use evy_host::config::timing::millis;
@@ -38,7 +39,7 @@ use support::scripted_model::{Hold, ModelFixture, Remembers};
 struct Fixture {
     /// Loopback address with an OS-assigned port, for the sync sockets.
     loopback: SocketAddr,
-    refused_prompt: String,
+    waiting_prompt: String,
     records_limit: usize,
     /// A recall slower than this suggests a blocked session.
     #[serde(rename = "recall_max_ms", deserialize_with = "millis")]
@@ -344,29 +345,24 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
         s.runtime.state == RuntimeState::Draining
     })
     .await;
-    host.send_prompt(Some(&conv), &FX.refused_prompt);
-    let refused = host
-        .wait_event("refused prompt", TIMING.timeout(), |e| {
-            matches!(e, Event::PromptRefused { .. })
+    host.send_prompt(Some(&conv), &FX.waiting_prompt);
+    let to = RuntimeKind::Hermes;
+    let snap = host
+        .wait_snap("the message waits for the switch", TIMING.timeout(), |s| {
+            s.waiting.len() == 1 && s.blocked == Some(Blocked::Switching { to })
         })
         .await;
-    let Event::PromptRefused {
-        conversation_id,
-        text,
-        ..
-    } = refused
-    else {
-        unreachable!()
-    };
+    let waiting = &snap.waiting[0];
     assert_eq!(
-        (conversation_id, text),
-        (conv.clone(), FX.refused_prompt.clone())
+        (&waiting.conversation_id, &waiting.text),
+        (&conv, &FX.waiting_prompt)
     );
-    host.wait_event(
-        "why it was refused",
-        TIMING.timeout(),
-        |e| matches!(e, Event::Log(line) if line.message.contains("switching to Hermes")),
-    )
+    host.send(Command::WithdrawWaiting {
+        message_id: waiting.message_id.clone(),
+    });
+    host.wait_snap("the message is withdrawn", TIMING.timeout(), |s| {
+        s.waiting.is_empty()
+    })
     .await;
 
     rig.hold.release();

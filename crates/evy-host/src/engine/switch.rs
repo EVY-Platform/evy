@@ -9,6 +9,7 @@
 //! has ended, rollback included, and stays there until the next switch starts.
 
 use anyhow::Result;
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::RuntimeKind;
 
 use super::supervise::{prepare, unfit_install};
@@ -24,18 +25,7 @@ impl Core {
     /// Prepare: checks the target's settings and prepares it in a task, while the current runtime
     /// keeps answering. A failure changes nothing.
     pub(super) fn request_switch(&mut self, to: RuntimeKind) {
-        if self.closing.is_some() {
-            self.log.info(
-                Component::Engine,
-                format!("switch to {to} refused: closing"),
-            );
-            return;
-        }
-        let held = self.held_by().map(|held| match held {
-            Held::Switch(s) => format!("a switch to {} is already running", s.to),
-            Held::Update(tool) => format!("EVY is updating {tool}"),
-        });
-        if let Some(why) = held {
+        if let Some(why) = self.no_switch_now() {
             let line = format!("switch to {to} refused: {why}");
             self.log.warn(Component::Engine, line);
             return;
@@ -73,6 +63,24 @@ impl Core {
         });
     }
 
+    /// Why no switch begins now. A part that failed is no reason: it can be the agent I switch from.
+    fn no_switch_now(&self) -> Option<String> {
+        if let Some(Held::Switch(s)) = self.held_by() {
+            return Some(format!("a switch to {} is already running", s.to));
+        }
+        match self.blocked()? {
+            Blocked::Closing => Some("closing".to_owned()),
+            Blocked::Switching { to } | Blocked::SwitchingBack { to } => {
+                Some(format!("a switch to {to} is already running"))
+            }
+            Blocked::Updating { tool } => Some(format!("EVY is updating {tool}")),
+            Blocked::GettingReady { .. } => {
+                Some("EVY is getting ready; try again when it is ready".to_owned())
+            }
+            Blocked::Failed { .. } => None,
+        }
+    }
+
     /// Does what `preparation` says for `to` in a task, and returns its operation.
     fn prepare_switch(&mut self, to: RuntimeKind, preparation: Preparation) -> u64 {
         let op = self.next_op();
@@ -94,8 +102,7 @@ impl Core {
         op
     }
 
-    /// Drain: new prompts are refused with a clear message, and the active turn runs to its end. The
-    /// user can still cancel it. A target whose agent EVY cannot use is reinstalled once first.
+    /// Drain: new prompts wait, and the active turn runs to its end. The user can still cancel it. A target whose agent EVY cannot use is reinstalled once first.
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;

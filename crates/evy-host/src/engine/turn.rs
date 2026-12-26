@@ -2,8 +2,8 @@
 //!
 //! Messages sent while one runs are in [`super::steer`].
 //!
-//! [`Core::admit_prompt`] captures `base`, the conversation's ordered canonical turn ids, allocates
-//! the turn's id and chooses a [`SessionPlan`], which a spawned [`SessionJob`] runs.
+//! [`super::admission`] captures `base`, the conversation's ordered canonical turn ids, and chooses a
+//! [`SessionPlan`], which a spawned [`SessionJob`] runs.
 //! [`Core::stream_prompt`] marks the session row dirty and only then sends the prompt,
 //! [`Core::on_turn_event`] forwards the stream to the UI in order, and [`Core::commit`] records a
 //! turn that ended normally.
@@ -25,10 +25,10 @@ use super::approval::Approvals;
 use super::launched::{Launched, ToolCalls};
 use super::steer_state::Steering;
 use super::texts::TEXT;
-use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase};
+use super::turn_state::{ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, PromptRefusal, StoreName, ToolView};
+use crate::api::{ChunkKind, Event, StoreName, ToolView};
 use crate::config::Component;
 use crate::fresh::new_id;
 use crate::log::LogSink;
@@ -39,12 +39,11 @@ use crate::tools::permissions::CheckReply;
 
 pub(super) struct Turn {
     pub conversation_id: String,
-    /// Allocated at admission; `TurnStarted`, the committed `TurnBody` and `TurnFinished` share it.
+    /// The task's id for its whole life: `TurnStarted`, the rows of its messages, the committed
+    /// `TurnBody` and `TurnFinished` share it, and it outlives a crash.
     pub turn_id: String,
     /// The message that started it. `None` for a scheduled turn.
     pub message_id: Option<String>,
-    /// It waited in line, which has it until the turn ends.
-    pub from_line: bool,
     pub user_text: String,
     /// The title a new conversation gets from this turn's prompt.
     pub title: String,
@@ -80,7 +79,7 @@ impl Turn {
         }
     }
 
-    fn started_event(&self) -> Event {
+    pub(super) fn started_event(&self) -> Event {
         Event::TurnStarted {
             conversation_id: self.conversation_id.clone(),
             turn_id: self.turn_id.clone(),
@@ -317,43 +316,8 @@ impl SessionJob {
 }
 
 impl Core {
-    /// Starts a turn, when EVY takes prompts. The caller checked that none runs.
-    pub(super) fn admit_prompt(&mut self, conversation_id: String, text: String, origin: Origin) {
-        if let Some(refusal) = self.admission_error() {
-            return self.refuse_prompt(conversation_id, text, &origin, refusal);
-        }
-        let kind = self.kind;
-        let read = (self.store.turns(&conversation_id))
-            .and_then(|turns| Ok((turns, self.store.runtime_session(&conversation_id, kind)?)));
-        let (history, row) = match read {
-            Ok(read) => read,
-            Err(e) => {
-                self.store_failed(StoreName::Chat, &e);
-                let why = format!("EVY couldn't read this chat: {e:#}");
-                let refusal = (PromptRefusal::ChatUnreadable, why);
-                return self.refuse_prompt(conversation_id, text, &origin, refusal);
-            }
-        };
-        let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
-        let base_hash = Store::history_hash(&base);
-        let job = self.session_job(&conversation_id, history, row.as_ref(), base_hash);
-        let op = self.open_session(job);
-        let mut turn = self.new_turn(conversation_id, text.clone(), base, op);
-        turn.message_id = origin.message_id().map(str::to_owned);
-        // Scheduled turns carry no owner instruction, so nothing is extracted for them.
-        if let Origin::Schedule(run) = origin {
-            turn.scheduled = Some(run);
-            self.turn = Some(turn);
-            return;
-        }
-        let started = turn.started_event();
-        self.turn = Some(turn);
-        self.defer_intent(text);
-        self.emit(started);
-    }
-
     /// Opens the session of a prompt in the chat `conversation_id`, whose turns are `history`.
-    fn session_job(
+    pub(super) fn session_job(
         &self,
         conversation_id: &str,
         history: Vec<TurnBody>,
@@ -361,7 +325,10 @@ impl Core {
         base_hash: String,
     ) -> SessionJob {
         let kind = self.kind;
-        let conn = self.conn().expect("admission checked Running").clone();
+        let conn = self
+            .conn()
+            .expect("nothing blocks, so the agent runs")
+            .clone();
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
         let plan = plan_session(row, &base, &base_hash, |session| {
             (self.launched.as_ref()).is_some_and(|launched| launched.has_loaded(session))
@@ -374,7 +341,9 @@ impl Core {
                 base.len()
             ),
         );
-        let paths = self.path_context().expect("admission checked Running");
+        let paths = self
+            .path_context()
+            .expect("nothing blocks, so the agent runs");
         SessionJob {
             cwd: paths.cwd.display().to_string(),
             adapter: self.adapter(kind),
@@ -399,6 +368,7 @@ impl Core {
     /// A turn for `text` that opens its session as `op`, which also is its generation.
     pub(super) fn new_turn(
         &self,
+        turn_id: String,
         conversation_id: String,
         text: String,
         base: Vec<String>,
@@ -406,15 +376,14 @@ impl Core {
     ) -> Turn {
         Turn {
             conversation_id,
-            turn_id: new_id(),
+            turn_id,
             message_id: None,
-            from_line: false,
             title: title_from_prompt(&text, self.config.settings.engine().limits.title_chars),
             user_text: text,
             runtime: self.kind,
             model: (self.launched.as_ref())
                 .and_then(|launched| launched.model.clone())
-                .expect("admission checked Running"),
+                .expect("nothing blocks, so the agent runs"),
             started_at_ms: self.clock.now_ms(),
             base,
             cancelling: false,
@@ -432,7 +401,7 @@ impl Core {
     }
 
     /// Runs `job` for the live turn, as an open of its own when it opens a session.
-    fn open_session(&mut self, job: SessionJob) -> u64 {
+    pub(super) fn open_session(&mut self, job: SessionJob) -> u64 {
         let op = self.next_op();
         match &job.plan {
             SessionPlan::Reuse(_) => {}
@@ -564,7 +533,7 @@ impl Core {
             return;
         };
         let turn = self.turn.as_ref().expect("a turn waits for its session");
-        let (conversation_id, text) = (turn.conversation_id.clone(), turn.user_text.clone());
+        let (conversation_id, text) = (turn.conversation_id.clone(), turn.said());
         let generation = turn.generation;
         // Claim before the session is marked dirty, so a withdrawn claim leaves it clean.
         let scheduled = turn.scheduled.as_ref().map(|run| run.occurrence.clone());

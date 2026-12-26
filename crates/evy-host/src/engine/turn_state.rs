@@ -16,24 +16,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Where a prompt comes from.
-pub(super) enum Origin {
-    /// Me, under the id the app gave the message.
-    Owner {
-        message_id: String,
-    },
-    Schedule(ScheduledTurn),
-}
-
-impl Origin {
-    pub(super) fn message_id(&self) -> Option<&str> {
-        match self {
-            Origin::Owner { message_id } => Some(message_id),
-            Origin::Schedule(_) => None,
-        }
-    }
-}
-
 pub(super) enum TurnPhase {
     Session {
         op: u64,

@@ -610,8 +610,7 @@ impl Core {
         if self.scheduler.tick_at <= now
             && let Some(due) = self.tick_scheduler()
         {
-            let origin = turn_state::Origin::Schedule(due.turn);
-            self.admit_prompt(due.conversation_id, due.prompt, origin);
+            self.admit_scheduled(due.conversation_id, due.prompt, due.turn);
         }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;

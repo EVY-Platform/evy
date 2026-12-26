@@ -145,6 +145,9 @@ async fn the_start_screen_waits_for_the_last_writer() {
     fixture.fakes.pi.release_turns().unwrap();
     window.ask(StartRequest::Start);
     let mut host = window.host().await;
+    // The task that ran starts again, before the message that waited.
+    assert_eq!(host.wait_started().await.0, chat);
+    host.finish(&chat).await.ok();
     host.echoes_next(&next).await;
     host.shutdown().await;
 }

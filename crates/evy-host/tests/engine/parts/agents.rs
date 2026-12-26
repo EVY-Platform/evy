@@ -226,8 +226,11 @@ async fn an_agent_is_checked_again_between_tasks_and_none_starts_meanwhile() {
     host.stop(&chat).await;
     host.wait_snap("Pi is checked", |s| waited_for(s) == [PI])
         .await;
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("getting ready"), "{why}");
+    let blocked = host.held_then_withdrawn().await;
+    assert!(
+        matches!(blocked, Blocked::GettingReady { .. }),
+        "{blocked:?}"
+    );
     pi.release_sessions().unwrap();
     let status = host.part_checked().await;
     assert_eq!((status.id, status.health), (PI, PartHealth::Ready));
@@ -396,8 +399,7 @@ async fn both_agents_failed_gives_both_reasons() {
         };
         assert!(reason.contains(&format!("starting {agent}")), "{reason}");
     }
-    let why = host.refused(None, &FX.prompts.greeting).await;
-    assert!(why.contains("Pi is not working") && why.contains("Hermes is not working"));
+    assert_eq!(Some(host.held_then_withdrawn().await), snap.blocked);
 
     // Once one works, what was wrong with the other holds nothing back.
     host.send(Command::RestartRuntime);

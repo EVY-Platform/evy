@@ -18,7 +18,7 @@ impl Core {
             }
             message
         } else {
-            saying.new_message(self.clock.now_ms(), self.waiting.front())
+            saying.new_message(self.clock.now_ms(), self.waiting.first())
         };
         self.keep_message(message);
     }

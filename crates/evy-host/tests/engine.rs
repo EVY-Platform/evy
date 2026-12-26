@@ -818,23 +818,6 @@ impl Host {
             .conversation_id
     }
 
-    /// Sends a message EVY refuses: it comes back whole. Returns the reason the log gives.
-    async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
-        self.send_prompt(conversation_id, text);
-        match self.wait_event(is_admission).await {
-            Event::PromptRefused { text: back, .. } => assert_eq!(back, text),
-            other => panic!("prompt was admitted: {other:?}"),
-        }
-        let why = "prompt refused: ";
-        let log = self
-            .wait_event(|e| matches!(e, Event::Log(l) if l.message.starts_with(why)))
-            .await;
-        let Event::Log(line) = log else {
-            unreachable!()
-        };
-        line.message.trim_start_matches(why).to_owned()
-    }
-
     async fn wait_chunk(&mut self, conversation_id: &str) {
         self.wait_event(|e| is_message_chunk(e, conversation_id))
             .await;

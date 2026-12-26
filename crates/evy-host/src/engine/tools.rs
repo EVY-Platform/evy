@@ -4,7 +4,7 @@
 //! An update begins only while nothing else runs: no turn, no switch, no start. What runs from the
 //! tool is stopped for it and started again after it, however it ended: the runtime through a stop and
 //! a launch that prepares it again, the model server by its manager. The messages in line go first, and
-//! meanwhile EVY takes no other, as in a switch.
+//! one sent meanwhile waits, as in a switch.
 //!
 //! [`Tools`]: super::tools_state::Tools
 

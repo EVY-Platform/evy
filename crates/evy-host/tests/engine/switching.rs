@@ -1,20 +1,11 @@
 //! Runtime switches: draining, rollback, refusals and quitting part way.
 
-use evy_host::api::{PromptRefusal, SwitchStep};
+use evy_contracts::parts::PartHealth;
+use evy_host::api::SwitchStep;
 use evy_host::runtime::native_tools;
 
+use super::waiting::message;
 use super::*;
-
-impl Host {
-    /// The reason the app was given for the last message EVY refused.
-    pub(super) fn refusal(&self) -> PromptRefusal {
-        let reason = self.seen.iter().rev().find_map(|event| match event {
-            Event::PromptRefused { reason, .. } => Some(*reason),
-            _ => None,
-        });
-        reason.expect("a refused message")
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hot_swap_keeps_the_conversation_in_both_directions() {
@@ -59,7 +50,7 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
+async fn switch_waits_for_the_active_turn_and_messages_wait_while_draining() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     fakes.pi.hold_turns().unwrap();
@@ -81,17 +72,14 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
         .await;
     assert_eq!(snap.switch.as_ref().unwrap().step, SwitchStep::Drain);
     assert!(snap.active_turn.is_some());
-    assert!(snap.refuses.is_some());
-
-    let error = host.refused(None, &FX.prompts.probe).await;
-    assert!(error.contains("switching to Hermes"), "{error}");
+    let next = message(&new_id(), &FX.prompts.probe);
     let to = RuntimeKind::Hermes;
-    assert_eq!(host.refusal(), PromptRefusal::Switching { to });
+    assert_eq!(host.held(&next).await, Blocked::Switching { to });
 
     fakes.pi.release_turns().unwrap();
     let reply = host.finish(&conv).await;
     assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.long));
-    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(host.echoes_next(&next).await.runtime, to);
     assert_eq!(
         *turns_at_stop.lock().unwrap(),
         Some(1),
@@ -312,10 +300,15 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert_eq!(fakes.pi.starts(), 2, "the rollback start was attempted");
     host.wait_logged("going back failed too").await;
 
-    let refused = host.refused(Some(&conv), &FX.recall.code.ask).await;
-    assert!(refused.contains("can't answer"), "{refused}");
-    assert!(refused.contains("scripted start failure"), "{refused}");
-    assert_eq!(host.refusal(), PromptRefusal::RuntimeFailed);
+    let next = message(&conv, &FX.recall.code.ask);
+    let blocked = host.held(&next).await;
+    assert!(
+        matches!(&blocked, Blocked::Failed { parts }
+        if parts.iter().any(|part| part.id == PartId::Pi
+            && matches!(&part.health, PartHealth::Failed { reason }
+                if reason.contains("scripted start failure")))),
+        "{blocked:?}"
+    );
 
     waits::never("a failed rollback is retried", || {
         (fakes.pi.starts(), fakes.hermes.starts()) != (2, 0)

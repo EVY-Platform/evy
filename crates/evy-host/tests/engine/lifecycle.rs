@@ -11,6 +11,7 @@ use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 
 use super::start::Window;
+use super::waiting::message;
 use super::*;
 
 #[derive(Deserialize)]
@@ -100,14 +101,15 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
         .await;
     assert_eq!(snap.runtime.restart_count as usize, backoff.attempts);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 1);
-    let error = host.refused(None, &FX.prompts.probe).await;
-    assert!(error.contains("can't answer"), "{error}");
+    let next = message(&new_id(), &FX.prompts.probe);
+    let blocked = host.held(&next).await;
+    assert!(matches!(blocked, Blocked::Failed { .. }), "{blocked:?}");
 
     host.send(Command::RestartRuntime);
+    host.echoes_next(&next).await;
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
-    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
     fixture.assert_intact();
 }

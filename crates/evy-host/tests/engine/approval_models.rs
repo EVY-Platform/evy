@@ -1,6 +1,6 @@
 //! The local models behind a check: the request's intent and the classifier.
 
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::parts::{PartHealth, REPAIR_TEXT};
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
@@ -557,8 +557,8 @@ async fn no_task_starts_while_the_classifier_starts() {
         })
         .await;
     assert_eq!(snap.classifier, ClassifierStatus::Starting);
-    let why = host.refused(None, &FX.approvals.prompt).await;
-    assert!(why.contains("getting ready"), "{why}");
+    assert_eq!(Some(host.held_then_withdrawn().await), snap.blocked);
+    assert!(fixture.fakes.pi.prompted().is_empty());
     let TestClassifier::Scripted(clears) = scripted_classifier("clears") else {
         unreachable!()
     };
@@ -599,7 +599,7 @@ pub(super) fn approval_timeout() -> Duration {
 }
 
 #[tokio::test]
-async fn a_classifier_that_did_not_start_takes_no_message() {
+async fn a_message_waits_while_the_classifier_did_not_start() {
     let missing = tempfile::tempdir().unwrap();
     let scripted = std::future::ready(Err("scripted".to_owned()));
     let folder = missing.path().display().to_string();
@@ -626,11 +626,12 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
         };
         assert!(why.contains(says), "{why}");
         assert!(why.ends_with(". Start EVY again."), "{why}");
-        let refused = host.refused(None, &FX.approvals.prompt).await;
-        assert!(refused.contains(&why), "{refused}");
+        let blocked = host.held_then_withdrawn().await;
         assert!(
-            !refused.contains(".."),
-            "the reason ends the sentence once: {refused}"
+            matches!(&blocked, Blocked::Failed { parts }
+            if parts[0].id == PartId::Classifier
+                && matches!(&parts[0].health, PartHealth::Failed { reason } if *reason == why)),
+            "{blocked:?}"
         );
         assert!(fixture.fakes.pi.prompted().is_empty());
         host.shutdown().await;

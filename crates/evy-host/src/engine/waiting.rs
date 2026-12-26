@@ -1,6 +1,6 @@
-//! How the messages I send move through the line ([`WaitingLine`]): into it while a turn runs, out
-//! of it when I take one back, and on to a turn of their own once nothing runs. What makes one join
-//! the running turn instead is in [`super::steer`].
+//! How the messages I send move through the line ([`WaitingLine`]), the only way in: each is saved
+//! there first, leaves it when I take it back, and starts a task of its own once nothing runs and
+//! nothing blocks. What makes one join the running turn instead is in [`super::steer`].
 //!
 //! [`WaitingLine`]: super::waiting_state::WaitingLine
 
@@ -8,7 +8,6 @@ use anyhow::Result;
 
 use super::Core;
 use super::turn::Turn;
-use super::turn_state::Origin;
 use crate::api::{ActiveTurn, PromptRefusal, StoreName, WaitingPrompt};
 use crate::config::Component;
 
@@ -28,37 +27,24 @@ impl Turn {
 }
 
 impl Core {
-    /// A message I sent: it starts a turn, or waits in line while one runs.
+    /// A message I sent. Once it is saved EVY has it: it starts a task in this same step of the loop
+    /// ([`Self::start_waiting`]), steers the one that runs, or waits.
     pub(super) fn take_prompt(&mut self, prompt: WaitingPrompt) {
         let max = self.config.settings.engine().limits.max_message_bytes;
         if prompt.text.len() > max {
             let why = format!("the message is over {max} bytes");
-            return self.refuse_mine(prompt, (PromptRefusal::TooLong, why));
+            return self.refuse_prompt(prompt, PromptRefusal::TooLong, &why);
         }
-        if self.turn.is_none() || self.blocked().is_some() {
-            return self.admit_mine(prompt);
-        }
-        let refusal = match self.waiting.add(&prompt) {
-            Ok(true) => return self.read_steer(prompt),
-            Ok(false) => (PromptRefusal::LineFull, "the line is full".to_owned()),
+        match self.waiting.add(&prompt) {
+            // What blocks the work can be the model that would read it.
+            Ok(true) if self.blocked().is_none() => self.read_steer(prompt),
+            Ok(true) => {}
+            Ok(false) => self.refuse_prompt(prompt, PromptRefusal::LineFull, "the line is full"),
             Err(e) => {
                 self.store_failed(StoreName::Chat, &e);
-                (PromptRefusal::NotSaved, format!("{e:#}"))
+                self.refuse_prompt(prompt, PromptRefusal::NotSaved, &format!("{e:#}"));
             }
-        };
-        self.refuse_mine(prompt, refusal);
-    }
-
-    fn refuse_mine(&self, prompt: WaitingPrompt, refusal: (PromptRefusal, String)) {
-        let message_id = prompt.message_id;
-        let origin = Origin::Owner { message_id };
-        self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, refusal);
-    }
-
-    fn admit_mine(&mut self, prompt: WaitingPrompt) {
-        let message_id = prompt.message_id;
-        let origin = Origin::Owner { message_id };
-        self.admit_prompt(prompt.conversation_id, prompt.text, origin);
+        }
     }
 
     pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
@@ -90,30 +76,26 @@ impl Core {
         }
     }
 
-    /// Starts the front message once nothing runs and EVY takes prompts. Called after every input,
-    /// so the line moves on after a turn, a switch or a restart alike, and never while one of them is
-    /// half done. A message that cannot start is refused, and the next one gets its turn.
+    /// Starts the front task once nothing runs and nothing blocks. Called after every input, so the
+    /// line moves on after a turn, a switch or a restart alike, and never while one of them is half
+    /// done. Its chat is read before its rows have the turn's id, so that one whose chat cannot be read
+    /// goes on waiting, and is opened after: a crash in between starts the same task again.
     pub(super) fn start_waiting(&mut self) {
-        while self.turn.is_none()
-            && self.stop.get().is_none()
-            && let Some(prompt) = self.waiting.front().cloned()
-            && self.blocked().is_none()
-        {
-            let message_id = prompt.message_id.clone();
-            self.admit_mine(prompt);
-            self.leave_line(&message_id);
+        if self.turn.is_some() || self.stop.get().is_some() {
+            return;
         }
-    }
-
-    /// The message `message_id` starts the active turn, or is done with when there is none.
-    fn leave_line(&mut self, message_id: &str) {
-        let left = match &self.turn {
-            Some(turn) => self.waiting.hand(message_id, &turn.turn_id),
-            None => self.waiting.withdraw(message_id),
+        let Some(task) = self.waiting.front() else {
+            return;
         };
-        self.line_saved(left);
-        if let Some(turn) = self.turn.as_mut() {
-            turn.from_line = true;
+        if self.blocked().is_some() {
+            return;
+        }
+        let Some(chat) = self.read_chat(&task.message.conversation_id) else {
+            return;
+        };
+        let handed = self.waiting.begin(&task);
+        if self.line_saved(handed).is_some() {
+            self.admit_prompt(task, chat);
         }
     }
 }

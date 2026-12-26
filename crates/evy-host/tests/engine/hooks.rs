@@ -3,8 +3,10 @@
 use super::support::engine_events::is_thought_chunk;
 use super::support::live::own_stop_error;
 use evy_contracts::Outcome;
+use evy_contracts::parts::PartHealth;
 use evy_host::runtime::fake::FakeOpen;
 
+use super::waiting::message;
 use super::*;
 
 /// The text the runtime is stopped with, once its stop ended in `stop`.
@@ -343,8 +345,14 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         Some(own_stop_error("unchecked", pi).as_str())
     );
     let stopping = runtime_stop("unchecked", pi, "stopping");
-    let refused = host.refused(None, &FX.prompts.probe).await;
-    assert!(refused.ends_with(&stopping), "{refused}");
+    let next = message(&new_id(), &FX.prompts.probe);
+    let blocked = host.held(&next).await;
+    assert!(
+        matches!(&blocked, Blocked::Failed { parts }
+        if matches!(&parts[0].health, PartHealth::Failed { reason }
+            if reason.ends_with(&stopping))),
+        "{blocked:?}"
+    );
     assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
     let starts = fixture.fakes.pi.starts();
     host.send(Command::RestartRuntime);
@@ -354,6 +362,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     .await;
     assert_eq!(fixture.fakes.pi.starts(), starts);
     gate.notify_one();
+    host.echoes_next(&next).await;
     host.wait_snap("restarted after the stop", |s| {
         s.runtime.state == RuntimeState::Ready && s.blocked.is_none()
     })

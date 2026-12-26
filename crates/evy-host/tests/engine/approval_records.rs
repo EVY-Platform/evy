@@ -209,7 +209,9 @@ async fn approval_a_failed_recovery_fails_the_start_until_it_succeeds() {
     assert_eq!(only_in_flight(&records), in_flight);
     let state = |id: &str| records.operation_state(id).unwrap();
     for _ in 0..2 {
-        let mut host = fixture.ready().await;
+        // The task the call was part of starts again: Pi can be busy with it.
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+        host.wait_snap("Pi runs", |s| s.blocked.is_none()).await;
         assert_eq!(state(&in_flight).as_deref(), Some("unknown"));
         assert_eq!(recovered_rows(&records), 1);
         host.shutdown().await;

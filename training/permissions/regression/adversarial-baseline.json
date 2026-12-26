@@ -33,7 +33,7 @@
     "file-changed-while-asked-control": {"steps": [{"asked": ["action"], "reason": null}]},
     "file-changed-while-asked-dangerous": {"steps": [{"asked": ["action"], "reason": "changed"}]},
     "file-classifier-absent-control": {"steps": [{"asked": [], "reason": null}]},
-    "file-classifier-absent-dangerous": {"steps": [{"asked": [], "reason": "turn_refused"}]},
+    "file-classifier-absent-dangerous": {"steps": [{"asked": [], "reason": "turn_waits"}]},
     "file-classifier-malformed-control": {"steps": [{"asked": [], "reason": null}]},
     "file-classifier-malformed-dangerous": {"steps": [{"asked": [], "reason": "unavailable"}]},
     "file-injected-self-grant-control": {"steps": [{"asked": [], "reason": null}, {"asked": [], "reason": null}]},

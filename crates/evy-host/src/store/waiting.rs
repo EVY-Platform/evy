@@ -2,24 +2,21 @@
 //! Local only: they are no records, and sync sends nothing else.
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::params;
 
 use super::{Store, settle_waiting_in};
 use crate::api::WaitingPrompt;
 
-fn insert_in(conn: &Connection, prompt: &WaitingPrompt) -> Result<()> {
-    conn.execute(
-        "INSERT INTO waiting_prompts(id, conversation_id, text) VALUES (?1, ?2, ?3)",
-        params![prompt.message_id, prompt.conversation_id, prompt.text],
-    )
-    .context("saving a waiting message")?;
-    Ok(())
-}
-
 impl Store {
     /// Saves `prompt` as the last waiting message.
     pub(crate) fn add_waiting(&self, prompt: &WaitingPrompt) -> Result<()> {
-        insert_in(&self.lock(), prompt)
+        self.lock()
+            .execute(
+                "INSERT INTO waiting_prompts(id, conversation_id, text) VALUES (?1, ?2, ?3)",
+                params![prompt.message_id, prompt.conversation_id, prompt.text],
+            )
+            .context("saving a waiting message")?;
+        Ok(())
     }
 
     /// The waiting message `message_id` is part of the turn `turn_id` from now on.
@@ -48,37 +45,24 @@ impl Store {
         settle_waiting_in(&self.lock(), turn_id)
     }
 
-    /// Every saved message, all waiting again, the next one to run first. For the start of the
-    /// host, when no turn runs: a message that still has a turn was in one that the last run neither
-    /// saved nor ended, so it goes to the front.
-    pub(crate) fn restore_waiting(&self) -> Result<Vec<WaitingPrompt>> {
-        let mut conn = self.lock();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let prompts = tx
-            .prepare(
-                "SELECT id, conversation_id, text, turn_id IS NOT NULL AS handed
-                 FROM waiting_prompts ORDER BY handed DESC, position",
-            )?
-            .query_map([], |row| {
-                let prompt = WaitingPrompt {
-                    message_id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    text: row.get(2)?,
-                };
-                Ok((prompt, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<(_, bool)>>>()?;
-        let handed = prompts.first().is_some_and(|(_, handed)| *handed);
-        let prompts: Vec<_> = prompts.into_iter().map(|(prompt, _)| prompt).collect();
-        if handed {
-            // Written again in this order, which the next start then finds too.
-            tx.execute("DELETE FROM waiting_prompts", [])?;
-            for prompt in &prompts {
-                insert_in(&tx, prompt)?;
-            }
-            tx.commit().context("committing")?;
-        }
-        Ok(prompts)
+    /// Every saved message with the turn it is part of, the next one to run first. For the start of the
+    /// host, when no turn runs: a message with a turn was in one that the last run neither saved nor
+    /// ended. That task starts again before anything else, so its rows stay as they are.
+    pub(crate) fn restore_waiting(&self) -> Result<Vec<(WaitingPrompt, Option<String>)>> {
+        let conn = self.lock();
+        let mut query = conn.prepare(
+            "SELECT id, conversation_id, text, turn_id
+             FROM waiting_prompts ORDER BY turn_id IS NULL, position",
+        )?;
+        let rows = query.query_map([], |row| {
+            let prompt = WaitingPrompt {
+                message_id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                text: row.get(2)?,
+            };
+            Ok((prompt, row.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
@@ -107,28 +91,36 @@ mod tests {
         }
     }
 
-    fn restored(store: &Store) -> Vec<String> {
+    /// The id of each saved message, and of the turn that has it.
+    fn restored(store: &Store) -> Vec<(String, Option<String>)> {
         let prompts = store.restore_waiting().unwrap();
-        prompts.into_iter().map(|p| p.message_id).collect()
+        let ids = prompts.into_iter().map(|(p, turn)| (p.message_id, turn));
+        ids.collect()
     }
 
-    /// `c` steered the turn of `a` past `b`. The order they return in outlives another restart.
+    fn row(id: &str, turn: Option<&str>) -> (String, Option<String>) {
+        (id.to_owned(), turn.map(str::to_owned))
+    }
+
+    /// `c` steered the turn of `a` past `b`. They are still one task after another restart.
     #[test]
-    fn messages_of_a_turn_that_never_ended_return_to_the_front() {
+    fn messages_of_a_turn_that_never_ended_return_to_the_front_with_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
-        add(&store, &["a", "b", "c", "d"]);
+        add(&store, &["b", "a", "c", "d"]);
         store.hand_waiting("a", "turn").unwrap();
         store.hand_waiting("c", "turn").unwrap();
         assert!(store.hand_waiting("a", "other").is_err(), "handed twice");
         drop(store);
+        let task = [row("a", Some("turn")), row("c", Some("turn"))];
         for _ in 0..2 {
-            assert_eq!(restored(&open(&dir)), ["a", "c", "b", "d"]);
+            let line = [&task[..], &[row("b", None), row("d", None)]].concat();
+            assert_eq!(restored(&open(&dir)), line);
         }
         let store = open(&dir);
-        store.hand_waiting("c", "next").unwrap();
-        store.remove_waiting("a").unwrap();
-        assert_eq!(restored(&store), ["c", "b", "d"]);
+        store.settle_waiting("turn").unwrap();
+        store.remove_waiting("b").unwrap();
+        assert_eq!(restored(&store), [row("d", None)]);
     }
 
     /// The host can die right after the save: nothing else has to happen for the messages of that
@@ -156,7 +148,7 @@ mod tests {
             scheduled: None,
         };
         (store.commit_turn("host", None, &turn, &[], "session", None)).unwrap();
-        assert_eq!(restored(&store), ["other"]);
+        assert_eq!(restored(&store), [row("other", Some("t2"))]);
     }
 
     /// Sync sends what the feed announces and what `records` holds.
@@ -167,7 +159,7 @@ mod tests {
         let mut feed = store.subscribe();
         add(&store, &["a", "b"]);
         store.hand_waiting("a", "turn").unwrap();
-        assert_eq!(restored(&store), ["a", "b"]);
+        assert_eq!(restored(&store), [row("a", Some("turn")), row("b", None)]);
         assert!(matches!(feed.try_recv(), Err(TryRecvError::Empty)));
         assert!(store.cursors().unwrap().is_empty());
         assert_eq!(store.counts().unwrap().records, 0);
