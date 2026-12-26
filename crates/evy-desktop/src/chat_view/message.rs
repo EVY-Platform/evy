@@ -36,19 +36,19 @@ impl ChatView {
     }
 }
 
-/// The rows of `blocks`, each with the time it began, in their own order, and of `messages`, oldest
-/// first: each message is above the first block that began after it.
-pub(super) fn by_time(blocks: Vec<(i64, Vec<Row>)>, messages: &[EvyMessage]) -> Vec<Row> {
-    let mut messages = messages.iter().cloned().peekable();
+/// The rows of `blocks`, each with the time it began, in their own order, and of the `messages`,
+/// oldest first, that came before one began: each is above the first such block. Also how many
+/// messages that is: the others came after every block began.
+pub(super) fn by_time(blocks: Vec<(i64, Vec<Row>)>, messages: &[EvyMessage]) -> (Vec<Row>, usize) {
+    let mut later = messages.iter().peekable();
     let mut rows = Vec::new();
     for (began, block) in blocks {
-        while let Some(message) = messages.next_if(|m| m.created_at_ms < began) {
-            rows.push(Row::Message(message));
+        while let Some(message) = later.next_if(|m| m.created_at_ms < began) {
+            rows.push(Row::Message(message.clone()));
         }
         rows.extend(block);
     }
-    rows.extend(messages.map(Row::Message));
-    rows
+    (rows, messages.len() - later.len())
 }
 
 /// `answers`: EVY takes an answer now.

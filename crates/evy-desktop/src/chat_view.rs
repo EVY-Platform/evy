@@ -122,6 +122,9 @@ pub struct ChatView {
     debug_open: bool,
     parts_list: PartsList,
     rows: Vec<Row>,
+    /// How many of `rows` and of `messages`, from the start, are above the reply in progress: the
+    /// turns that ended and what EVY said before one of them began. A chunk leaves them as they are.
+    settled: (usize, usize),
     approvals: Approvals,
     permissions: Permissions,
     scroller: Entity<MessageScrollerState>,
@@ -177,6 +180,7 @@ impl ChatView {
             debug_open: false,
             parts_list: PartsList::Closed,
             rows: Vec::new(),
+            settled: (0, 0),
             approvals: Approvals::default(),
             permissions: Permissions::default(),
             scroller,
@@ -307,8 +311,10 @@ impl ChatView {
             }
         }
         self.follow_line(snapshot);
-        if host_changed || names_changed || line_changed {
+        if host_changed || names_changed {
             self.rebuild_rows(cx);
+        } else if line_changed {
+            self.rebuild_tail_rows(cx);
         }
         if host_changed {
             let generation = self.requests.retarget(self.open.is_some());
@@ -416,7 +422,7 @@ impl ChatView {
                         active.tools.push(activity.clone());
                     }
                     if self.open.as_deref() == Some(conversation_id) {
-                        self.rebuild_rows(cx);
+                        self.rebuild_tail_rows(cx);
                     }
                 }
             }
@@ -443,7 +449,7 @@ impl ChatView {
                     }
                     // A hidden chat only needs its buffer; the stored turns above did not change.
                     if self.open.as_deref() == Some(conversation_id.as_str()) {
-                        self.rebuild_rows(cx);
+                        self.rebuild_tail_rows(cx);
                     }
                 }
             }

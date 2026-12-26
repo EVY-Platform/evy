@@ -14,6 +14,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
 use super::message::{by_time, message_card};
+use super::reply::unsaved_rows;
 use super::state::Row;
 use super::waiting::waiting_mark;
 use super::{ChatView, EngineLink};
@@ -35,19 +36,46 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// Builds the rows from the turns and messages by time, with what waits for a turn below, and
-    /// splices only what changed into the scroller, so streaming text remeasures one row and the list
-    /// keeps following the end.
-    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let mut rows = by_time(self.blocks(), &self.messages);
+    /// The rows from the reply in progress on: its own, what EVY said since it began, and what waits
+    /// for a turn. `said` of the messages are above them.
+    fn tail_rows(&self, said: usize) -> Vec<Row> {
+        let later = &self.messages[said..];
+        let reply = self.visible_active();
+        let reply = reply.map(|reply| (reply.started_at_ms, unsaved_rows(reply, true)));
+        let (mut rows, before) = by_time(reply.into_iter().collect(), later);
+        rows.extend(later[before..].iter().cloned().map(Row::Message));
         rows.extend(self.starting_row());
         rows.extend(self.waiting_rows());
+        rows
+    }
+
+    /// Builds the rows from the turns and messages by time, with what waits for a turn below.
+    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let (mut rows, said) = by_time(self.blocks(), &self.messages);
+        self.settled = (rows.len(), said);
+        rows.extend(self.tail_rows(said));
+        self.replace_rows_from(0, rows, cx);
+    }
+
+    /// Builds the rows that the reply in progress and the waiting line can change. The turns that
+    /// ended are not built again, so a chunk costs the same however long the chat is.
+    pub(super) fn rebuild_tail_rows(&mut self, cx: &mut Context<Self>) {
+        let (rows, said) = self.settled;
+        let tail = self.tail_rows(said);
+        self.replace_rows_from(rows, tail, cx);
+    }
+
+    /// Replace the rows from `start` on with `tail` and splice only what changed into the
+    /// scroller, so streaming text remeasures one row and the list keeps following the end.
+    fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
-        let (changed, count) = changed_rows(&self.rows, &rows);
-        self.rows = rows;
+        let (changed, count) = changed_rows(&self.rows[start..], &tail);
+        self.rows.truncate(start);
+        self.rows.extend(tail);
         if changed.is_empty() && count == 0 {
             return;
         }
+        let changed = start + changed.start..start + changed.end;
         self.scroller.update(cx, |s, cx| {
             assert_eq!(
                 s.item_count(),

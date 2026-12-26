@@ -75,9 +75,9 @@ fn a_message_renders_between_turns_by_time(cx: &mut TestAppContext) {
         RuntimeKind::Pi,
         4_000,
     );
-    fx.store
-        .save_message(&notice("c1", "between", 3_000))
-        .unwrap();
+    for (text, at) in [("between", 3_000), ("after", 5_000)] {
+        fx.store.save_message(&notice("c1", text, at)).unwrap();
+    }
     open_ferry_plans(&fx, cx);
     let saved = [
         "me: hi",
@@ -85,6 +85,7 @@ fn a_message_renders_between_turns_by_time(cx: &mut TestAppContext) {
         "message: between",
         "me: and",
         "evy[Pi]: then",
+        "message: after",
     ];
     assert_eq!(summary(&rows(&app, cx)), saved);
 
@@ -98,7 +99,7 @@ fn a_message_renders_between_turns_by_time(cx: &mut TestAppContext) {
     assert_eq!(summary(&rows(&app, cx)), live);
     fx.send(message("c1", " two"));
     cx.run_until_parked();
-    live[6] = "streaming: One two";
+    live[7] = "streaming: One two";
     assert_eq!(summary(&rows(&app, cx)), live);
     fx.send(finished("c1", "t3"));
     cx.run_until_parked();

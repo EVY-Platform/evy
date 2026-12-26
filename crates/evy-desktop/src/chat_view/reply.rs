@@ -98,8 +98,8 @@ impl ChatView {
             .map(|ended| (ended.reply.started_at_ms, ended_reply_rows(ended)))
     }
 
-    /// The rows of each turn, with when it began: the saved and pending ones, each under the replies
-    /// that ended right before it, then the other replies that ended and the one in progress.
+    /// The rows of each turn that ended, with when it began: the saved and pending ones, each under
+    /// the replies that ended right before it, then the other replies that ended.
     pub(super) fn blocks(&self) -> Vec<(i64, Vec<Row>)> {
         let mut blocks = Vec::new();
         let turns = (self.turns.iter())
@@ -112,8 +112,6 @@ impl ChatView {
         blocks.extend(self.ended_blocks(|before| {
             !(self.turns.iter().chain(&self.pending)).any(|turn| before == Some(turn.id.as_str()))
         }));
-        let active = self.visible_active();
-        blocks.extend(active.map(|reply| (reply.started_at_ms, unsaved_rows(reply, true))));
         blocks
     }
 
@@ -155,7 +153,7 @@ fn ended_reply_rows(ended: &EndedReply) -> Vec<Row> {
 
 /// The rows of a reply that is not saved: my message and the text so far. `replying` while it is in
 /// progress.
-fn unsaved_rows(reply: &ActiveReply, replying: bool) -> Vec<Row> {
+pub(super) fn unsaved_rows(reply: &ActiveReply, replying: bool) -> Vec<Row> {
     let mut rows = vec![my_row(
         &reply.turn_id,
         &reply.user_text,
