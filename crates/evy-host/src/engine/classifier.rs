@@ -365,9 +365,7 @@ pub(crate) trait Score: Send + Sync {
     async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String>;
 
     /// How long one answer may take.
-    fn limit(&self, settings: &ClassifierSettings) -> Duration {
-        settings.timeout
-    }
+    fn limit(&self, settings: &ClassifierSettings) -> Duration;
 }
 
 /// Whether projected inputs say the adapter verified the operation's target and effect.

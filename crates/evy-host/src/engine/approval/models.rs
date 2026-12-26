@@ -342,8 +342,6 @@ impl Core {
         self.start_naming();
     }
 
-    /// Load the classifier the engine was given, off the loop. No task starts before it is ready
-    /// ([`Core::blocked`]).
     /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
     pub(super) fn classifier_inputs(&self, op: &Operation, tool: &str) -> Option<Vec<String>> {
         let inputs = match classifier::projection::project(op.facts()) {
@@ -372,8 +370,9 @@ impl Core {
         Some(inputs)
     }
 
-    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. It is
-    /// there: a step that arrives without it is refused, and its failure pauses the task.
+    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time, unless
+    /// another try cannot end before the step's deadline. It is there: a step that arrives without it is
+    /// refused, and its failure pauses the task.
     pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -384,9 +383,12 @@ impl Core {
         };
         let scorer = (self.approvals.classifier.clone())
             .expect("a step is held only while the classifier works");
+        let limit = scorer.limit(self.config.settings.classifier());
+        if attempt > 1 && self.clock.now() + limit > entry.deadline {
+            return self.refuse_unchecked(Unmade::ScoreInTime, CLASSIFIER);
+        }
         let generation = turn.generation;
         let inputs = entry.inputs.clone();
-        let timeout = scorer.limit(self.config.settings.classifier());
         let operation = id.to_owned();
         let answer = move |result| {
             TaskMsg::Classified(Classified {
@@ -400,7 +402,7 @@ impl Core {
         let task = self.spawn_task(
             async move {
                 answer(
-                    match tokio::time::timeout(timeout, scorer.score(inputs)).await {
+                    match tokio::time::timeout(limit, scorer.score(inputs)).await {
                         Ok(result) => result,
                         Err(_) => Err(String::from("no answer in time")),
                     },
@@ -417,8 +419,8 @@ impl Core {
     }
 
     /// The classifier answered. An answer for another turn or an earlier attempt, or for an operation
-    /// already decided, is dropped. A failure is asked once more, if that can end before the step's
-    /// deadline. A second one means the classifier does not work, and no step runs without it.
+    /// already decided, is dropped. A failure is asked once more. A second one means the classifier does
+    /// not work, which pauses the task: no step runs without it.
     pub(in crate::engine) fn on_classified(&mut self, answer: Classified) {
         let Classified {
             generation,
@@ -426,10 +428,6 @@ impl Core {
             attempt,
             result,
         } = answer;
-        let settings = self.config.settings.classifier();
-        let limit = (self.approvals.classifier.as_ref())
-            .map_or(settings.timeout, |scorer| scorer.limit(settings));
-        let retry_ends = self.clock.now() + limit;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -449,19 +447,16 @@ impl Core {
             }
             Err(reason) => reason,
         };
-        let in_time = retry_ends <= entry.deadline;
         self.log.info(
             Component::Engine,
             format!("no answer from the local permission model for operation {id} ({reason})"),
         );
         if attempt > 1 {
             let why = fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]);
+            // The loop pauses the task before anything else.
             self.checker_failed(Unready::now(why));
-            self.pause_for_parts();
-        } else if in_time {
-            self.start_scoring(&id, attempt + 1);
         } else {
-            self.refuse_unchecked(Unmade::ScoreInTime, CLASSIFIER);
+            self.start_scoring(&id, attempt + 1);
         }
     }
 }

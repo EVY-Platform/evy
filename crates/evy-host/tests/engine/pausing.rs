@@ -25,8 +25,15 @@ fn paused_text(why: &str) -> String {
     fill(&REPAIR_TEXT.paused.paused, &[("why", why)])
 }
 
-/// What EVY says of a task that waits because a step got no score twice begins with this.
-const UNCHECKED: &str = "EVY paused this task. The part that checks each step is not working: the step checker failed twice (";
+/// All that EVY says in a chat whose task waits because a step got no score twice.
+pub(super) fn assert_told_unchecked(said: &[String]) {
+    let why = "The part that checks each step is not working: the step checker failed twice (|)";
+    let whole = paused_text(why);
+    let (before, after) = whole.split_once('|').unwrap();
+    let [text] = said else { panic!("{said:?}") };
+    let told = text.starts_with(before) && text.ends_with(after);
+    assert!(told, "{text}");
+}
 
 /// The model of a host, which breaks and works again as a test says.
 pub(super) struct Model(pub(super) Arc<NoopModelManager>);
@@ -183,8 +190,7 @@ impl Host {
         self.paused(chat).await;
         self.gave_up_on_the_classifier().await;
         let said = self.said_in(chat).await;
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with(UNCHECKED), "{said:?}");
+        assert_told_unchecked(&said);
         self.nothing_ran(fixture);
         assert!(self.stop(chat).await.cancelled);
         assert!(self.turn_ids(chat).is_empty());

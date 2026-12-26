@@ -1,6 +1,7 @@
 //! Answers from a test's script in place of the local models (see `EngineParts::with_*_script`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_contracts::parts::SubCheck;
@@ -14,6 +15,7 @@ use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading}
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
+use crate::config::defaults::ClassifierSettings;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
 /// `oversized_request`: its request cannot be built; `not_loopback`: its model is not on this computer).
@@ -196,5 +198,10 @@ impl Score for ScriptedClassifier {
             verified,
             ..prediction
         })
+    }
+
+    /// Nothing has to be started for it.
+    fn limit(&self, settings: &ClassifierSettings) -> Duration {
+        settings.timeout
     }
 }

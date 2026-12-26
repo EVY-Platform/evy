@@ -80,8 +80,7 @@ async fn a_run_paused_for_the_classifier_ends_when_evy_closes() {
     let reply = hook.check("write", call("workspace_write")).await;
     assert!(denied(&reply, reason("paused")), "{reply}");
     host.paused(chat).await;
-    let said = host.said_in(chat).await;
-    assert!(said[0].starts_with(UNCHECKED), "{said:?}");
+    assert_told_unchecked(&host.said_in(chat).await);
     host.shutdown().await;
     assert_eq!(runs_of(&host, &schedule), [RunState::Interrupted]);
 }
