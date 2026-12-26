@@ -17,28 +17,7 @@ impl Core {
     /// Why EVY takes no message now, for the app and in words for the log. A running turn is no
     /// reason: a message sent meanwhile waits for it.
     pub(super) fn admission_error(&self) -> Option<(PromptRefusal, String)> {
-        let later = |what: String| format!("EVY is {what}. Try again in a moment.");
-        Some(match self.blocked()? {
-            Blocked::Closing => (PromptRefusal::Closing, "EVY is closing.".to_owned()),
-            Blocked::SwitchingBack { to } => (
-                PromptRefusal::SwitchingBack { to },
-                later(format!("going back to {to}")),
-            ),
-            Blocked::Switching { to } => (
-                PromptRefusal::Switching { to },
-                later(format!("switching to {to}")),
-            ),
-            Blocked::Updating { tool } => {
-                (PromptRefusal::Updating, later(format!("updating {tool}")))
-            }
-            Blocked::Failed { parts } => {
-                let why = format!("EVY can't answer right now: {}", troubles(&parts));
-                (PromptRefusal::RuntimeFailed, why)
-            }
-            Blocked::GettingReady { .. } => {
-                (PromptRefusal::NotReady, later("getting ready".to_owned()))
-            }
-        })
+        self.blocked().as_ref().map(refusal)
     }
 
     /// EVY does not take the prompt. A message of mine goes back to the app whole.
@@ -65,5 +44,29 @@ impl Core {
                 returned: None,
             },
         });
+    }
+}
+
+/// How a message is refused for `blocked`: for the app, and in words for the log.
+pub(super) fn refusal(blocked: &Blocked) -> (PromptRefusal, String) {
+    let later = |what: String| format!("EVY is {what}. Try again in a moment.");
+    match blocked {
+        Blocked::Closing => (PromptRefusal::Closing, "EVY is closing.".to_owned()),
+        &Blocked::SwitchingBack { to } => (
+            PromptRefusal::SwitchingBack { to },
+            later(format!("going back to {to}")),
+        ),
+        &Blocked::Switching { to } => (
+            PromptRefusal::Switching { to },
+            later(format!("switching to {to}")),
+        ),
+        Blocked::Updating { tool } => (PromptRefusal::Updating, later(format!("updating {tool}"))),
+        Blocked::Failed { parts } => {
+            let why = format!("EVY can't answer right now: {}", troubles(parts));
+            (PromptRefusal::RuntimeFailed, why)
+        }
+        Blocked::GettingReady { .. } => {
+            (PromptRefusal::NotReady, later("getting ready".to_owned()))
+        }
     }
 }

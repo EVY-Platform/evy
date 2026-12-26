@@ -242,7 +242,8 @@ impl Core {
     fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
         let open_since = election.open_since;
         let schedules = self.store.schedules()?;
-        let can_dispatch = election.elected && self.turn.is_none() && self.blocked().is_none();
+        // A host that is blocked made no offer in this tick, and so was not elected.
+        let can_dispatch = election.elected && self.turn.is_none();
         let requested = if can_dispatch {
             self.store.requested_runs()?
         } else {

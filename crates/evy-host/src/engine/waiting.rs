@@ -35,7 +35,7 @@ impl Core {
             let why = format!("the message is over {max} bytes");
             return self.refuse_mine(prompt, (PromptRefusal::TooLong, why));
         }
-        if self.turn.is_none() || self.admission_error().is_some() {
+        if self.turn.is_none() || self.blocked().is_some() {
             return self.admit_mine(prompt);
         }
         let refusal = match self.waiting.add(&prompt) {
@@ -97,7 +97,7 @@ impl Core {
         while self.turn.is_none()
             && self.stop.get().is_none()
             && let Some(prompt) = self.waiting.front().cloned()
-            && self.admission_error().is_none()
+            && self.blocked().is_none()
         {
             let message_id = prompt.message_id.clone();
             self.admit_mine(prompt);
