@@ -19,7 +19,7 @@ struct Scripted {
 impl Scripted {
     fn new(script: &str) -> Scripted {
         let folder = tempfile::tempdir().unwrap();
-        let library = folder.path().join(&CONTRACT.this_library().unwrap().file);
+        let library = folder.path().join(&this_library().unwrap().0.file);
         std::fs::write(library, script).unwrap();
         let mut settings: ClassifierSettings =
             serde_json::from_value(FX.settings["valid"].clone()).unwrap();

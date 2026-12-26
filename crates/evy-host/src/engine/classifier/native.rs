@@ -2,7 +2,7 @@
 //! loaded at runtime from a configured path. The binary links without it, so a missing library shows
 //! only when the classifier starts.
 //!
-//! The file's digest must be one the classifier contract pins before it is opened. Only the
+//! The file's digest must be the one `config/install/catboost.json` pins before it is opened. Only the
 //! handful of calls the classifier needs are resolved. Every handle is created, used and deleted
 //! on one thread of the classifier's program: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
 //! and the compiler keeps it on that thread. The library stays loaded for the life of the
@@ -20,6 +20,8 @@ use std::ptr::NonNull;
 
 use super::bundle::{CONTRACT, HeadPolicy, VerifiedBundle, check_classes};
 use super::heads::{Head, LoadError, Scorer};
+use crate::deps::system::Build;
+use crate::deps::{self, Registry};
 
 type Handle = *mut c_void;
 
@@ -63,6 +65,12 @@ struct Api {
     calc: CalcFn,
     info_size: InfoSizeFn,
     info: InfoFn,
+}
+
+/// The library pinned for this computer, and the version it is of.
+pub(super) fn this_library() -> Result<(&'static Build, &'static str), LoadError> {
+    let pinned = deps::registry().and_then(Registry::step_checker);
+    pinned.map_err(|e| LoadError::Library(format!("{e:#}")))
 }
 
 fn file_sha256(path: &Path) -> Result<String, LoadError> {
@@ -112,14 +120,14 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
 }
 
 impl Api {
-    /// Check the file against the pinned digests, then open it and resolve every entry point.
+    /// Check the file against the pinned digest, then open it and resolve every entry point.
     fn open(path: &Path) -> Result<Api, LoadError> {
         let digest = file_sha256(path)?;
-        if !CONTRACT.libraries.iter().any(|l| l.sha256 == digest) {
+        let (pinned, version) = this_library()?;
+        if digest != pinned.sha256 {
             return Err(LoadError::Library(format!(
-                "{} is not a pinned CatBoost {} build (sha256 {digest})",
+                "{} is not the pinned CatBoost {version} build (sha256 {digest})",
                 path.display(),
-                CONTRACT.catboost_version
             )));
         }
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())
@@ -326,7 +334,7 @@ impl Scorer for Models {
 mod tests {
     use serde_json::Value;
 
-    use super::Models;
+    use super::{Models, this_library};
     use crate::digest::sha256_hex;
     use crate::engine::classifier::bundle::tests::{edit_manifest, synthetic};
     use crate::engine::classifier::bundle::{self, Files, model_file};
@@ -386,7 +394,7 @@ mod tests {
     fn classifier_reports_a_missing_or_unpinned_library() {
         let tmp = tempfile::tempdir().unwrap();
         let bundle = || bundle::verify(&synthetic(|_| {})).unwrap();
-        let library = tmp.path().join(&CONTRACT.this_library().unwrap().file);
+        let library = tmp.path().join(&this_library().unwrap().0.file);
         std::fs::write(&library, b"not the pinned library").unwrap();
         let result = Loaded::native(bundle(), &library).err();
         assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");

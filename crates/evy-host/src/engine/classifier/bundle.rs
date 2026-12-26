@@ -12,7 +12,6 @@ use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
 use evy_contracts::load;
-use evy_contracts::os::Os;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -42,15 +41,10 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
     ))
 });
 
-/// How the host runs the exported models: the pinned native library, the heads and what each
-/// one flags, and the tolerances.
+/// How the host runs the exported models: the heads and what each one flags, and the tolerances.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
-    pub catboost_version: String,
-    /// Native libraries accepted, one per platform, by digest. Any other file is refused before
-    /// it is loaded.
-    pub libraries: Vec<PinnedLibrary>,
     pub fetch: Fetch,
     pub manifest: String,
     /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`, which the
@@ -72,26 +66,6 @@ pub(super) struct ClassifierContract {
     pub probability_sum_tolerance: f64,
     /// A top-two margin this close to the frozen margin is not a low margin.
     pub margin_tolerance: MarginTolerance,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PinnedLibrary {
-    pub os: Os,
-    /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
-    pub arch: Vec<String>,
-    /// The same platform as `uname` names it, for `scripts/fetch-classifier.sh`.
-    pub uname: Uname,
-    pub file: String,
-    pub source: String,
-    pub sha256: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Uname {
-    pub system: String,
-    pub machines: Vec<String>,
 }
 
 /// `scripts/fetch-classifier.sh` and where it puts the library by default: `dir` in Cargo's
@@ -162,36 +136,6 @@ impl ClassifierContract {
             evidence.values.contains(&self.evidence.verified),
             "the evidence field cannot say verified"
         );
-        for library in &self.libraries {
-            ensure!(
-                library.sha256.len() == Sha256::output_size() * 2
-                    && library.sha256.chars().all(|c| c.is_ascii_hexdigit()),
-                "{} needs a sha256 digest",
-                library.file
-            );
-            ensure!(
-                !library.arch.is_empty()
-                    && !library.uname.system.is_empty()
-                    && !library.uname.machines.is_empty()
-                    && library.source.ends_with(&library.file),
-                "{} needs its platform and where it is published",
-                library.file
-            );
-        }
-        for os in Os::ALL {
-            let mut arches: Vec<&String> = (self.libraries.iter())
-                .filter(|l| l.os == os)
-                .flat_map(|l| &l.arch)
-                .collect();
-            let all = arches.len();
-            arches.sort();
-            arches.dedup();
-            ensure!(
-                all > 0 && arches.len() == all,
-                "{} needs exactly one library per processor",
-                os.as_str()
-            );
-        }
         ensure!(
             ![&self.fetch.script, &self.fetch.target, &self.fetch.dir]
                 .iter()
@@ -218,22 +162,6 @@ impl ClassifierContract {
 
     pub(super) fn head(&self, head: Head) -> &HeadContract {
         &self.heads[head.index()]
-    }
-
-    pub(super) fn library(&self, os: Os, arch: &str) -> Option<&PinnedLibrary> {
-        (self.libraries.iter()).find(|l| l.os == os && l.arch.iter().any(|a| a == arch))
-    }
-
-    pub(super) fn this_library(&self) -> Result<&PinnedLibrary, LoadError> {
-        let os = Os::current().map_err(|e| LoadError::Library(e.to_string()))?;
-        self.library(os, std::env::consts::ARCH).ok_or_else(|| {
-            LoadError::Library(format!(
-                "no CatBoost {} library is pinned for {} on {}",
-                self.catboost_version,
-                os.as_str(),
-                std::env::consts::ARCH
-            ))
-        })
     }
 
     pub(super) fn evidence_index(&self) -> usize {

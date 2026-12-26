@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rustix::process::test_kill_process;
 use serde::{Deserialize, Serialize};
 
-use super::bundle::{self, CONTRACT};
+use super::bundle;
 use super::heads::{Head, LoadError, Scorer};
 use super::{Loaded, native};
 use crate::process_group::raw_pid;
@@ -44,7 +44,7 @@ pub struct Started {
 impl Script {
     /// Puts a script into `folder`, where the classifier looks for its library. `real` holds the real one.
     pub fn install(folder: &Path, real: &Path, starts: &[Start]) -> io::Result<()> {
-        let file = &CONTRACT.this_library().map_err(io::Error::other)?.file;
+        let file = &native::this_library().map_err(io::Error::other)?.0.file;
         let script = Script {
             library: real.join(file),
             starts: starts.to_vec(),
@@ -54,7 +54,7 @@ impl Script {
 
     /// Every start of the program with the script in `folder`, in order.
     pub fn started(folder: &Path) -> io::Result<Vec<Started>> {
-        let file = &CONTRACT.this_library().map_err(io::Error::other)?.file;
+        let file = &native::this_library().map_err(io::Error::other)?.0.file;
         notes(&folder.join(file))
     }
 

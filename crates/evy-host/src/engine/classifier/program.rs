@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
 
 use super::bundle::CONTRACT;
+use super::native::this_library;
 use super::serve::{Answer, Hello};
 use super::{ParityReport, Score, verified};
 use crate::config::defaults::ClassifierSettings;
@@ -78,7 +79,7 @@ impl Classifier {
         program: PathBuf,
         library_dir: &Path,
     ) -> Result<Classifier, NotStarted> {
-        let library = (CONTRACT.this_library()).map_err(|e| NotStarted::Refused(e.to_string()))?;
+        let (library, _) = this_library().map_err(|e| NotStarted::Refused(e.to_string()))?;
         let launch = Launch {
             program,
             library: library_dir.join(&library.file),

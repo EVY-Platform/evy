@@ -97,7 +97,7 @@ pub(super) fn repo() -> PathBuf {
 /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
 /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
 pub(super) fn real_library() -> PathBuf {
-    let library = CONTRACT.this_library().unwrap();
+    let (library, _) = native::this_library().unwrap();
     environment::required_part(
         "EVY_TEST_CATBOOST_LIBRARY",
         fetched_library_dir(&repo(), environment::cargo_target_dir).join(&library.file),
