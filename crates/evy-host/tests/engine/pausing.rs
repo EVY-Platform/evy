@@ -284,6 +284,7 @@ async fn an_agent_crash_mid_reply_pauses_the_task() {
     assert_eq!(host.turn_ids(&chat).len(), 2);
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 1);
+    assert!(snap.runtime.agent.is_some());
     assert_eq!(pi.starts(), 2);
     assert_ne!(pi.agent_pid(), Some(old_pid));
     let [paused, goes_on] = host.said_in(&chat).await.try_into().unwrap();

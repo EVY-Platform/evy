@@ -196,8 +196,38 @@ fn i_can_send_while_evy_is_replying(cx: &mut TestAppContext) {
     cx.simulate_input("third");
     assert!(!disabled(cx, "send"));
     click(cx, "send");
-    assert_eq!(fx.sent_in("c1"), ["third"]);
+    let third = fx.sent();
+    let [third] = third.as_slice() else {
+        panic!("{third:?}")
+    };
+    assert_eq!((&*third.conversation_id, &*third.text), ("c1", "third"));
     assert_eq!(composer_text(&app, cx), "");
+    // It stands under the reply, which goes on.
+    fx.set_snapshot(|s| s.waiting = vec![third.clone()]);
+    fx.send(message("c1", " and two"));
+    cx.run_until_parked();
+    let shown = summary(&rows(&app, cx));
+    assert_eq!(
+        shown[shown.len() - 3..],
+        ["me: first", "streaming: One and two", "queued: third"]
+    );
+    assert!(has(cx, "stop"));
+
+    // One that EVY does not take comes back, and the reply still goes on.
+    cx.simulate_input("too many");
+    click(cx, "send");
+    let [refused] = fx.sent().try_into().unwrap();
+    fx.send(Event::PromptRefused {
+        message_id: refused.message_id,
+        conversation_id: refused.conversation_id,
+        text: refused.text,
+        reason: PromptRefusal::LineFull { limit: 20 },
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&app, cx), "too many");
+    assert_eq!(label(cx, "composer-hint").as_deref(), Some(LINE_FULL));
+    assert_eq!(summary(&rows(&app, cx)), shown);
+    assert!(has(cx, "stop"));
 
     // EVY's reply is in another chat.
     click(cx, "new-chat");

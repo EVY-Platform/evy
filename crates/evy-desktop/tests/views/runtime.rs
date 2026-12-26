@@ -212,6 +212,28 @@ fn the_status_line_counts_the_checks_at_start(cx: &mut TestAppContext) {
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
 }
 
+/// In the list while the parts are checked, and in the status line itself once none is, as during an
+/// update.
+#[gpui::test]
+fn the_step_that_prepares_the_agent_is_shown(cx: &mut TestAppContext) {
+    let step = "checking the Pi install…".to_owned();
+    let mut preparing = ready_snapshot();
+    preparing.runtime.state = RuntimeState::Preparing { step: step.clone() };
+    let (app, cx, fx) = open_app(cx, preparing);
+    let mut pi = part(PartId::Pi, "Pi", PartHealth::Checking);
+    pi.step = Some(step);
+    have_parts(&fx, cx, vec![pi]);
+    assert_eq!(status(&app, cx), "Getting ready · 0 of 1 checks passed");
+    click(cx, "status-line");
+    let line = label(cx, "part-agent.pi");
+    assert_eq!(line.as_deref(), Some("Pi · Checking the Pi install…"));
+
+    let tool = "Ollama".to_owned();
+    fx.set_snapshot(|s| s.blocked = Some(Blocked::Updating { tool }));
+    cx.run_until_parked();
+    assert_eq!(status(&app, cx), "Preparing Pi: checking the Pi install…");
+}
+
 #[gpui::test]
 fn the_status_line_lists_each_part(cx: &mut TestAppContext) {
     let (_app, cx, fx) = open_app(cx, ready_snapshot());

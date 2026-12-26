@@ -647,6 +647,13 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
     let by_id = json!({"id": id});
+    // A call of a runtime that was stopped cannot act in this turn.
+    host.observed.hook.shift_stamp(-1, 0);
+    let other = host.call_tool(&tools.pause, by_id.clone()).await;
+    assert!(other.unwrap_err().contains("no longer active"));
+    let untouched = host.store.schedule(&id).unwrap().unwrap();
+    assert_eq!(json!(untouched.status), statuses.active.as_str());
+    host.observed.hook.shift_stamp(1, 0);
     let missing = host
         .call_tool(&tools.pause, json!({"id": data.missing_id}))
         .await;
