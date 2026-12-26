@@ -30,7 +30,8 @@
   },
   "steps": {
     "downloading": "downloading",
-    "downloading_part": "downloading, {percent}%"
+    "downloading_part": "downloading, {percent}%",
+    "gigabytes": "{got} of {all} GB"
   },
   "status_line": {
     "counting": "Getting ready · {passed} of {total} checks passed",
@@ -79,7 +80,8 @@
     "try_again": "Try again",
     "held": {
       "stopped": { "text": "{stopped}. EVY can’t work until {name} does.", "tool": "{stopped}. EVY can’t use it until it is installed.", "button": "Install now" },
-      "closed_prompt": { "text": "EVY needs my password to install {name}, and I didn’t enter it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask again" },
+      "download": { "text": "I stopped the model download. EVY can’t work without the model.", "text_at": "I stopped the model download at {got}. EVY can’t work without the model.", "button": "Continue the download" },
+      "closed_prompt": { "text": "I closed the password window, so {name} isn’t installed. EVY can’t work without it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask me again" },
       "no_administrator": { "text": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "tool": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "button": "Try again" },
       "network": { "text": "EVY couldn’t download {name}. It needs the internet for that.", "tool": "EVY couldn’t download {name}. It needs the internet for that.", "button": "Try again" }
     },

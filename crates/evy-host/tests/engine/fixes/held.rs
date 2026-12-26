@@ -299,7 +299,11 @@ async fn the_four_refusals_read_differently() {
     host.press(&held, "go_on");
     let command = "sudo it".to_owned();
     for (reason, button, says) in [
-        (HoldReason::ClosedPrompt, "ask_again", "I didn’t enter it"),
+        (
+            HoldReason::ClosedPrompt,
+            "ask_again",
+            "I closed the password window",
+        ),
         (
             HoldReason::NoAdministrator { command },
             "try_again",
@@ -316,7 +320,7 @@ async fn the_four_refusals_read_differently() {
     let labels: Vec<&str> = read.iter().map(|(_, label)| label.as_str()).collect();
     assert_eq!(
         labels,
-        ["Install now", "Ask again", "Try again", "Try again"]
+        ["Install now", "Ask me again", "Try again", "Try again"]
     );
     let run = bench.run().await;
     bench.checks.works(OLLAMA);

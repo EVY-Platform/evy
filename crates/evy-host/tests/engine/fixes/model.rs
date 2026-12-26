@@ -2,6 +2,7 @@
 //! failed. What each does is tested where the model is managed.
 
 use evy_contracts::model_failure::ModelQuestion;
+use evy_host::api::ModelState;
 use evy_host::config::Environment;
 use evy_host::deps::manager::FailedChange;
 use evy_host::model::{ModelRepairs, Program};
@@ -10,8 +11,8 @@ use super::*;
 
 const NAME: &str = "the model EVY thinks with";
 
-/// Which repair EVY had made, and what ends it.
-type Made = (Repair, oneshot::Sender<()>);
+/// Which repair EVY had made, and what ends it: I refused it, or it did what it can.
+type Made = (Repair, oneshot::Sender<Option<HoldReason>>);
 
 /// What a test says of the server's program, and tells the test of each repair.
 #[derive(Debug)]
@@ -31,8 +32,13 @@ impl Repairs {
     async fn make(&self, repair: Repair) -> Result<(), FailedChange> {
         let (end, ended) = oneshot::channel();
         self.made.send((repair, end)).unwrap();
-        ended.await.unwrap();
-        Ok(())
+        ended.await.unwrap().map_or(Ok(()), |held| {
+            Err(FailedChange {
+                error: anyhow::anyhow!("refused"),
+                message: String::new(),
+                held: Some(held),
+            })
+        })
     }
 }
 
@@ -144,7 +150,7 @@ async fn a_wrong_shaped_answer_is_broken_and_opens_the_fixes() {
         fill(&texts().working, &[("trouble", &trouble)])
     );
     scene.bench.checks.works(MODEL);
-    end.send(()).unwrap();
+    end.send(None).unwrap();
     assert_eq!(
         host.fixed().await.text,
         "EVY set up the model EVY thinks with again. The model EVY thinks with works again."
@@ -174,7 +180,7 @@ async fn no_model_failure_reinstalls_ollama() {
         let mut host = scene.bench.start();
         let (made, end) = scene.repair().await;
         assert_eq!(made, Repair::Download);
-        end.send(()).unwrap();
+        end.send(None).unwrap();
         // It did not help, and there is nothing else to try.
         let told = host.offers(&["try_again"]).await;
         let kind = if missing {
@@ -205,11 +211,11 @@ async fn a_silent_server_is_installed_only_when_it_is_missing() {
             assert_eq!(made, repair);
             // Now it is there, and still does not answer.
             *scene.repairs.program.lock().unwrap() = Program::Found;
-            end.send(()).unwrap();
+            end.send(None).unwrap();
             if repair == Repair::Install {
                 let (made, end) = scene.repair().await;
                 assert_eq!(made, Repair::Start);
-                end.send(()).unwrap();
+                end.send(None).unwrap();
             }
             host.offers(&["try_again"]).await;
         } else {
@@ -240,4 +246,95 @@ async fn nothing_is_repaired_on_another_computer() {
         }
         scene.end(host).await;
     }
+}
+
+#[tokio::test]
+async fn the_button_clears_a_refused_password_and_asks_again() {
+    let mut scene = Scene::broken(OLLAMA, silent(), Program::Missing);
+    let mut host = scene.bench.start();
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Install);
+    // The installer remembers it too.
+    let holds = scene.bench.model.install_holds();
+    holds.hold("ollama", HoldReason::ClosedPrompt);
+    end.send(Some(HoldReason::ClosedPrompt)).unwrap();
+    let held = host.offers(&["ask_again"]).await;
+    assert_eq!(
+        held.text,
+        "I closed the password window, so Ollama isn’t installed. EVY can’t work without it."
+    );
+    assert_eq!(held.buttons[0].label, "Ask me again");
+    host.press(&held, "ask_again");
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Install);
+    assert_eq!(holds.lasting(), []);
+    assert_eq!(scene.bench.holds(), json!([]));
+    scene.bench.checks.works(OLLAMA);
+    end.send(None).unwrap();
+    host.fixed().await;
+    scene.end(host).await;
+}
+
+/// I stopped the download of a model that is missing, and `host` says so.
+async fn stopped_download(scene: &mut Scene, host: &mut Host) -> EvyMessage {
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Download);
+    let pulls = |s: &mut evy_host::api::ModelStatus| {
+        s.state = ModelState::Pulling {
+            status: String::new(),
+            completed: Some(3_149_000_000),
+            total: Some(6_600_000_000),
+        };
+    };
+    scene.bench.model.say(pulls);
+    let shown = |s: &HostSnapshot| matches!(s.model.state, ModelState::Pulling { .. });
+    host.wait_snap("the download", shown).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    let held = host.offers(&["go_on"]).await;
+    assert!(end.is_closed());
+    let [missing, ..] = repairable();
+    (scene.bench.model).say(|s| s.state = ModelState::Failed(missing));
+    held
+}
+
+#[tokio::test]
+async fn a_stopped_download_is_not_started_again_after_a_restart() {
+    let [missing, ..] = repairable();
+    let mut scene = Scene::broken(MODEL, missing, Program::Found);
+    let mut host = scene.bench.start();
+    let held = stopped_download(&mut scene, &mut host).await;
+    assert_eq!(
+        held.text,
+        "I stopped the model download at 3.1 of 6.6 GB. EVY can’t work without the model."
+    );
+    assert_eq!(held.buttons[0].label, "Continue the download");
+    host.shutdown().await;
+
+    let mut host = scene.bench.start();
+    let failed = |s: &HostSnapshot| matches!(s.blocked, Some(Blocked::Failed { .. }));
+    host.wait_snap("it failed again", failed).await;
+    host.look_now();
+    host.held_then_withdrawn().await;
+    assert_eq!(fixes_in(&host.snap()), [held]);
+    scene.end(host).await;
+}
+
+#[tokio::test]
+async fn the_button_continues_a_stopped_download() {
+    let [missing, ..] = repairable();
+    let mut scene = Scene::broken(MODEL, missing, Program::Found);
+    let mut host = scene.bench.start();
+    let held = stopped_download(&mut scene, &mut host).await;
+    host.press(&held, "go_on");
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Download);
+    scene.bench.model.say(|s| s.state = ModelState::Ready);
+    scene.bench.checks.works(MODEL);
+    end.send(None).unwrap();
+    assert_eq!(
+        host.fixed().await.text,
+        "EVY downloaded the model EVY thinks with. The model EVY thinks with works again."
+    );
+    scene.end(host).await;
 }

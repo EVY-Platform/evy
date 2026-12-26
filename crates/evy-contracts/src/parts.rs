@@ -132,6 +132,8 @@ impl FixTexts {
 pub struct HeldTexts {
     /// `{stopped}`, from a [`KindText`].
     pub stopped: HeldText,
+    /// A download of the model that I stopped.
+    pub download: HeldDownload,
     pub closed_prompt: HeldText,
     /// `{command}`: what I can run myself.
     pub no_administrator: HeldText,
@@ -146,6 +148,16 @@ pub struct HeldText {
     /// Of a tool only some tasks need.
     pub tool: String,
     /// The label of the button that ends it.
+    pub button: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldDownload {
+    pub text: String,
+    /// How much of it is there, as `{got}`.
+    pub text_at: String,
+    /// The label of the button that goes on with it.
     pub button: String,
 }
 
@@ -424,6 +436,9 @@ pub struct States {
     pub not_ready: String,
 }
 
+/// As the makers of models and of disks count it.
+const GIGABYTE: u64 = 1_000_000_000;
+
 /// What is done for a part now, where nothing else says it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -431,6 +446,8 @@ pub struct Steps {
     pub downloading: String,
     /// `{percent}` of it is there.
     pub downloading_part: String,
+    /// `{got}` of `{all}`, each with one digit after its point.
+    pub gigabytes: String,
 }
 
 impl Steps {
@@ -443,6 +460,18 @@ impl Steps {
             }
             _ => self.downloading.clone(),
         }
+    }
+
+    /// How much of a download is there. `None`: it does not say, or it is too small to tell.
+    pub fn gigabytes(&self, completed: Option<u64>, total: Option<u64>) -> Option<String> {
+        let tenths = |bytes: u64| bytes / (GIGABYTE / 10);
+        let shown = |bytes| format!("{}.{}", tenths(bytes) / 10, tenths(bytes) % 10);
+        let (completed, total) = completed.zip(total)?;
+        let values = [
+            ("got", &*shown(completed.min(total))),
+            ("all", &*shown(total)),
+        ];
+        (tenths(total) > 0).then(|| fill(&self.gigabytes, &values))
     }
 }
 

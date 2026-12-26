@@ -505,9 +505,18 @@ impl Core {
             AfterHand::Again => REPAIR_TEXT.fix.record.needs.clone(),
         };
         let launching = self.launch_of(target);
+        let got = match &self.snap.model.state {
+            ModelState::Pulling {
+                completed, total, ..
+            } => REPAIR_TEXT.steps.gigabytes(*completed, *total),
+            _ => None,
+        };
         let Some(mend) = self.fixes.mend_mut(target) else {
             return;
         };
+        if mend.target == Target::Part(PartId::LocalModel) {
+            mend.got = got;
+        }
         let (kind, by, stopper) = match &mend.state {
             State::Working(hand) => (Some(hand.kind), hand.by.clone(), hand.stopper.clone()),
             State::Judging { kind, .. } if launching => (*kind, By::Launch, Stopper::default()),
