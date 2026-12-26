@@ -13,6 +13,7 @@ use tokio::time::timeout;
 
 use super::classifier::Score;
 use super::classifier::program::{Classifier, Cure, Unready, golden_vector};
+use super::fixes_state::Applies;
 use super::step_checker_state::{Started, library};
 use super::{ClassifierSource, Core, TaskMsg};
 use crate::api::ClassifierStatus;
@@ -34,7 +35,7 @@ impl Core {
         if missing && library().is_some_and(|tool| self.tools.ask_for_fix(tool)) {
             self.checker.awaits_library = true;
         } else {
-            self.load_checker(false);
+            self.load_checker();
         }
     }
 
@@ -42,22 +43,20 @@ impl Core {
     pub(super) fn restart_checker(&mut self) {
         if matches!(self.snap.classifier, ClassifierStatus::Failed(_)) {
             self.snap.classifier = ClassifierStatus::Starting;
-            self.load_checker(true);
+            self.load_checker();
         }
     }
 
-    /// `proves`: it is ready only once it also scored a golden vector the way a step is scored.
-    fn load_checker(&mut self, proves: bool) {
+    /// It is ready only once it also scored a golden vector the way a step is scored.
+    fn load_checker(&mut self) {
         let settings = self.config.settings.classifier().clone();
         let start = self.start_of_checker();
         let work = async move {
             let (scorer, description) = start.await?;
-            if proves {
-                let vector = golden_vector()?;
-                (timeout(scorer.limit(&settings), scorer.score(vector)).await)
-                    .unwrap_or_else(|_| Err("no answer in time".to_owned()))
-                    .map_err(Unready::now)?;
-            }
+            let vector = golden_vector()?;
+            (timeout(scorer.limit(&settings), scorer.score(vector)).await)
+                .unwrap_or_else(|_| Err("no answer in time".to_owned()))
+                .map_err(Unready::now)?;
             Ok((scorer, description))
         };
         self.spawn_task(
@@ -126,7 +125,7 @@ impl Core {
             return;
         }
         match result {
-            Ok(()) if std::mem::take(&mut self.checker.awaits_library) => self.load_checker(false),
+            Ok(()) if std::mem::take(&mut self.checker.awaits_library) => self.load_checker(),
             Ok(()) => {}
             Err(failed) => self.no_library(format!("{:#}", failed.error)),
         }
@@ -149,11 +148,16 @@ impl Core {
         (library() == Some(tool)).then_some(&*running.step)
     }
 
-    /// Whether another copy of `tool` can help. One of the classifier's library cannot when that is whole.
-    pub(super) fn may_be_at_fault(&self, tool: &str) -> Result<(), String> {
-        if library() == Some(tool) && *self.checker.cure.borrow() != Cure::Library {
-            return Err(REPAIR_TEXT.fix.record.fits.clone());
+    /// Whether another copy of `tool` can help. One of the classifier's library cannot when that is whole:
+    /// the manager would install nothing.
+    pub(super) fn another_copy_of(&self, tool: &str) -> Applies {
+        if library() != Some(tool) {
+            return Applies::Yes;
         }
-        Ok(())
+        match &*self.checker.cure.borrow() {
+            Cure::Library => Applies::Yes,
+            Cure::StartAgain => Applies::Skip(REPAIR_TEXT.fix.record.fits.clone()),
+            Cure::Update(why) => Applies::TellMe(why.clone()),
+        }
     }
 }

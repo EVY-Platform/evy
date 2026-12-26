@@ -33,9 +33,11 @@ pub(super) enum TestClassifier {
     Starting(ClassifierStart),
     /// The program EVY starts, with the native library from this folder.
     Packaged(PathBuf),
-    /// The same, but EVY's folder has no such program.
-    NoProgram(PathBuf),
+    /// The same, with the program from this folder too, by the name [`PROGRAM`].
+    AllFrom(PathBuf),
 }
+
+pub(super) const PROGRAM: &str = "program";
 
 impl TestClassifier {
     pub(super) fn install(self, parts: EngineParts, config: &mut HostConfig) -> EngineParts {
@@ -47,8 +49,8 @@ impl TestClassifier {
                 config.classifier_program = Some(env!("CARGO_BIN_EXE_evy-classifier").into());
                 parts
             }
-            TestClassifier::NoProgram(library) => {
-                config.classifier_program = Some(library.join("absent"));
+            TestClassifier::AllFrom(library) => {
+                config.classifier_program = Some(library.join(PROGRAM));
                 config.classifier_library = Some(library);
                 parts
             }

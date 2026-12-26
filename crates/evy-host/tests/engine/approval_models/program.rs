@@ -50,7 +50,7 @@ impl Hanging {
 
 #[tokio::test]
 async fn a_classifier_that_hangs_is_ended_and_started_again() {
-    let program = Hanging::new(&[Start::HangsScoring, Start::Works]);
+    let program = Hanging::new(&[Start::HangsLater, Start::Works]);
     let opts = program.opts(TIMING.timeout(), TIMING.short_timeout());
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
@@ -64,8 +64,8 @@ async fn a_classifier_that_hangs_is_ended_and_started_again() {
 
 #[tokio::test]
 async fn a_classifier_that_hangs_twice_refuses_the_step() {
-    let program = Hanging::new(&[Start::HangsScoring]);
-    let opts = program.opts(TIMING.timeout(), TIMING.settle());
+    let program = Hanging::new(&[Start::HangsLater, Start::HangsScoring]);
+    let opts = program.opts(TIMING.timeout(), TIMING.short_timeout());
     let (fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let next = host.queue_next().await;
@@ -100,7 +100,7 @@ async fn a_classifier_that_hangs_while_starting_is_ended() {
 /// Steps asked for at the same moment wait for the one program, and for the one that replaces it.
 #[tokio::test]
 async fn never_two_classifier_programs_at_once() {
-    let program = Hanging::new(&[Start::HangsScoring, Start::Works]);
+    let program = Hanging::new(&[Start::HangsLater, Start::Works]);
     let opts = program.opts(TIMING.timeout(), TIMING.short_timeout());
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;

@@ -345,7 +345,25 @@ impl Core {
             }
             return true;
         }
-        let by = match self.fixes.handlers.of(target, kind) {
+        let handler = self.fixes.handlers.of(target, kind);
+        let applies = match &handler {
+            Some(FixHandler::Work(work)) => work.applies(),
+            Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
+            Some(FixHandler::TellMe | FixHandler::Reinstall) | None => Applies::Yes,
+        };
+        match applies {
+            Applies::Yes => {}
+            Applies::Skip(reason) => {
+                self.spend(target, kind, How::Skipped(reason));
+                return true;
+            }
+            Applies::TellMe(reason) => {
+                self.spend(target, kind, How::Skipped(reason.clone()));
+                self.set_state(target, told(Some(reason)));
+                return false;
+            }
+        }
+        let by = match handler {
             Some(FixHandler::TellMe) => {
                 self.set_state(target, told(None));
                 return false;
@@ -357,24 +375,12 @@ impl Core {
                 }
                 Err(reason) => Err(How::Skipped(reason)),
             },
-            Some(FixHandler::Tool(tool)) => match self.may_be_at_fault(&tool) {
-                Ok(()) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
-                Ok(()) => Err(How::NotAvailable),
-                Err(reason) => Err(How::Skipped(reason)),
-            },
-            None => Err(How::NotAvailable),
-            Some(FixHandler::Work(work)) => match work.applies() {
-                Applies::Yes => Ok(By::Work {
-                    op: self.next_op(),
-                    work,
-                }),
-                Applies::Skip(reason) => Err(How::Skipped(reason)),
-                Applies::TellMe(reason) => {
-                    self.spend(target, kind, How::Skipped(reason.clone()));
-                    self.set_state(target, told(Some(reason)));
-                    return false;
-                }
-            },
+            Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
+            Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
+            Some(FixHandler::Work(work)) => Ok(By::Work {
+                op: self.next_op(),
+                work,
+            }),
         };
         match by {
             Err(how) => {

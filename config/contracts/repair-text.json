@@ -15,7 +15,7 @@
   },
   "classifier": {
     "damaged": "The step checker in this version of EVY is damaged. Update EVY",
-    "no_program": "The program of the step checker is missing from this copy of EVY. Update EVY"
+    "no_program": "The program of the step checker is missing from this copy of EVY. Update EVY, or run `cargo build` in the folder of its source code"
   },
   "steps": {
     "downloading": "downloading",

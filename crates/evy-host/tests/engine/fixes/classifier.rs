@@ -8,6 +8,7 @@ use evy_host::engine::classifier_script::{Script, Start};
 use super::*;
 use crate::approval_models::program::Hanging;
 use crate::approval_models::real_library;
+use crate::scripts::PROGRAM;
 
 const CLASSIFIER: PartId = PartId::Classifier;
 const NAME: &str = "the part that checks each step";
@@ -89,7 +90,7 @@ fn fits() -> String {
 /// The step that found it stopped does not run, and the next one is scored before it does.
 #[tokio::test]
 async fn a_stopped_classifier_is_started_again_and_the_task_carries_on() {
-    let program = Hanging::new(&[Start::HangsScoring, Start::HangsScoring, Start::Works]);
+    let program = Hanging::new(&[Start::HangsLater, Start::HangsScoring, Start::Works]);
     let opts = program.opts(TIMING.timeout(), TIMING.short_timeout());
     let (fixture, mut host) = Box::pin(approval_host(opts)).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
@@ -130,7 +131,7 @@ async fn a_damaged_bundle_ends_at_tell_me_and_nothing_is_started_or_downloaded()
     let damaged = Hanging::new(&[Start::Damaged]);
     let absent = tempfile::tempdir().unwrap();
     let whole = damaged.opts(TIMING.timeout(), TIMING.timeout());
-    let none = TestClassifier::NoProgram(absent.path().to_owned());
+    let none = TestClassifier::AllFrom(absent.path().to_owned());
     std::fs::write(absent.path().join(file()), "never read").unwrap();
     let texts = &REPAIR_TEXT.classifier;
     for (classifier, why) in [
@@ -209,6 +210,31 @@ async fn a_whole_library_is_not_downloaded_again() {
         host.shutdown().await;
         program.all_ended().await;
     }
+}
+
+/// It is there when EVY starts, and the first fix finds out that it is not any more.
+#[tokio::test]
+async fn a_program_that_goes_missing_is_told_as_such() {
+    let program = Hanging::new(&[Start::HangsLater]);
+    let folder = program.0.path();
+    let place = folder.join(PROGRAM);
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_evy-classifier"), &place).unwrap();
+    let opts = Opts {
+        classifier: TestClassifier::AllFrom(folder.to_owned()),
+        ..program.opts(TIMING.timeout(), TIMING.short_timeout())
+    };
+    let (fixture, mut host) = Box::pin(approval_host(opts)).await;
+    std::fs::remove_file(place).unwrap();
+    let (_chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(denied(&reply, reason("paused")), "{reply}");
+    let why = &REPAIR_TEXT.classifier.no_program;
+    let told =
+        format!("EVY can’t fix this by itself. {why}. What EVY tried: started {NAME} again.");
+    assert_eq!(host.offers(&["try_again"]).await.text, told);
+    host.nothing_ran(&fixture);
+    host.shutdown().await;
+    program.all_ended().await;
 }
 
 /// It is no failure that a new computer has none.
