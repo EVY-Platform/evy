@@ -522,6 +522,7 @@ fn shared_installs(mut config: HostConfig) -> HostConfig {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         evy_test_support::environment::cargo_target_dir,
     ));
+    config.classifier_program = Some(env!("CARGO_BIN_EXE_evy-classifier").into());
     link_hermes_dependencies(&config);
     config
 }

@@ -178,7 +178,8 @@
     "purposes": {
       "model_server": "Runs the language model on this computer",
       "agent_runtime": "Answers your messages and does the work you ask for",
-      "browser_tools": "Lets EVY use your browser"
+      "browser_tools": "Lets EVY use your browser",
+      "step_checker": "Checks each step of an agent before it runs"
     },
     "needed_by_others": "Another tool needs it",
     "version": "Version {version}",

@@ -29,12 +29,12 @@ use crate::config::environment::names_a_program;
 use environment::HostEnvironment;
 pub use installs::InstallHolds;
 use installs::InstallLock;
-use system::{Place, SystemSpec, SystemTool};
+use system::{Build, Place, SystemSpec, SystemTool};
 
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
 
 /// The spec files a tool may name.
-const SPECS: [(&str, &str); 6] = [
+const SPECS: [(&str, &str); 7] = [
     (
         "config/install/ollama.json",
         include_str!("../../../../config/install/ollama.json"),
@@ -63,6 +63,10 @@ const SPECS: [(&str, &str); 6] = [
         "config/install/chrome-devtools-mcp.json",
         include_str!("../../../../config/install/chrome-devtools-mcp.json"),
     ),
+    (
+        "config/install/catboost.json",
+        include_str!("../../../../config/install/catboost.json"),
+    ),
 ];
 
 evy_contracts::wire_enum! {
@@ -75,6 +79,8 @@ evy_contracts::wire_enum! {
         AgentRuntime => "agent_runtime",
         /// The server through which the runtimes drive my browser.
         BrowserTools => "browser_tools",
+        /// The native library that scores each step of an agent.
+        StepChecker => "step_checker",
     }
 }
 
@@ -199,7 +205,7 @@ impl Registry {
                             .eq(&RuntimeKind::ALL.map(RuntimeKind::as_str)),
                     "{name} must list every runtime and use none, since the app chooses it"
                 ),
-                Purpose::ModelServer | Purpose::BrowserTools => {
+                Purpose::ModelServer | Purpose::BrowserTools | Purpose::StepChecker => {
                     ensure!(chosen.is_some(), "{name} must use a tool");
                 }
             }
@@ -302,6 +308,13 @@ impl Registry {
             tools.extend(self.needed_first(browser)?);
         }
         Ok(tools)
+    }
+
+    /// The file that scores each step on this computer, and its version.
+    pub(crate) fn step_checker(&self) -> Result<(&Build, &str)> {
+        let tool = self.chosen(Purpose::StepChecker);
+        let spec = &self.tool(tool.context("no tool checks the steps")?)?.spec;
+        spec.pinned(Os::current()?)?.context("it is not pinned")
     }
 
     /// The text of `tool`'s spec file.
@@ -456,7 +469,7 @@ mod tests {
             assert!(registry().unwrap().label(tool).is_ok(), "{tool}");
             loaded += 1;
         }
-        assert_eq!(loaded, 6);
+        assert_eq!(loaded, 7);
     }
 
     #[test]
@@ -468,6 +481,7 @@ mod tests {
             ("pi-acp", 1),
             ("hermes", 3),
             ("chrome-devtools-mcp", 1),
+            ("catboost", 3),
         ] {
             let text = packaged(tool, &format!("config/install/{tool}.json")).unwrap();
             let named: BTreeSet<&str> = (text.split('"'))

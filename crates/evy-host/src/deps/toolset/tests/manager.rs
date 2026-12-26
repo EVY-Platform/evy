@@ -128,7 +128,9 @@ async fn a_failed_change_says_why_and_what_is_there() {
     assert_eq!(versions(&failed.now), []);
 
     computer.put_node(&FX.newest);
-    let node = manager.look().await.unwrap().remove(0).program.unwrap();
+    let looked = manager.look().await.unwrap();
+    let node = looked.into_iter().find(|looked| looked.tool == "node");
+    let node = node.unwrap().program.unwrap();
     let failed = manager.remove("node").await;
     let message = failed.result.unwrap_err().message;
     assert!(message.contains("EVY did not install"), "{message}");

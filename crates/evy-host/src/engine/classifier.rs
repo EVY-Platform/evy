@@ -1,10 +1,9 @@
 //! Four `CatBoost` heads for access, action, risk and category, scoring every native operation.
 //!
-//! [`projection`] turns the facts the host verified into the inputs. [`bundle`] checks the packaged
-//! export, which the host embeds, before a worker loads the model bytes with the pinned native
-//! library ([`native`]). The worker owns all native handles. At start it checks its scores of the
-//! golden vectors against the export, and that both give the same decisions: even drift within
-//! tolerance can change one. The training scripts use the same rules through [`reference`].
+//! [`projection`] turns the facts the host verified into the inputs. The program `evy-classifier`
+//! ([`serve`]), which the host starts and ends ([`program`]), checks the packaged export ([`bundle`]),
+//! loads its models with the pinned native library ([`native`]) and scores the golden vectors
+//! ([`check_parity`]). The training scripts use the same rules through [`reference`].
 //!
 //! Each prediction is turned into the decision table's terms ([`policy::Prediction`]) and
 //! joined with the table's answer by [`policy::join`]: it can add a check, never remove one.
@@ -16,11 +15,15 @@ mod bundle;
 mod features;
 mod heads;
 mod native;
+pub(super) mod program;
 pub(crate) mod projection;
 pub mod reference;
 #[cfg(test)]
 #[path = "classifier/tests/replay.rs"]
 mod replay;
+#[cfg(feature = "test-support")]
+pub mod scripted;
+pub(super) mod serve;
 
 #[cfg(test)]
 pub(super) fn force_contracts() {
@@ -29,50 +32,20 @@ pub(super) fn force_contracts() {
     projection::force_contracts();
 }
 
-use std::fmt;
 use std::path::Path;
 #[cfg(any(test, feature = "test-support"))]
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
 
 use super::policy::{self, Category, Opinion};
-use crate::channel;
 use crate::config::defaults::ClassifierSettings;
 use crate::engine::policy::table::Risk;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 use heads::{Head, LoadError, Scorer};
-
-/// Why one prediction has no result. The caller asks once more, then refuses the step.
-#[derive(Debug, PartialEq)]
-enum PredictError {
-    /// The facts do not fit the feature contract.
-    Invalid(String),
-    /// The queue is full.
-    Busy,
-    Timeout,
-    Stopped,
-    Scoring(String),
-}
-
-impl fmt::Display for PredictError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            PredictError::Invalid(e) => write!(f, "invalid classifier input: {e}"),
-            PredictError::Busy => f.write_str("the classifier is busy"),
-            PredictError::Timeout => f.write_str("the classifier did not answer in time"),
-            PredictError::Stopped => f.write_str("the classifier has stopped"),
-            PredictError::Scoring(e) => write!(f, "the classifier failed: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for PredictError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,7 +253,8 @@ fn probabilities(
 }
 
 /// Largest absolute probability drift from the exported scores, per head.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ParityReport {
     pub vectors: usize,
     /// In [`Head::ALL`] order.
@@ -288,13 +262,21 @@ struct ParityReport {
 }
 
 impl ParityReport {
-    fn drift(&self, head: Head) -> f64 {
-        self.max_drift[head.index()]
+    fn describe(&self) -> String {
+        let drift: Vec<String> = (Head::ALL.into_iter().zip(&self.max_drift))
+            .map(|(head, drift)| format!("{head} {drift:e}"))
+            .collect();
+        format!(
+            "{} golden vectors within {:e} ({})",
+            self.vectors,
+            CONTRACT.parity_tolerance,
+            drift.join(", ")
+        )
     }
 }
 
 /// Score every golden vector. Drift beyond tolerance is refused. Both probability vectors are
-/// resolved here, so a decision that moves is refused too.
+/// resolved here, so a decision that moves is refused too: even drift within tolerance can move one.
 fn check_parity(
     scorer: &mut dyn Scorer,
     policies: &[HeadPolicy],
@@ -338,163 +320,52 @@ fn check_parity(
     })
 }
 
-type Reply = Result<Predictions, String>;
-
-struct Job {
-    vector: Vec<String>,
-    reply: oneshot::Sender<Reply>,
-}
-
-/// A loaded, parity-checked classifier. Dropping it stops the worker once its current
-/// prediction ends. The worker owns the policies and returns each prediction itself.
-#[derive(Debug)]
-pub(crate) struct Classifier {
-    jobs: mpsc::SyncSender<Job>,
-    timeout: Duration,
+/// The scorer of a verified bundle, whose scores of the golden vectors are the exported ones.
+struct Loaded<S> {
+    scorer: S,
+    policies: Vec<HeadPolicy>,
     parity: ParityReport,
 }
 
-impl Classifier {
-    /// Load the native `library` and the verified `bundle`'s models on a new worker and check
-    /// parity. Blocking: call it from `spawn_blocking` or a startup thread.
-    fn load(
-        settings: &ClassifierSettings,
+impl<S: Scorer> Loaded<S> {
+    /// `factory` builds the scorer from `bundle`, and the golden vectors are checked before it scores
+    /// anything else.
+    fn new(
         bundle: VerifiedBundle,
-        library: &Path,
+        factory: impl FnOnce(&VerifiedBundle) -> Result<S, LoadError>,
     ) -> Result<Self, LoadError> {
-        let library = library.to_owned();
-        Self::spawn(bundle, settings, move |bundle| {
-            native::Models::load(&library, bundle)
-        })
-    }
-
-    /// Start the worker: `factory` builds the scorer on it from the verified bundle, and the
-    /// golden vectors are checked before the first request is accepted. After parity the worker
-    /// keeps the policies and answers with predictions.
-    fn spawn<S, F>(
-        bundle: VerifiedBundle,
-        settings: &ClassifierSettings,
-        factory: F,
-    ) -> Result<Self, LoadError>
-    where
-        S: Scorer,
-        F: FnOnce(&VerifiedBundle) -> Result<S, LoadError> + Send + 'static,
-    {
-        let (jobs, queue) = mpsc::sync_channel::<Job>(settings.queue);
-        let (ready, started) = mpsc::channel();
-        std::thread::Builder::new()
-            .name(String::from("evy-classifier"))
-            .spawn(move || {
-                let mut scorer = match factory(&bundle) {
-                    Ok(scorer) => scorer,
-                    Err(e) => {
-                        ready.send(Err(e)).expect("spawn waits for the report");
-                        return;
-                    }
-                };
-                drop(bundle.models);
-                let report = check_parity(&mut scorer, &bundle.policies, &bundle.golden);
-                let policies = bundle.policies;
-                drop(bundle.golden);
-                let ok = report.is_ok();
-                if ready.send(report).is_err() || !ok {
-                    return;
-                }
-                while let Ok(job) = queue.recv() {
-                    if job.reply.is_closed() {
-                        continue; // cancelled or timed out while queued
-                    }
-                    channel::answer(
-                        job.reply,
-                        Predictions::score(&mut scorer, &policies, job.vector),
-                    );
-                }
-            })
-            .map_err(|e| LoadError::Worker(e.to_string()))?;
-        let parity = started
-            .recv()
-            .map_err(|_disconnected| LoadError::Worker(String::from("stopped while starting")))??;
-        Ok(Classifier {
-            jobs,
-            timeout: settings.timeout,
+        let mut scorer = factory(&bundle)?;
+        // The scorer has its own copy of the models.
+        drop(bundle.models);
+        let parity = check_parity(&mut scorer, &bundle.policies, &bundle.golden)?;
+        Ok(Loaded {
+            scorer,
+            policies: bundle.policies,
             parity,
         })
     }
 
-    #[cfg(test)]
-    fn parity(&self) -> &ParityReport {
-        &self.parity
-    }
-
-    pub(crate) fn describe(&self) -> String {
-        let drift: Vec<String> = Head::ALL
-            .into_iter()
-            .map(|head| format!("{head} {:e}", self.parity.drift(head)))
-            .collect();
-        format!(
-            "{} golden vectors within {:e} ({})",
-            self.parity.vectors,
-            CONTRACT.parity_tolerance,
-            drift.join(", ")
-        )
-    }
-
     /// Predict one projected vector. Width and vocabulary are checked here.
-    async fn predict_vector(&self, vector: Vec<String>) -> Result<Predictions, PredictError> {
-        bundle::check_vector(&vector).map_err(|e| PredictError::Invalid(e.to_string()))?;
-        self.enqueue(vector).await
-    }
-
-    /// Queue a vector whose width and vocabulary were already checked.
-    async fn enqueue(&self, vector: Vec<String>) -> Result<Predictions, PredictError> {
-        let (reply, answer) = oneshot::channel();
-        self.jobs
-            .try_send(Job { vector, reply })
-            .map_err(|e| match e {
-                mpsc::TrySendError::Full(_) => PredictError::Busy,
-                mpsc::TrySendError::Disconnected(_) => PredictError::Stopped,
-            })?;
-        tokio::time::timeout(self.timeout, answer)
-            .await
-            .map_err(|_elapsed| PredictError::Timeout)?
-            .map_err(|_dropped| PredictError::Stopped)?
-            .map_err(PredictError::Scoring)
+    fn score(&mut self, vector: Vec<String>) -> Result<Predictions, String> {
+        bundle::check_vector(&vector).map_err(|e| format!("invalid classifier input: {e}"))?;
+        Predictions::score(&mut self.scorer, &self.policies, vector)
     }
 }
 
-/// Verify the packaged bundle, load the pinned library for this platform from `library_dir` and
-/// check parity with the golden vectors. Blocking: the engine calls it on a blocking thread at
-/// every start.
-pub(crate) fn start(
-    settings: &ClassifierSettings,
-    library_dir: &Path,
-) -> Result<Classifier, LoadError> {
-    let bundle = bundle::embedded()?;
-    let library = library_dir.join(&CONTRACT.this_library()?.file);
-    Classifier::load(settings, bundle, &library).map_err(|e| match e {
-        LoadError::Library(_) if !library.exists() => LoadError::NoLibrary {
-            script: CONTRACT.fetch.script.clone(),
-            folder: library_dir.to_owned(),
-        },
-        other => other,
-    })
+impl Loaded<native::Models> {
+    /// The models of `bundle`, loaded with the pinned native `library`.
+    fn native(bundle: VerifiedBundle, library: &Path) -> Result<Self, LoadError> {
+        Self::new(bundle, |bundle| native::Models::load(library, bundle))
+    }
 }
 
 #[async_trait]
 pub(crate) trait Score: Send + Sync {
     /// An error is the reason there is no prediction, for the log only.
     async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String>;
-}
 
-#[async_trait]
-impl Score for Classifier {
-    async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String> {
-        let predictions = self
-            .predict_vector(vector)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(predictions.prediction())
-    }
+    /// How long one answer may take.
+    fn limit(&self, settings: &ClassifierSettings) -> Duration;
 }
 
 /// Whether projected inputs say the adapter verified the operation's target and effect.

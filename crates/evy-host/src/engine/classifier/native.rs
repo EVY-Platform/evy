@@ -2,10 +2,10 @@
 //! loaded at runtime from a configured path. The binary links without it, so a missing library shows
 //! only when the classifier starts.
 //!
-//! The file's digest must be one the classifier contract pins before it is opened. Only the
+//! The file's digest must be the one `config/install/catboost.json` pins before it is opened. Only the
 //! handful of calls the classifier needs are resolved. Every handle is created, used and deleted
-//! on the classifier worker: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
-//! and the compiler keeps it on that thread. The library stays loaded for the life of the
+//! on one thread of the classifier's program: [`Models`] holds raw pointers, so it is neither `Send`
+//! nor `Sync` and the compiler keeps it on that thread. The library stays loaded for the life of the
 //! process (the function pointers must never outlive it).
 
 #![expect(
@@ -20,6 +20,8 @@ use std::ptr::NonNull;
 
 use super::bundle::{CONTRACT, HeadPolicy, VerifiedBundle, check_classes};
 use super::heads::{Head, LoadError, Scorer};
+use crate::deps::system::Build;
+use crate::deps::{self, Registry};
 
 type Handle = *mut c_void;
 
@@ -65,11 +67,15 @@ struct Api {
     info: InfoFn,
 }
 
+/// The library pinned for this computer, and the version it is of.
+pub(super) fn this_library() -> Result<(&'static Build, &'static str), LoadError> {
+    let pinned = deps::registry().and_then(Registry::step_checker);
+    pinned.map_err(|e| LoadError::Library(format!("{e:#}")))
+}
+
 fn file_sha256(path: &Path) -> Result<String, LoadError> {
     let file = std::fs::File::open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            LoadError::Library(format!("{} is missing", path.display()))
-        }
+        std::io::ErrorKind::NotFound => LoadError::NoLibrary,
         _ => LoadError::Library(format!("cannot read {}: {e}", path.display())),
     })?;
     let (digest, _) = sha256_hex_read(file)
@@ -100,7 +106,7 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
     // SAFETY: `library` is a live dlopen handle and `name` is NUL-terminated.
     let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
     if pointer.is_null() {
-        return Err(LoadError::Library(format!(
+        return Err(LoadError::Opening(format!(
             "no {} ({})",
             name.to_string_lossy(),
             dl_error()
@@ -112,14 +118,14 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
 }
 
 impl Api {
-    /// Check the file against the pinned digests, then open it and resolve every entry point.
+    /// Check the file against the pinned digest, then open it and resolve every entry point.
     fn open(path: &Path) -> Result<Api, LoadError> {
         let digest = file_sha256(path)?;
-        if !CONTRACT.libraries.iter().any(|l| l.sha256 == digest) {
+        let (pinned, version) = this_library()?;
+        if digest != pinned.sha256 {
             return Err(LoadError::Library(format!(
-                "{} is not a pinned CatBoost {} build (sha256 {digest})",
+                "{} is not the pinned CatBoost {version} build (sha256 {digest})",
                 path.display(),
-                CONTRACT.catboost_version
             )));
         }
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())
@@ -127,7 +133,7 @@ impl Api {
         // SAFETY: a checked path; the handle is kept for the process lifetime.
         let library = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if library.is_null() {
-            return Err(LoadError::Library(dl_error()));
+            return Err(LoadError::Opening(dl_error()));
         }
         // SAFETY: each type is the declaration in the pinned c_api.h.
         unsafe {
@@ -167,7 +173,7 @@ struct Calcer {
     classes: usize,
 }
 
-/// Every head's model, owned by the worker thread.
+/// Every head's model, owned by the thread that loaded them.
 pub(super) struct Models {
     api: Api,
     calcers: Vec<Calcer>,
@@ -326,10 +332,11 @@ impl Scorer for Models {
 mod tests {
     use serde_json::Value;
 
+    use super::{Models, this_library};
     use crate::digest::sha256_hex;
     use crate::engine::classifier::bundle::tests::{edit_manifest, synthetic};
     use crate::engine::classifier::bundle::{self, Files, model_file};
-    use crate::engine::classifier::tests::{read_bundle, real_bundle, real_library, settings};
+    use crate::engine::classifier::tests::{read_bundle, real_bundle, real_library};
     use crate::engine::classifier::*;
 
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
@@ -345,10 +352,10 @@ mod tests {
     }
 
     /// The bundle under test, after `edit` changes its files, on the real library.
-    fn load(edit: impl FnOnce(&mut Files<Vec<u8>>)) -> Result<Classifier, LoadError> {
+    fn load(edit: impl FnOnce(&mut Files<Vec<u8>>)) -> Result<Loaded<Models>, LoadError> {
         let mut files = read_bundle(&real_bundle());
         edit(&mut files);
-        Classifier::load(&settings(), bundle::verify(&files)?, &real_library())
+        Loaded::native(bundle::verify(&files)?, &real_library())
     }
 
     /// Loading already checked every golden vector's scores and decisions against the export
@@ -356,23 +363,26 @@ mod tests {
     #[test]
     fn classifier_golden_vectors_match_python() {
         let classifier = load(|_| {}).unwrap();
-        println!("{}", classifier.describe());
+        println!("{}", classifier.parity.describe());
         let verified = bundle::verify(&read_bundle(&real_bundle())).unwrap();
         assert!(!verified.golden.is_empty());
-        assert_eq!(classifier.parity().vectors, verified.golden.len());
+        assert_eq!(classifier.parity.vectors, verified.golden.len());
     }
 
     #[test]
     fn classifier_refuses_swapped_model_files() {
-        let result = load(|files| swap_models(files, Head::Access, Head::Action));
-        assert!(matches!(result, Err(LoadError::SwappedHeads)), "{result:?}");
+        let result = load(|files| swap_models(files, Head::Access, Head::Action)).err();
+        assert!(
+            matches!(result, Some(LoadError::SwappedHeads)),
+            "{result:?}"
+        );
     }
 
     #[test]
     fn classifier_refuses_a_model_of_another_dimension() {
-        let result = load(|files| swap_models(files, Head::Action, Head::Category));
+        let result = load(|files| swap_models(files, Head::Action, Head::Category)).err();
         assert!(
-            matches!(result, Err(LoadError::ModelDimension { .. })),
+            matches!(result, Some(LoadError::ModelDimension { .. })),
             "{result:?}"
         );
     }
@@ -380,17 +390,14 @@ mod tests {
     /// The synthetic bundle needs no artifact.
     #[test]
     fn classifier_reports_a_missing_or_unpinned_library() {
-        let settings = settings();
         let tmp = tempfile::tempdir().unwrap();
         let bundle = || bundle::verify(&synthetic(|_| {})).unwrap();
-        let library =
-            (settings.library_dir(tmp.path())).join(&CONTRACT.this_library().unwrap().file);
-        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        let library = tmp.path().join(&this_library().unwrap().0.file);
         std::fs::write(&library, b"not the pinned library").unwrap();
-        let result = Classifier::load(&settings, bundle(), &library);
-        assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
+        let result = Loaded::native(bundle(), &library).err();
+        assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");
         std::fs::remove_file(&library).unwrap();
-        let result = Classifier::load(&settings, bundle(), &library);
-        assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
+        let result = Loaded::native(bundle(), &library).err();
+        assert!(matches!(result, Some(LoadError::NoLibrary)), "{result:?}");
     }
 }

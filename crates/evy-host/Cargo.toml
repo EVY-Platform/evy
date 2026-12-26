@@ -71,6 +71,12 @@ required-features = ["test-support"]
 name = "evy-permission-ref"
 path = "src/bin/evy-permission-ref.rs"
 
+# The permission classifier, which the host starts beside itself (`classifier.program` in
+# `config/host.json`), so a packaged app holds it too.
+[[bin]]
+name = "evy-classifier"
+path = "src/bin/evy-classifier.rs"
+
 [[test]]
 name = "store"
 path = "tests/store.rs"

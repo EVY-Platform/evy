@@ -45,12 +45,12 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 
 ## The Tools panel
 
-**Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes and the browser server: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
+**Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes, the browser server and the step checker's library: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
 
 - **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, such as your own Ollama. That can ask for an administrator's password.
 - **When.** An update EVY begins by itself waits until no reply, switch, fix or other install runs and no task waits for me. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards. A message you send in between waits, and goes out once the agent is back.
 - **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update**, or **Ask again** in its message, also after you quit it.
-- **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you.
+- **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you. The step checker's library has no update: the models packaged with EVY work with one version of it, and EVY takes no other.
 - **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
 
 ## Ollama on Linux
@@ -59,7 +59,9 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 
 ## The parts EVY needs
 
-[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
+[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again.
+
+**The part that checks each step** is a program of its own, `evy-classifier`, beside EVY's, with a library that EVY downloads into its data folder the first time it starts. When it fails, EVY starts it again. If its library is missing or damaged, EVY then downloads the library again. A message in a chat says what EVY does and, when nothing helped, what it tried, with **Try again**. If the program is missing or of another build than EVY, or the packaged models are damaged, only an update of EVY helps, and the message says so.
 
 **When a part fails during a task,** the task waits. EVY stops the agent and what it was running, says in the chat what is wrong, and goes on by itself once the part works again. Messages you send wait behind the task, and **Stop** still ends it. The agent goes on in the same chat. When that chat can't be loaded, or you quit EVY meanwhile, the task starts again from your message and asks for every permission again: only what you remembered still counts. EVY doesn't let the agent repeat a change it already made with the same call. If a change may or may not have happened, EVY asks you to **Repeat it** or **Skip it**, for as long as you need. A scheduled task skips it and says so. Quitting ends a scheduled task.
 
@@ -99,7 +101,7 @@ EVY's rules decide every step. Two helpers on this computer join them on every c
 - **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
 - **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
-**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, EVY takes no message: the status line says why and what to do. The same happens when it fails to check a step twice, and that task waits. Start EVY again then: the task starts again from your message. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
+**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, EVY takes no message, the status line says why, and EVY [repairs it](#the-parts-evy-needs). The same happens when it fails to check a step twice: that step doesn't run, and the task waits and carries on by itself once the classifier works. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the step's check](architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](architecture.html#questions). **Stop** declines the question and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime reports the step. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
@@ -123,8 +125,9 @@ Run the same checks from the repository root with Rust, Python 3 and `jq` instal
 Activate the [Python 3.12 training environment](../training/permissions/README.md) for
 the CatBoost tests. The default tests run without Ollama. The permission classifier's tests
 load the pinned CatBoost library, which `scripts/fetch-classifier.sh` downloads once into
-`target/classifier` and checks against its pinned SHA-256; without it they fail and name the
-script.
+`target/classifier` and checks against the SHA-256 that `config/install/catboost.json` pins;
+without it they fail and name the script. Only the tests and CI need the script: EVY
+downloads the library itself.
 
 ```sh
 scripts/fetch-classifier.sh
@@ -278,7 +281,8 @@ update brings it along in `Cargo.lock` (see `Cargo.toml`). Everything else stays
 hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
 `.txt` requirement files), recompiled as the
 [training README](../training/permissions/README.md) shows; the tool versions in `scripts/versions.env`; and the pins in
-`config/contracts/permission-classifier.json`. Pi, Hermes, Node.js and the browser server have no pin.
+`config/contracts/permission-classifier.json` (the bundle) and `config/install/catboost.json`
+(the CatBoost library, whose version the bundle was exported with). Pi, Hermes, Node.js and the browser server have no pin.
 
 
 The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (about 5 minutes and 4 GB). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
@@ -334,7 +338,7 @@ The host replay puts every operation in `config/fixtures/host/permissions.json` 
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay
-cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost --no-capture
+cargo nextest run --release --locked -p evy-host --test classifier_cost --run-ignored only --profile classifier-cost --no-capture
 ```
 
 ## Size of the codebase

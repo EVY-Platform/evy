@@ -382,12 +382,10 @@ fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let checker = |health| vec![part(PartId::Classifier, name, health)];
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
-    // The step checker gives its reason as whole sentences.
-    let why = "its library is missing. Run `fetch`. Start EVY again";
-    have_parts(&fx, cx, checker(failed(&format!("{why}."))));
+    let why = "its library is missing";
+    have_parts(&fx, cx, checker(failed(why)));
     let trouble = format!("The part that checks each step is not working: {why}");
     assert_eq!(status(&app, cx), trouble);
-    // Its reason ends with what to do: a check from the debug panel does not bring it back.
     assert_eq!(label(cx, "composer-hint"), Some(format!("{trouble}.")));
     have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));

@@ -65,6 +65,8 @@
   },
   "classifier": {
     "library": "classifier",
+    "program": "evy-classifier",
+    "start_timeout_ms": 10000,
     "timeout_ms": 1000,
     "queue": 4
   }

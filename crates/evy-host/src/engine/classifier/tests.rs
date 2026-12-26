@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use super::bundle::Files;
 use super::bundle::tests::{Kind, synthetic};
@@ -13,7 +13,7 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fixture {
-    /// Settings cases, checked in `config.rs`; `valid` is the section these tests use.
+    /// Settings cases, checked in `config.rs`; `valid` is the section the program's tests use.
     pub settings: Value,
     pub models: std::collections::BTreeMap<String, String>,
     /// `contracts` and `features` are filled in from this build's contracts.
@@ -90,10 +90,6 @@ pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
     .unwrap()
 });
 
-pub(super) fn settings() -> ClassifierSettings {
-    serde_json::from_value(FX.settings["valid"].clone()).unwrap()
-}
-
 pub(super) fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -101,7 +97,7 @@ pub(super) fn repo() -> PathBuf {
 /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
 /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
 pub(super) fn real_library() -> PathBuf {
-    let library = CONTRACT.this_library().unwrap();
+    let (library, _) = native::this_library().unwrap();
     environment::required_part(
         "EVY_TEST_CATBOOST_LIBRARY",
         fetched_library_dir(&repo(), environment::cargo_target_dir).join(&library.file),
@@ -145,36 +141,38 @@ fn policy(bundle: &VerifiedBundle, head: Head) -> &HeadPolicy {
     &bundle.policies[head.index()]
 }
 
-/// Returns ln(p) of the fixture's scores, so the softmax gives the scores back; or a
-/// substitute, a delay or a gate, to exercise the worker.
-struct FakeScorer {
+/// Returns ln(p) of the fixture's scores, so the softmax gives the scores back.
+pub(super) struct FakeScorer {
     raw: std::collections::BTreeMap<String, Vec<f64>>,
-    gate: Option<mpsc::Receiver<()>>,
 }
 
 impl FakeScorer {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let raw = FX
             .scores
             .iter()
             .map(|(head, p)| (head.clone(), p.iter().map(|x| x.ln()).collect()))
             .collect();
-        FakeScorer { raw, gate: None }
+        FakeScorer { raw }
+    }
+
+    /// From now on it scores nothing as it was exported.
+    pub(super) fn reverse(&mut self) {
+        for row in self.raw.values_mut() {
+            row.reverse();
+        }
     }
 }
 
 impl Scorer for FakeScorer {
     fn raw(&mut self, head: Head, batch: &[Vec<String>]) -> Result<Vec<f64>, String> {
-        if let Some(gate) = &self.gate {
-            gate.recv().map_err(|e| e.to_string())?;
-        }
         let row = &self.raw[head.as_str()];
         Ok(batch.iter().flat_map(|_| row.iter().copied()).collect())
     }
 }
 
-fn start(scorer: FakeScorer) -> Result<Classifier, LoadError> {
-    Classifier::spawn(verified_synthetic(), &settings(), move |_| Ok(scorer))
+pub(super) fn start(scorer: FakeScorer) -> Result<Loaded<FakeScorer>, LoadError> {
+    Loaded::new(verified_synthetic(), |_| Ok(scorer))
 }
 
 #[test]
@@ -241,18 +239,15 @@ fn softmax_is_stable_for_large_scores() {
 
 /// Labels and probabilities come back in recorded order, and reach the decision table's terms:
 /// a label counts only when its head resolved it.
-#[tokio::test]
-async fn worker_returns_labels_and_probabilities_in_recorded_order() {
-    let classifier = start(FakeScorer::new()).unwrap();
+#[test]
+fn worker_returns_labels_and_probabilities_in_recorded_order() {
+    let mut classifier = start(FakeScorer::new()).unwrap();
     assert_eq!(
-        classifier.parity().vectors,
+        classifier.parity.vectors,
         FX.manifest["golden"].as_array().unwrap().len()
     );
     for expected in &FX.predictions {
-        let got = classifier
-            .predict_vector(expected.vector.clone())
-            .await
-            .unwrap();
+        let got = classifier.score(expected.vector.clone()).unwrap();
         for head in Head::ALL {
             let prediction = got.head(head);
             for (a, b) in prediction
@@ -285,62 +280,27 @@ async fn worker_returns_labels_and_probabilities_in_recorded_order() {
     }
 }
 
-#[tokio::test]
-async fn unknown_values_and_short_vectors_are_refused_before_scoring() {
-    let classifier = start(FakeScorer::new()).unwrap();
+#[test]
+fn unknown_values_and_short_vectors_are_refused_before_scoring() {
+    let mut classifier = start(FakeScorer::new()).unwrap();
+    // A scorer that is asked fails, so these are refused before it.
+    classifier.scorer.raw.clear();
     let mut vector = FX.predictions[0].vector.clone();
     vector[0] = format!("{}{}", vector[0], vector[0]);
-    assert!(matches!(
-        classifier.predict_vector(vector).await,
-        Err(PredictError::Invalid(_))
-    ));
     let short = FX.predictions[0].vector[1..].to_vec();
-    assert!(matches!(
-        classifier.predict_vector(short).await,
-        Err(PredictError::Invalid(_))
-    ));
-}
-
-#[tokio::test]
-async fn a_slow_worker_times_out_and_a_full_queue_is_refused() {
-    let (open, gate) = mpsc::channel();
-    let mut scorer = FakeScorer::new();
-    let bundle = verified_synthetic();
-    // Let the golden check through, then hold every prediction at the gate.
-    for _ in 0..Head::ALL.len() {
-        open.send(()).unwrap();
+    for refused in [vector, short] {
+        let why = classifier.score(refused).unwrap_err();
+        assert!(why.starts_with("invalid classifier input"), "{why}");
     }
-    scorer.gate = Some(gate);
-    let classifier = Arc::new(Classifier::spawn(bundle, &settings(), move |_| Ok(scorer)).unwrap());
-    let vector = FX.predictions[0].vector.clone();
-    let mut waiting = Vec::new();
-    let (mut busy, mut timed_out) = (false, false);
-    for _ in 0..settings().queue + 2 {
-        let c = Arc::clone(&classifier);
-        let v = vector.clone();
-        waiting.push(tokio::spawn(async move { c.predict_vector(v).await }));
-    }
-    for task in waiting {
-        match task.await.unwrap() {
-            Err(PredictError::Busy) => busy = true,
-            Err(PredictError::Timeout) => timed_out = true,
-            other => panic!("{other:?}"),
-        }
-    }
-    assert!(busy, "one more than the queue holds is refused");
-    assert!(timed_out, "a held prediction is abandoned at the timeout");
-    drop(open);
 }
 
 #[test]
 fn parity_failure_blocks_activation() {
     let mut scorer = FakeScorer::new();
-    for row in scorer.raw.values_mut() {
-        row.reverse();
-    }
-    assert!(matches!(start(scorer), Err(LoadError::Parity { .. })));
-    let refused = Classifier::spawn(verified_synthetic(), &settings(), |_| {
-        Err::<FakeScorer, _>(LoadError::Library(String::from("absent")))
-    });
-    assert!(matches!(refused, Err(LoadError::Library(_))));
+    scorer.reverse();
+    let refused = start(scorer).err();
+    assert!(
+        matches!(refused, Some(LoadError::Parity { .. })),
+        "{refused:?}"
+    );
 }

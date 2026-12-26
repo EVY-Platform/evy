@@ -8,7 +8,7 @@
 
 use evy_contracts::Denial;
 use evy_contracts::fill;
-use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles};
+use evy_contracts::parts::{Blocked, REPAIR_TEXT, troubles};
 
 use super::audit::Code;
 use super::fixes::Wanted;
@@ -38,11 +38,6 @@ fn part_of(blocked: &Blocked) -> Option<PauseCause> {
         }
         _ => None,
     }
-}
-
-/// Whether `part` failed for as long as EVY runs: nothing starts the classifier a second time.
-fn needs_a_start(part: &PartStatus) -> bool {
-    part.id == PartId::Classifier && matches!(part.health, PartHealth::Failed { .. })
 }
 
 impl Core {
@@ -161,27 +156,12 @@ impl Core {
         let text = match (cause, self.blocked_by_parts()) {
             (PauseCause::Fix(fix), _) => paused(&fix.why),
             (_, Some(Blocked::Failed { parts } | Blocked::GettingReady { parts })) => {
-                match parts.iter().find(|part| needs_a_start(part)) {
-                    Some(part) => self.paused_until_restart(part),
-                    None => paused(&troubles(&parts)),
-                }
+                paused(&troubles(&parts))
             }
             _ => return,
         };
         self.tell(text);
         self.ask_unsure();
-    }
-
-    /// What I read when `part` works again only once EVY starts anew. Its raw reason is in the log.
-    fn paused_until_restart(&self, part: &PartStatus) -> String {
-        let texts = &REPAIR_TEXT.paused;
-        let scheduled = (self.turn.as_ref()).is_some_and(|turn| turn.scheduled.is_some());
-        let text = if scheduled {
-            &texts.run_until_restart
-        } else {
-            &texts.until_restart
-        };
-        fill(text, &[("name", &part.title())])
     }
 
     /// Says `text` in the turn's chat.

@@ -25,9 +25,14 @@ pub(super) fn paused_text(why: &str) -> String {
     fill(&REPAIR_TEXT.paused.paused, &[("why", why)])
 }
 
-/// What EVY says of a task that waits for the classifier, which only a new start of EVY brings back.
-pub(super) fn paused_until_restart(text: &str) -> String {
-    fill(text, &[("name", "The part that checks each step")])
+/// All that EVY says in a chat whose task waits because a step got no score twice.
+pub(super) fn assert_told_unchecked(said: &[String]) {
+    let why = "The part that checks each step is not working: the step checker failed twice (|)";
+    let whole = paused_text(why);
+    let (before, after) = whole.split_once('|').unwrap();
+    let [text] = said else { panic!("{said:?}") };
+    let told = text.starts_with(before) && text.ends_with(after);
+    assert!(told, "{text}");
 }
 
 /// The model of a host, which breaks and works again as a test says.
@@ -151,6 +156,15 @@ impl Host {
         );
     }
 
+    /// EVY tried what it can for the classifier, and it still fails.
+    async fn gave_up_on_the_classifier(&mut self) {
+        let told = |m: &EvyMessage| m.kind == MessageKind::Fix && m.progress.is_none();
+        self.wait_snap("the classifier failed for good", |s| {
+            matches!(s.classifier, ClassifierStatus::Failed(_)) && s.messages.iter().any(told)
+        })
+        .await;
+    }
+
     /// No step was recorded as dispatched.
     pub(super) fn nothing_ran(&self, fixture: &HostFixture) {
         let dispatched = permission_records(&fixture.dir)
@@ -159,8 +173,9 @@ impl Host {
         assert_eq!(dispatched, Vec::<String>::new());
     }
 
-    /// The score of a step failed for good: every call the task in `chat` `held` is refused, the task
-    /// waits for EVY to start again and says so once, and nothing ran or was saved. `next` stays in line after Stop.
+    /// The score of a step failed for good, and so does each fix: every call the task in `chat` `held` is
+    /// refused, the task waits and says so once, and nothing ran or was saved. `next` stays in line after
+    /// Stop.
     pub(super) async fn paused_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -172,11 +187,10 @@ impl Host {
             let reply = call.await.unwrap().expect("an answer");
             assert!(denied(&reply, reason("paused")), "{reply}");
         }
-        let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
-        self.wait_snap("the classifier failed", failed).await;
         self.paused(chat).await;
-        let text = &REPAIR_TEXT.paused.until_restart;
-        assert_eq!(self.said_in(chat).await, [paused_until_restart(text)]);
+        self.gave_up_on_the_classifier().await;
+        let said = self.said_in(chat).await;
+        assert_told_unchecked(&said);
         self.nothing_ran(fixture);
         assert!(self.stop(chat).await.cancelled);
         assert!(self.turn_ids(chat).is_empty());

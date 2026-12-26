@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "fixes/asked.rs"]
 mod asked;
+#[path = "fixes/classifier.rs"]
+mod classifier;
 #[path = "fixes/ends.rs"]
 mod ends;
 #[path = "fixes/held.rs"]

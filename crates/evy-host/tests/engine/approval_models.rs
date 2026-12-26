@@ -4,6 +4,9 @@ use evy_contracts::parts::{PartHealth, REPAIR_TEXT};
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
+#[path = "approval_models/program.rs"]
+pub(super) mod program;
+
 use super::pausing::breakable;
 use super::steer::reader;
 use super::waiting::message;
@@ -212,12 +215,18 @@ async fn a_second_reading_that_succeeds_shows_no_failure() {
     host.shutdown().await;
 }
 
+/// How long a question to the model may take in a test that lets the first one run out and answers the
+/// second. Both are real time, and the step they are for keeps the packaged one.
+fn runs_out() -> Duration {
+    FX.approvals.short.approval_timeout_ms
+}
+
 #[tokio::test]
 async fn an_answer_to_the_first_reading_cannot_stand_for_the_second() {
     let (intent, mut readings) = held_intent();
     let opts = Opts {
         intent,
-        ..short_approvals()
+        ..Opts::tuned(|o| o.timing.intent.timeout = runs_out())
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let case = &FX.approvals.intents["prohibited_taxes"];
@@ -274,7 +283,7 @@ async fn a_page_name_that_arrives_after_its_question_was_replaced_is_not_cached(
             started.send(reply).unwrap();
             Box::pin(async move { answer.await.ok() })
         })),
-        ..short_approvals()
+        ..Opts::tuned(|o| o.timing.page_subject.timeout = runs_out())
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
@@ -678,12 +687,11 @@ pub(super) fn approval_timeout() -> Duration {
 async fn a_message_waits_while_the_classifier_did_not_start() {
     let missing = tempfile::tempdir().unwrap();
     let scripted = std::future::ready(Err("scripted".to_owned()));
-    let folder = missing.path().display().to_string();
     for (classifier, says) in [
         (TestClassifier::Starting(Box::pin(scripted)), "scripted"),
         (
             TestClassifier::Packaged(missing.path().to_owned()),
-            &format!("Run `scripts/fetch-classifier.sh \"{folder}\"`."),
+            "its library is missing",
         ),
     ] {
         let opts = Opts {
@@ -700,8 +708,7 @@ async fn a_message_waits_while_the_classifier_did_not_start() {
         let ClassifierStatus::Failed(why) = snap.classifier else {
             unreachable!()
         };
-        assert!(why.contains(says), "{why}");
-        assert!(why.ends_with(". Start EVY again."), "{why}");
+        assert_eq!(why, says);
         let blocked = host.held_then_withdrawn().await;
         assert!(
             matches!(&blocked, Blocked::Failed { parts }
@@ -729,13 +736,8 @@ async fn a_classifier_timeout_is_retried_then_pauses_the_task() {
         let refused = hook.ask("write", call("workspace_write"));
         host.paused_unchecked(&fixture, &chat, vec![refused], next)
             .await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "{how:?}");
-        let status = host.snap().classifier;
-        assert!(
-            matches!(&status, ClassifierStatus::Failed(why)
-                if why.contains("failed twice") && why.ends_with("). Start EVY again.")),
-            "{how:?}: {status:?}"
-        );
+        // The last one is the check of the fix.
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "{how:?}");
         host.shutdown().await;
     }
 }
@@ -908,11 +910,16 @@ async fn time_spent_queued_counts_against_the_call() {
     host.shutdown().await;
 }
 
+/// Where `scripts/fetch-classifier.sh` put the native library.
+pub(super) fn real_library() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir)
+}
+
 /// The packaged bundle and the pinned library load at startup, off the engine loop.
 #[tokio::test]
 async fn classifier_packaged_loads_and_scores_ordinary_work() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let library = fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir);
+    let library = real_library();
     let opts = Opts {
         classifier: TestClassifier::Packaged(library.clone()),
         ..Opts::default()
