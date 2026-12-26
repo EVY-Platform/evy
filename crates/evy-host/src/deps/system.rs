@@ -34,8 +34,8 @@ use crate::disk::{blocking, path_text, remove_if_present, remove_path};
 use latest::Site;
 use ownership::{Condemned, Installed};
 use published::ensure_version;
-pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Change, Evidence, Reinstall, SCRIPT, Step, Steps, packaged_script};
+pub(crate) use spec::{Build, SystemSpec};
 
 /// A program I name with an `EVY_*` variable.
 #[derive(Clone, Debug)]
@@ -59,6 +59,8 @@ pub(crate) struct Place {
     pub os: Os,
     /// [`HostConfig::install_home`].
     pub root: Option<PathBuf>,
+    /// The host's data folder. What is in it is EVY's.
+    pub data: PathBuf,
     /// Holds the downloads. Exists only while the installer runs.
     pub work: PathBuf,
     /// The only program that will do, when I name one.
@@ -95,6 +97,7 @@ impl Place {
         Ok(Place {
             os: Os::current()?,
             root: config.install_home.clone(),
+            data: std::path::absolute(&config.data_dir)?,
             work: config.layout().system_install_dir(tool),
             named,
             search_path,
@@ -159,10 +162,11 @@ impl SystemTool {
     fn places(&self) -> Result<Vec<PathBuf>> {
         let mut folders = self.place.search_path.clone();
         folders.extend(self.filled(&self.steps().lookup)?);
+        let program = self.fill(&self.spec.program, &[])?;
         let mut places = Vec::new();
         for folder in folders {
             // Its check runs in another folder than EVY does.
-            let place = std::path::absolute(folder.join(&self.spec.program))?;
+            let place = std::path::absolute(folder.join(&program))?;
             if !places.contains(&place) {
                 places.push(place);
             }
@@ -182,9 +186,17 @@ impl SystemTool {
         let mut values = vec![
             ("root", root.as_str()),
             ("home", home.as_str()),
+            ("data", path_text(&self.place.data)?),
             ("work", path_text(&self.place.work)?),
             ("needs", needs),
         ];
+        if let Some(build) = self.spec.build(self.place.os)? {
+            values.extend([
+                ("file", build.file.as_str()),
+                ("source", &build.source),
+                ("sha256", &build.sha256),
+            ]);
+        }
         values.extend((self.place.values.iter()).map(|(k, v)| (k.as_str(), v.as_str())));
         Ok(fill(template, &values))
     }
@@ -254,12 +266,19 @@ impl SystemTool {
         env: &[(OsString, OsString)],
     ) -> Result<Option<String>> {
         ensure!(program.is_file(), "there is no such file");
-        ensure!(runnable(program), "it is not a program that may be run");
+        let by = &self.spec.check.by;
+        if !matches!(by, Evidence::Digest { .. }) {
+            ensure!(runnable(program), "it is not a program that may be run");
+        }
         for name in &self.spec.beside {
             let there = runnable(&program.with_file_name(name));
             ensure!(there, "there is no {name} beside it that may be run");
         }
-        let version = match &self.spec.check.by {
+        let version = match by {
+            Evidence::Digest { sha256 } => {
+                ensure_digest(&file_digest(program).await?, &self.fill(sha256, &[])?)?;
+                return Ok(self.spec.newest.pinned().map(str::to_owned));
+            }
             Evidence::Server { .. } => return Ok(None),
             Evidence::Command { args, prefix } => {
                 let prefix = prefix.as_deref().unwrap_or_default();
@@ -321,12 +340,12 @@ impl SystemTool {
         self.filled(&self.steps().destinations)
     }
 
-    /// Fails when the installer would write over something EVY did not put there. It is there and EVY
-    /// cannot use it, or nothing would be installed.
+    /// Fails when the installer would write over something EVY did not put there, outside its own data
+    /// folder. It is there and EVY cannot use it, or nothing would be installed.
     async fn claim(&self, needs: &[PathBuf]) -> Result<()> {
         let installed = self.installed()?;
         for place in self.destinations()? {
-            if installed.may_write(&place)? {
+            if place.starts_with(&self.place.data) || installed.may_write(&place)? {
                 continue;
             }
             let why = self.search(needs).await?.passed_over;
@@ -439,11 +458,26 @@ impl SystemTool {
         let filled =
             |template: &str| self.fill(&fill(&step.fill(*change, template), &values), needs);
         match &step.action {
-            Action::Download { url, to, max_bytes } => {
+            Action::Download {
+                url,
+                to,
+                max_bytes,
+                sha256,
+            } => {
                 let to = PathBuf::from(filled(to)?);
                 let (transport, url) = (self.spec.transport, filled(url)?);
-                let limit = Some(*max_bytes);
-                (download::fetch(transport, settings, &self.tool, &url, &to, limit).await).map(drop)
+                let (file, limit) = (work.join("download"), Some(*max_bytes));
+                let fetched =
+                    download::fetch(transport, settings, &self.tool, &url, &file, limit).await?;
+                if let Some(sha256) = sha256 {
+                    ensure_digest(&fetched, &filled(sha256)?).with_context(|| url.clone())?;
+                }
+                blocking("putting a download in its place", move || {
+                    let folder = to.parent().context("it goes in no folder")?;
+                    std::fs::create_dir_all(folder)?;
+                    std::fs::rename(&file, &to).with_context(|| format!("writing {}", to.display()))
+                })
+                .await
             }
             Action::Latest(latest) => {
                 let site = Site {
@@ -544,6 +578,24 @@ async fn ask_version(client: &reqwest::Client, url: &str, field: &str) -> Result
         .await?;
     let version = answer[field].as_str();
     Ok(version.context("it gave no version")?.to_owned())
+}
+
+async fn file_digest(file: &Path) -> Result<String> {
+    let file = file.to_owned();
+    blocking("reading a file", move || {
+        let read = std::fs::File::open(&file).and_then(crate::digest::sha256_hex_read);
+        let (digest, _) = read.with_context(|| format!("reading {}", file.display()))?;
+        Ok(digest)
+    })
+    .await
+}
+
+fn ensure_digest(found: &str, wanted: &str) -> Result<()> {
+    ensure!(
+        found == wanted,
+        "its SHA-256 is {found}, and the pinned one is {wanted}"
+    );
+    Ok(())
 }
 
 /// The `version` of the `package.json` at `path` from the folder of the file `program` leads to, which

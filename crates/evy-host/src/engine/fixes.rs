@@ -43,15 +43,17 @@ pub(super) enum Wanted {
 }
 
 impl Fixes {
-    /// The fixes of the last run, as the open ones of `messages` tell of them.
+    /// The fixes of the last run, as the open ones of `messages` tell of them. What makes
+    /// a fix is in `own`, unless `hooks` has another.
     pub(super) fn open(
+        own: Vec<(PartId, FixKind, FixHandler)>,
         hooks: &EngineHooks,
         store: &Store,
         messages: &[EvyMessage],
     ) -> Result<Fixes> {
         let mut fixes = Fixes::new();
-        for (part, kind, handler) in &hooks.fixes {
-            fixes.handlers.register(*part, *kind, handler.clone());
+        for (part, kind, handler) in own.into_iter().chain(hooks.fixes.clone()) {
+            fixes.handlers.register(part, kind, handler);
         }
         for need in &hooks.needs {
             fixes.handlers.register_need(need.clone());
@@ -338,7 +340,25 @@ impl Core {
             }
             return true;
         }
-        let by = match self.fixes.handlers.of(target, kind) {
+        let handler = self.fixes.handlers.of(target, kind);
+        let applies = match &handler {
+            Some(FixHandler::Work(work)) => work.applies(),
+            Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
+            Some(FixHandler::TellMe | FixHandler::Reinstall) | None => Applies::Yes,
+        };
+        match applies {
+            Applies::Yes => {}
+            Applies::Skip(reason) => {
+                self.spend(target, kind, How::Skipped(reason));
+                return true;
+            }
+            Applies::TellMe(reason) => {
+                self.spend(target, kind, How::Skipped(reason.clone()));
+                self.set_state(target, told(Some(reason)));
+                return false;
+            }
+        }
+        let by = match handler {
             Some(FixHandler::TellMe) => {
                 self.set_state(target, told(None));
                 return false;
@@ -352,18 +372,10 @@ impl Core {
             },
             Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
             Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
-            Some(FixHandler::Work(work)) => match work.applies() {
-                Applies::Yes => Ok(By::Work {
-                    op: self.next_op(),
-                    work,
-                }),
-                Applies::Skip(reason) => Err(How::Skipped(reason)),
-                Applies::TellMe(reason) => {
-                    self.spend(target, kind, How::Skipped(reason.clone()));
-                    self.set_state(target, told(Some(reason)));
-                    return false;
-                }
-            },
+            Some(FixHandler::Work(work)) => Ok(By::Work {
+                op: self.next_op(),
+                work,
+            }),
         };
         match by {
             Err(how) => {
@@ -643,6 +655,10 @@ impl Core {
     /// the operation that comes first.
     pub(super) fn prove(&mut self, part: PartId) -> Option<u64> {
         self.check_anew(part);
+        if part == PartId::Classifier {
+            self.restart_checker();
+            return None;
+        }
         if part == PartId::agent(self.kind) {
             if matches!(self.runtime, Runtime::Failed { .. }) {
                 self.restart_runtime();

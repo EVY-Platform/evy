@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use evy_contracts::embedded;
 use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
@@ -239,13 +239,22 @@ pub(crate) struct ClassifierSettings {
     /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
     /// runtime ([`crate::config::HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
-    /// Bound on one prediction, queueing included. A later result is dropped.
+    /// The program that loads it and scores, by its name beside EVY's own
+    /// ([`crate::config::HostConfig::classifier_program`] can name another).
+    pub program: PathBuf,
+    /// How long that program may take until it is ready.
+    #[serde(
+        rename = "start_timeout_ms",
+        deserialize_with = "crate::config::timing::millis"
+    )]
+    pub start_timeout: Duration,
+    /// How long it may take for one prediction.
     #[serde(
         rename = "timeout_ms",
         deserialize_with = "crate::config::timing::millis"
     )]
     pub timeout: Duration,
-    /// Predictions that may wait for the worker; one more is refused, never queued.
+    /// Predictions that may wait while the program makes one; one more is refused, never queued.
     pub queue: usize,
 }
 
@@ -254,12 +263,21 @@ impl ClassifierSettings {
         data_dir.join(&self.library)
     }
 
+    /// The program beside the one that runs now.
+    pub(crate) fn beside_evy(&self) -> Result<PathBuf> {
+        let evy = std::env::current_exe().context("finding EVY's own program")?;
+        Ok(evy.with_file_name(&self.program))
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.library.as_os_str().is_empty() {
             bail!("the classifier library path must not be empty");
         }
-        if self.timeout.is_zero() {
-            bail!("the classifier timeout must be above zero");
+        if self.program.as_os_str().is_empty() {
+            bail!("the classifier program must not be empty");
+        }
+        if self.timeout.is_zero() || self.start_timeout.is_zero() {
+            bail!("the classifier timeouts must be above zero");
         }
         if self.queue == 0 {
             bail!("the classifier queue must hold at least one prediction");

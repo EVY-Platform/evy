@@ -128,11 +128,10 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 20] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 19] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("paused", parts::scene_paused, default),
-        ("paused-until-restart", parts::scene_until_restart, default),
         ("fixing", parts::scene_fixing, default),
         ("repeat-or-skip", parts::scene_repeat_or_skip, default),
         ("empty", scene_empty, default),

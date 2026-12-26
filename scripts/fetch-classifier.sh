@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Download the CatBoost model library pinned for this platform in
-# config/contracts/permission-classifier.json and check its SHA-256 against the pin.
+# Download the CatBoost model library pinned for this platform in config/install/catboost.json and
+# check its SHA-256 against the pin.
 #
 #   scripts/fetch-classifier.sh [DIR]
 #
-# DIR defaults to the contract's `fetch.dir` in Cargo's target directory (CARGO_TARGET_DIR, else
-# the contract's `fetch.target` in the repository: target/classifier), where the host's tests
-# look for it. A host loads it from `classifier` in its data directory
-# (config/host.json): pass that folder as DIR to install it there. A file already present with
+# DIR defaults to the `fetch.dir` of config/contracts/permission-classifier.json in Cargo's target
+# directory (CARGO_TARGET_DIR, else its `fetch.target` in the repository: target/classifier), where
+# the host's tests look for it. A host downloads its own copy. A file already present with
 # the pinned digest is kept; one with another digest is replaced. Nothing is loaded or run.
 
 set -euo pipefail
 
 EVY_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CONTRACT=$EVY_ROOT/config/contracts/permission-classifier.json
+SPEC=$EVY_ROOT/config/install/catboost.json
 
 fail() {
     echo "fetch-classifier: $*" >&2
@@ -36,10 +36,10 @@ sha256() {
 system=$(uname -s)
 machine=$(uname -m)
 pinned=$(jq -c --arg s "$system" --arg m "$machine" \
-    '[.libraries[] | select(.uname.system == $s and (.uname.machines | index($m)))]' \
-    "$CONTRACT") || fail "reading $CONTRACT"
+    '[.builds[] | select(.uname.system == $s and (.uname.machines | index($m)))]' \
+    "$SPEC") || fail "reading $SPEC"
 [ "$(jq 'length' <<<"$pinned")" = 1 ] ||
-    fail "no single library is pinned for $system $machine in $CONTRACT"
+    fail "no single library is pinned for $system $machine in $SPEC"
 file=$(jq -r '.[0].file' <<<"$pinned")
 source=$(jq -r '.[0].source' <<<"$pinned")
 digest=$(jq -r '.[0].sha256' <<<"$pinned")
@@ -73,7 +73,7 @@ curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
     --retry 3 --output "$partial" "$source" || fail "downloading $file failed"
 actual=$(sha256 "$partial")
 [ "$actual" = "$digest" ] ||
-    fail "$file has SHA-256 $actual, but $CONTRACT pins $digest; nothing was installed"
+    fail "$file has SHA-256 $actual, but $SPEC pins $digest; nothing was installed"
 chmod 0644 "$partial"
 mv -f "$partial" "$target"
 trap - EXIT

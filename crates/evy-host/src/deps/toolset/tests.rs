@@ -2,6 +2,7 @@
 
 mod manager;
 mod newest;
+mod pinned;
 mod site;
 mod updates;
 

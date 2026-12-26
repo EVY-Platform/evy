@@ -150,6 +150,13 @@ impl Handlers {
         }
     }
 
+    /// The fix of `target` that has the dependency manager install `tool`.
+    pub(super) fn installs(&self, target: &Target, tool: &str) -> Option<FixKind> {
+        self.list(target).into_iter().find(
+            |kind| matches!(self.of(target, *kind), Some(FixHandler::Tool(its)) if its == tool),
+        )
+    }
+
     /// The fixes of `target`, in the order they are tried.
     pub(super) fn list(&self, target: &Target) -> Vec<FixKind> {
         match target {
@@ -556,6 +563,15 @@ impl Mend {
     pub(super) fn is_spent(&self, kind: FixKind) -> bool {
         let made = |tried: &Tried| tried.kind == kind && matches!(tried.how, How::Failed(_));
         self.tried.iter().any(made)
+    }
+
+    /// The fix of `kind` is the next one, unless it is spent or not in `list`. Whether it is. A message that
+    /// is written anew does not know how far the list was.
+    pub(super) fn goes_to(&mut self, kind: FixKind, list: &[FixKind]) -> bool {
+        let place = list.iter().position(|of| *of == kind);
+        let place = place.filter(|_| !self.is_spent(kind));
+        self.at = place.unwrap_or(self.at);
+        place.is_some()
     }
 
     /// Goes on from `kind`, which was passed over, through what of `list` is not spent.

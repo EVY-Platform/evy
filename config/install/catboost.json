@@ -1,0 +1,78 @@
+{
+  "program": "{file}",
+  "builds": [
+    {
+      "os": "macos",
+      "arch": ["aarch64", "x86_64"],
+      "uname": { "system": "Darwin", "machines": ["arm64", "x86_64"] },
+      "file": "libcatboostmodel-darwin-universal2-1.2.8.dylib",
+      "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-darwin-universal2-1.2.8.dylib",
+      "sha256": "1b95b7a4523696f6dcf6fd4c009a86014a7cbb42e031912706be2020de111e67"
+    },
+    {
+      "os": "linux",
+      "arch": ["x86_64"],
+      "uname": { "system": "Linux", "machines": ["x86_64"] },
+      "file": "libcatboostmodel-linux-x86_64-1.2.8.so",
+      "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-linux-x86_64-1.2.8.so",
+      "sha256": "5a0de49d0bc81e460fd983da0f0f9d819e804b4ae19c6c9451b31e4f57d06545"
+    },
+    {
+      "os": "linux",
+      "arch": ["aarch64"],
+      "uname": { "system": "Linux", "machines": ["aarch64", "arm64"] },
+      "file": "libcatboostmodel-linux-aarch64-1.2.8.so",
+      "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-linux-aarch64-1.2.8.so",
+      "sha256": "0f5f55286b805c30b719bd52fdf661dc94a694207ae1914facbd5018e09349f3"
+    }
+  ],
+  "pass": [],
+  "newest": { "pinned": { "version": "1.2.8" } },
+  "systems": {
+    "macos": {
+      "lookup": ["{data}/classifier"],
+      "destinations": ["{data}/classifier/{file}"],
+      "steps": [
+        {
+          "name": "downloading it",
+          "failure": "it could not be downloaded",
+          "do": {
+            "download": {
+              "url": "{source}",
+              "to": "{data}/classifier/{file}",
+              "max_bytes": 67108864,
+              "sha256": "{sha256}"
+            }
+          }
+        }
+      ],
+      "update": {},
+      "removable": true
+    },
+    "linux": {
+      "lookup": ["{data}/classifier"],
+      "destinations": ["{data}/classifier/{file}"],
+      "steps": [
+        {
+          "name": "downloading it",
+          "failure": "it could not be downloaded",
+          "do": {
+            "download": {
+              "url": "{source}",
+              "to": "{data}/classifier/{file}",
+              "max_bytes": 67108864,
+              "sha256": "{sha256}"
+            }
+          }
+        }
+      ],
+      "update": {},
+      "removable": true
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "it is not the file EVY knows",
+    "by": { "digest": { "sha256": "{sha256}" } }
+  }
+}

@@ -68,6 +68,9 @@ pub struct HostConfig {
     /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
+    /// The program that scores each step, when not the one beside EVY's own (`classifier.program`). A
+    /// test names the one Cargo built.
+    pub classifier_program: Option<PathBuf>,
     /// The folder that stands for this computer when EVY looks for a program or installs one:
     /// `/Applications`, `/usr` and the home are inside it, and so are the system's own commands.
     /// `None` is the computer itself. A test gives a throwaway one, where nothing can be installed
@@ -92,6 +95,7 @@ impl HostConfig {
             settings: Arc::new(Settings::defaults()),
             browser,
             classifier_library: None,
+            classifier_program: None,
             install_home: None,
         }
     }
@@ -415,6 +419,16 @@ impl Settings {
 
     pub(crate) fn classifier(&self) -> &ClassifierSettings {
         &self.classifier
+    }
+
+    /// These settings with other limits for the program that scores each step, for tests: `start` until
+    /// it is ready and `score` for one step.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_classifier_limits(mut self, start: Duration, score: Duration) -> Self {
+        self.classifier.start_timeout = start;
+        self.classifier.timeout = score;
+        self
     }
 
     pub fn timing(&self) -> &Timing {

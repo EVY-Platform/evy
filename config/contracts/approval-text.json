@@ -117,8 +117,7 @@
     "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."
   },
   "unchecked": {
-    "failed_twice": "the step checker failed twice ({reason})",
-    "no_checker": "{reason}. Start EVY again."
+    "failed_twice": "the step checker failed twice ({reason})"
   },
   "own_stops": {
     "unchecked": {

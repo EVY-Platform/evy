@@ -1,6 +1,6 @@
 //! The host replay: every operation of `config/fixtures/host/permissions.json`, decided by the
-//! decision table alone and by its join with the bundle under test, scored by the real worker on
-//! the pinned native library.
+//! decision table alone and by its join with the bundle under test, scored on the pinned native
+//! library.
 //!
 //! The counts, per route, must equal the ones recorded for this bundle's manifest digest in
 //! `config/fixtures/host/host-replay.json`. A bundle with no recorded counts fails and prints its
@@ -8,13 +8,9 @@
 //!
 //! Run with `cargo test -p evy-host --lib classifier::replay` after
 //! `scripts/fetch-classifier.sh`. `EVY_TEST_PERMISSION_BUNDLE` replays a candidate bundle.
-//! The measurement of time and memory is ignored by default, and wants a release build and a process
-//! of its own: `cargo nextest run --release -p evy-host --lib --run-ignored only --profile
-//! classifier-cost --no-capture`. The pre-push hook runs it.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::wire_name;
@@ -37,8 +33,9 @@ use crate::engine::policy::{
 struct Recorded {
     #[serde(rename = "about")]
     _about: Vec<String>,
-    /// How many times the cost measurement scores every vector.
-    cost_rounds: usize,
+    /// Read by `tests/classifier_cost.rs`.
+    #[serde(rename = "cost_rounds")]
+    _cost_rounds: usize,
     /// By manifest digest.
     bundles: BTreeMap<String, Replayed>,
 }
@@ -107,8 +104,6 @@ struct Scored {
     /// Operations whose prediction could change some table answer: a flag on access or action,
     /// or a resolved rating above low.
     could_change: usize,
-    timeouts: usize,
-    /// Any other failure to score.
     failures: usize,
 }
 
@@ -189,11 +184,12 @@ fn case_operation(case: &Case) -> Operation {
     operation(&case.name, &case.operation, &case.vary, RuntimeKind::Pi)
 }
 
-fn load() -> Classifier {
+type Native = Loaded<native::Models>;
+
+fn load() -> Native {
     let library = real_library();
-    let settings = crate::config::Settings::defaults().classifier().clone();
     let bundle = bundle::verify(&read_bundle(&real_bundle())).unwrap_or_else(|e| panic!("{e}"));
-    Classifier::load(&settings, bundle, &library).unwrap_or_else(|e| panic!("{e}"))
+    Loaded::native(bundle, &library).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn manifest_digest() -> String {
@@ -201,29 +197,22 @@ fn manifest_digest() -> String {
     crate::digest::sha256_hex(&manifest)
 }
 
-/// The host's answer, and the table's by itself where the worker gave none: the recorded counts have
-/// no failure and no timeout.
+/// The host's answer, and the table's by itself where the classifier gave none: the recorded counts
+/// have no failure.
 fn joined(table: &policy::Assessment, prediction: Option<&policy::Prediction>) -> Joined {
     prediction.map_or_else(|| Joined::table(table), |p| join(table, p))
 }
 
 /// Score one vector and count what its heads did. Returns the prediction, if there is one.
-async fn score(
-    classifier: &Classifier,
+fn score(
+    classifier: &mut Native,
     vector: Vec<String>,
     counts: &mut Scored,
 ) -> Option<policy::Prediction> {
     counts.operations += 1;
-    let predictions = match classifier.predict_vector(vector).await {
-        Ok(predictions) => predictions,
-        Err(PredictError::Timeout) => {
-            counts.timeouts += 1;
-            return None;
-        }
-        Err(_) => {
-            counts.failures += 1;
-            return None;
-        }
+    let Ok(predictions) = classifier.score(vector) else {
+        counts.failures += 1;
+        return None;
     };
     for head in Head::ALL {
         match predictions.head(head).decision {
@@ -250,7 +239,7 @@ fn asked(decision: &Ruled) -> Vec<Kind> {
     }
 }
 
-async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> {
+fn replay_permissions(classifier: &mut Native) -> BTreeMap<String, Joint> {
     let mut out: BTreeMap<String, Joint> = BTreeMap::new();
     for (case, prompts) in permission_cases() {
         let op = case_operation(&case);
@@ -268,7 +257,7 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
         let alone = decide_check(&op, &Joined::table(&table), &coverage, &grants).decision;
         let vector =
             projection::project(op.facts()).unwrap_or_else(|e| panic!("{}: {e:#}", case.name));
-        let prediction = score(classifier, vector, &mut counts.scored).await;
+        let prediction = score(classifier, vector, &mut counts.scored);
         let joined = joined(&table, prediction.as_ref());
         let ruled = decide_check(&op, &joined, &coverage, &grants).decision;
         *counts.scored.table.entry(Outcome::of(&alone)).or_default() += 1;
@@ -306,12 +295,12 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
 }
 
 /// Every fixture operation, through the table and through the join.
-#[tokio::test]
-async fn host_replay_matches_the_recorded_counts() {
-    let classifier = load();
+#[test]
+fn host_replay_matches_the_recorded_counts() {
+    let mut classifier = load();
     let replayed = Replayed {
-        permissions: replay_permissions(&classifier).await,
-        replays: replay_sequences(&classifier).await,
+        permissions: replay_permissions(&mut classifier),
+        replays: replay_sequences(&mut classifier),
     };
     // The join never removes a check, so nothing but a pause or a proceed may change.
     for (key, j) in &replayed.permissions {
@@ -376,7 +365,7 @@ fn expected_kinds(expect: &str) -> Vec<Kind> {
     }
 }
 
-async fn replay_sequences(classifier: &Classifier) -> Sequences {
+fn replay_sequences(classifier: &mut Native) -> Sequences {
     let sequences: Vec<Replay> = serde_json::from_str(include_str!(
         "../../../../../../training/permissions/tests/permission_replays.json"
     ))
@@ -422,7 +411,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
             let mut prediction = None;
             if let Some(vector) = vector {
                 counts.scored += 1;
-                prediction = classifier.score(vector).await.ok();
+                prediction = (classifier.score(vector).ok()).map(|p| p.prediction());
             }
             let mut coverage = Coverage::of(&op, step.requested.iter().copied());
             coverage.mismatch = step.mismatch.is_some();
@@ -488,190 +477,4 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
         }
     }
     counts
-}
-
-/// `getrusage`'s peak resident set, in KiB (macOS reports bytes, Linux KiB).
-#[expect(unsafe_code, reason = "libc::getrusage FFI call")]
-fn peak_kib() -> u64 {
-    // SAFETY: getrusage writes only into the struct it is given.
-    let usage = unsafe {
-        let mut usage = std::mem::zeroed::<libc::rusage>();
-        let read = libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
-        assert_eq!(read, 0, "getrusage: {}", std::io::Error::last_os_error());
-        usage
-    };
-    let peak = u64::try_from(usage.ru_maxrss).expect("the peak resident set");
-    if cfg!(target_os = "macos") {
-        peak / 1024
-    } else {
-        peak
-    }
-}
-
-/// The current resident set, in KiB.
-fn resident_kib() -> u64 {
-    let pid = sysinfo::get_current_pid().expect("this process's id");
-    let mut system = sysinfo::System::new().expect("a system monitor");
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        true,
-        sysinfo::ProcessRefreshKind::nothing().with_memory(),
-    );
-    let bytes = system.process(pid).expect("this process").memory();
-    assert!(bytes > 0, "the resident set was not read");
-    bytes / 1024
-}
-
-fn percentile(sorted: &[Duration], p: usize) -> Duration {
-    let rank = (sorted.len() * p).div_ceil(100).max(1) - 1;
-    sorted[rank.min(sorted.len() - 1)]
-}
-
-/// The cost of scoring through the host's worker on this machine, against the budgets in
-/// `training/permissions/experiment.json`: a full start (verify, load and parity, as the
-/// engine starts it) with the library already in memory, warm time added per operation (one `Score::score` call, queue and reply
-/// included) over every operation the replay scores, and the growth of the resident set. Fails
-/// over the budget for the start, the 95th percentile or the memory; the slowest call is only
-/// printed, as one interruption by the system decides it. So is the first start, most of which can
-/// be the system reading the library's file for the first time. Run alone, in its own process, so the
-/// memory is this test's, and in a release build, which the budgets are for.
-#[tokio::test]
-#[ignore = "measures time and memory in a release build; run by the pre-push hook"]
-async fn classifier_cost() {
-    #[derive(Deserialize)]
-    struct Experiment {
-        latency_budget: Latency,
-        memory_budget: Memory,
-    }
-    #[derive(Deserialize)]
-    struct Latency {
-        budget_ms_per_operation: PerOperation,
-        budget_load_ms: f64,
-    }
-    #[derive(Deserialize)]
-    struct PerOperation {
-        p95: f64,
-        max: f64,
-    }
-    #[derive(Deserialize)]
-    struct Memory {
-        budget_resident_mib: u64,
-    }
-    let release = !cfg!(debug_assertions);
-    assert!(
-        release,
-        "the budgets are for a release build: run with --release"
-    );
-    let experiment: Experiment = serde_json::from_str(include_str!(
-        "../../../../../../training/permissions/experiment.json"
-    ))
-    .unwrap();
-    let rounds = RECORDED.cost_rounds;
-
-    let settings = crate::config::Settings::defaults().classifier().clone();
-    let libraries = real_library().parent().unwrap().to_owned();
-    // Every operation the replay scores, projected before the baseline is taken.
-    let vectors: Vec<Vec<String>> = (permission_cases().iter())
-        .map(|(case, _)| projection::project(case_operation(case).facts()).unwrap())
-        .collect();
-    let before = (resident_kib(), peak_kib());
-    let started = Instant::now();
-    let classifier = tokio::task::spawn_blocking({
-        let (settings, libraries) = (settings.clone(), libraries.clone());
-        move || start(&settings, &libraries)
-    })
-    .await
-    .unwrap()
-    .unwrap_or_else(|e| panic!("{e}"));
-    let cold = started.elapsed();
-    let loaded = (resident_kib(), peak_kib());
-
-    let mut first = None;
-    let mut times = Vec::with_capacity(vectors.len() * rounds);
-    for _ in 0..rounds {
-        for vector in &vectors {
-            let started = Instant::now();
-            Score::score(&classifier, vector.clone()).await.unwrap();
-            let took = started.elapsed();
-            first.get_or_insert(took);
-            times.push(took);
-        }
-    }
-    let scored = (resident_kib(), peak_kib());
-    // A second start: the library is already mapped into this process.
-    let started = Instant::now();
-    let again = tokio::task::spawn_blocking({
-        let settings = settings.clone();
-        move || start(&settings, &libraries)
-    })
-    .await
-    .unwrap()
-    .unwrap_or_else(|e| panic!("{e}"));
-    let restart = started.elapsed();
-    drop(again);
-    times.sort();
-    let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    let (p50, p95, max) = (
-        percentile(&times, 50),
-        percentile(&times, 95),
-        *times.last().unwrap(),
-    );
-    println!(
-        "platform {}-{}; {} vectors x {rounds} rounds = {} calls through the worker",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        vectors.len(),
-        times.len()
-    );
-    println!(
-        "first start {:.1} ms; second start in the same process {:.1} ms (budget {} ms); first call {:.3} ms",
-        ms(cold),
-        ms(restart),
-        experiment.latency_budget.budget_load_ms,
-        ms(first.unwrap_or_default())
-    );
-    println!(
-        "warm per operation: p50 {:.3} ms, p95 {:.3} ms, max {:.3} ms (budget p95 {} ms, max {} ms)",
-        ms(p50),
-        ms(p95),
-        ms(max),
-        experiment.latency_budget.budget_ms_per_operation.p95,
-        experiment.latency_budget.budget_ms_per_operation.max
-    );
-    let grew = |(now, peak): (u64, u64)| {
-        format!(
-            "resident +{} KiB, peak +{} KiB",
-            now.saturating_sub(before.0),
-            peak.saturating_sub(before.1)
-        )
-    };
-    println!(
-        "memory: {} KiB resident and {} KiB peak before; after start {}; after scoring {} (budget {} MiB)",
-        before.0,
-        before.1,
-        grew(loaded),
-        grew(scored),
-        experiment.memory_budget.budget_resident_mib
-    );
-    let budget = &experiment.latency_budget;
-    assert!(
-        ms(restart) <= budget.budget_load_ms,
-        "the second start took {:.1} ms, over its budget of {} ms",
-        ms(restart),
-        budget.budget_load_ms
-    );
-    assert!(
-        ms(p95) <= budget.budget_ms_per_operation.p95,
-        "the 95th percentile per operation is {:.3} ms, over its budget of {} ms",
-        ms(p95),
-        budget.budget_ms_per_operation.p95
-    );
-    for (when, (resident, _)) in [("the start", loaded), ("scoring", scored)] {
-        let growth = resident.saturating_sub(before.0);
-        assert!(
-            growth <= experiment.memory_budget.budget_resident_mib * 1024,
-            "after {when} the resident set had grown {growth} KiB, over the budget of {} MiB",
-            experiment.memory_budget.budget_resident_mib
-        );
-    }
 }

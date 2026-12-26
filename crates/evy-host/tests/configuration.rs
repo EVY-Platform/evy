@@ -289,8 +289,12 @@ fn the_checks_of_a_held_call_fit_its_deadline() {
     let engine = settings.engine();
     let host: serde_json::Value =
         serde_json::from_str(include_str!("../../../config/host.json")).unwrap();
-    let score = host["classifier"]["timeout_ms"].as_u64().unwrap();
-    let score = std::time::Duration::from_millis(score);
+    let of = |limit: &str| {
+        let ms = host["classifier"][limit].as_u64().unwrap();
+        std::time::Duration::from_millis(ms)
+    };
+    // The program that scores may have to be started for it.
+    let score = of("start_timeout_ms") + of("timeout_ms");
     let once = engine.intent.timeout + engine.page_subject.timeout + score;
     let deadline = engine.approvals.timeout;
     assert!(once * 2 < deadline, "{once:?} twice, within {deadline:?}");

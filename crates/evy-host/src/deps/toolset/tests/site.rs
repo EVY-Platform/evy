@@ -161,6 +161,8 @@ pub(super) struct Computer {
     folder: tempfile::TempDir,
     os: Os,
     pub(super) site: Arc<Site>,
+    /// The address of `site`.
+    server: String,
     registry: Registry,
     pub(super) config: HostConfig,
     variables: Environment,
@@ -220,6 +222,7 @@ impl Computer {
             os,
             site,
             registry: local_registry(&server),
+            server,
             config,
             variables: Environment::empty(),
         };
@@ -305,6 +308,23 @@ impl Computer {
         self.config.settings = Arc::new(settings.unwrap());
     }
 
+    /// Has `tool`, of which EVY can use one version alone, be the file `content`. Returns where the site
+    /// has it for this computer, and its name.
+    pub(super) fn pin(&mut self, tool: &str, content: &str) -> (String, String) {
+        let text = local_spec(tool, &self.server);
+        let mut spec: Value = serde_json::from_str(&text).unwrap();
+        for build in spec["builds"].as_array_mut().unwrap() {
+            build["sha256"] = sha256_hex(content.as_bytes()).into();
+        }
+        let mut pinned = SystemSpec::parse(&spec.to_string()).unwrap();
+        pinned.transport = Transport::Plain;
+        let build = pinned.build(self.os).unwrap().unwrap();
+        let address = build.source.strip_prefix(&self.server).unwrap().to_owned();
+        let file = build.file.clone();
+        self.registry.tools.get_mut(tool).unwrap().spec = Arc::new(pinned);
+        (address, file)
+    }
+
     /// `tool` alone, as its provider.
     pub(super) fn tool(&self, tool: &str) -> SystemTool {
         let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
@@ -362,6 +382,19 @@ impl Computer {
     }
 }
 
+/// The packaged spec of `tool`, whose sites are at `server`.
+fn local_spec(tool: &str, server: &str) -> String {
+    let mut text = packaged(tool).to_string();
+    for (index, site) in FX.sites.iter().enumerate() {
+        text = text.replace(site, &format!("{server}/{index}"));
+    }
+    assert!(
+        !text.contains("https://"),
+        "a test may not leave this machine"
+    );
+    text
+}
+
 /// The packaged registry, whose official installs come from `server`.
 fn local_registry(server: &str) -> Registry {
     let mut registry = Registry::new(DEPENDENCIES_JSON).unwrap();
@@ -369,15 +402,7 @@ fn local_registry(server: &str) -> Registry {
         if name == "ollama" {
             continue;
         }
-        let mut text = packaged(name).to_string();
-        for (index, site) in FX.sites.iter().enumerate() {
-            text = text.replace(site, &format!("{server}/{index}"));
-        }
-        assert!(
-            !text.contains("https://"),
-            "a test may not leave this machine"
-        );
-        let mut spec = SystemSpec::parse(&text).unwrap();
+        let mut spec = SystemSpec::parse(&local_spec(name, server)).unwrap();
         spec.transport = Transport::Plain;
         tool.spec = Arc::new(spec);
     }

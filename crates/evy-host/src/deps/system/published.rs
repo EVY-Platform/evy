@@ -22,6 +22,8 @@ pub(super) enum Published {
     Redirect { url: String, prefix: String },
     /// The release index of the tool's own `latest` step.
     Index,
+    /// EVY can use only this version, so there is never a newer one.
+    Pinned { version: String },
 }
 
 /// Whom to ask, and how.
@@ -39,7 +41,15 @@ impl Published {
         match self {
             Published::Json { url, .. } => vec![url],
             Published::Redirect { url, prefix } => vec![url, prefix],
-            Published::Index => Vec::new(),
+            Published::Index | Published::Pinned { .. } => Vec::new(),
+        }
+    }
+
+    /// The only version that EVY can use, if there is one.
+    pub(super) fn pinned(&self) -> Option<&str> {
+        match self {
+            Published::Pinned { version } => Some(version),
+            Published::Json { .. } | Published::Redirect { .. } | Published::Index => None,
         }
     }
 
@@ -73,6 +83,7 @@ impl Published {
                 let latest = index.context("the tool has no release index")?;
                 latest.version(transport, settings, tool).await?
             }
+            Published::Pinned { version } => version.clone(),
         };
         ensure_version(&version)?;
         Ok(version)
