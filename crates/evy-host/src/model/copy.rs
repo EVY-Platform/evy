@@ -93,8 +93,8 @@ impl Worker {
     }
 
     /// Makes sure that EVY's copy of the model is there with the context of the settings, and says
-    /// how it is called.
-    pub(super) async fn ensure_copy(&self) -> Result<String> {
+    /// how it is called. `again`: it is made anew, whatever is there of EVY's.
+    pub(super) async fn ensure_copy(&self, again: bool) -> Result<String> {
         let (base, context) = (&self.config.model, self.config.context_length);
         let tags = self.tags().await?;
         let from = Mark::of(base, &tags).with_context(|| format!("{base} has no digest"))?;
@@ -103,6 +103,7 @@ impl Worker {
             .find(|made| same_model(&made.from.name, base) && made.copy.is_there(&tags));
         if let Some(made) = known
             && made.from == from
+            && !again
         {
             let ask = json!({ "model": made.copy.name });
             let shown: ShowResponse = self.ask(OLLAMA.paths.show, &ask).await?;
@@ -128,6 +129,14 @@ impl Worker {
         copies.push(Copied { copy, from });
         self.save(settings_keys::model_copies(), &copies)?;
         Ok(name)
+    }
+
+    /// EVY downloaded the model that `tags` list, and it did not change since.
+    pub(super) fn downloaded(&self, tags: &TagsResponse) -> Result<bool> {
+        let key = settings_keys::model_downloads();
+        let downloads: Vec<Mark> = saved(&self.tool.store, key)?;
+        let base = &self.config.model;
+        Ok((downloads.iter()).any(|mark| same_model(&mark.name, base) && mark.is_there(tags)))
     }
 
     /// Remembers that EVY downloaded the model as `tags` list it.

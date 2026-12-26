@@ -127,7 +127,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    model_change: ModelChange,
+    model_change: settings::ModelChange,
     /// Recent non-chunk events shown when a wait times out.
     diagnostic_events: usize,
     chunk_delays: ChunkDelays,
@@ -237,14 +237,6 @@ struct ShortApprovals {
 struct IntentCase {
     text: String,
     candidates: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelChange {
-    /// The documented model override.
-    variable: String,
-    model: String,
 }
 
 /// Fake-agent chunk delays (ms) for turns that must still be streaming at some point.

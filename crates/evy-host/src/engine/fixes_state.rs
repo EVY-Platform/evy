@@ -578,7 +578,11 @@ impl Mend {
 
     fn words(&self, kind: Option<FixKind>) -> &'static KindText {
         let texts = &REPAIR_TEXT.fix;
-        kind.map_or(&texts.checking, |kind| texts.of(kind))
+        match (kind, &self.target) {
+            (None, _) => &texts.checking,
+            (Some(kind), Target::Part(part)) => texts.of_part(*part, kind),
+            (Some(kind), Target::Tool(_) | Target::Update(_)) => texts.of(kind),
+        }
     }
 
     fn named(&self, text: &str) -> String {

@@ -1,5 +1,7 @@
 //! An Ollama on this computer that has the models a test gives it, and makes and downloads others.
 
+use futures::StreamExt as _;
+
 use super::*;
 
 #[derive(Default)]

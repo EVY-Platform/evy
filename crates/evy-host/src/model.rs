@@ -1,11 +1,11 @@
 //! Local model manager: the shared Ollama service.
 //!
 //! Ollama is **one shared local service**: two hosts on one Mac share it, so EVY stops it only to
-//! update it (`servers.rs`). A **local** Ollama (loopback, http) that is not running is started, and
-//! installed first when it is nowhere on this computer (`install.rs`). A missing model is pulled into
-//! it, and EVY calls a copy of its own (`copy.rs`). Any other origin is **externally managed**: probed
-//! only. EVY never spawns, pulls into or follows a redirect away from it; an unreachable service or a
-//! missing model is reported.
+//! update it (`servers.rs`). With EVY a **local** Ollama (loopback, http) that is there and not running is
+//! started once, and EVY calls a copy of its own of the model (`copy.rs`). Whatever else is missing or
+//! broken is reported, and looked at until it is there: the engine has it installed, started or
+//! downloaded (`repair.rs`). Any other origin is **externally managed**: probed only. EVY never spawns,
+//! pulls into or follows a redirect away from it.
 
 pub(crate) mod answers;
 pub mod check;
@@ -13,18 +13,20 @@ pub(crate) mod copy;
 mod install;
 mod manager;
 mod noop;
+mod pull;
+mod repair;
 mod servers;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
 use evy_contracts::model_failure::ModelFailure;
-use futures::StreamExt as _;
 use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -35,7 +37,8 @@ use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
 use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
-use crate::deps::installs::Installs;
+use crate::deps::installs::{Installs, Look};
+use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::deps::{self, Purpose};
 use crate::disk::blocking;
@@ -43,10 +46,10 @@ use crate::log::LogSink;
 use crate::process_group::new_session;
 use crate::runtime::process::stop_group;
 use crate::store::Store;
-use answers::{PsResponse, PullProgress, TagsResponse, VersionResponse};
+use answers::{PsResponse, TagsResponse, VersionResponse};
 use install::{ServerTool, installing};
-pub use manager::ModelManager;
 use manager::lock;
+pub use manager::{ModelManager, ModelRepairs, Program};
 pub use noop::{ModelStep, NoopModelManager};
 
 /// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server.
@@ -142,13 +145,16 @@ pub struct OllamaManager {
     tx: watch::Sender<ModelStatus>,
     task: Mutex<Option<JoinHandle<()>>>,
     child: ServeChild,
+    /// Whether a server can be started, as it was when none answered last.
+    program: Arc<Mutex<Program>>,
     /// Where the worker logs, once it was started.
     log: Mutex<Option<LogSink>>,
+    /// Nothing manages the server any more.
+    closed: AtomicBool,
 }
 
-/// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a missed
-/// `/api/ps`) and updates, so the status keeps saying this host manages it. Dropping it never stops
-/// Ollama (`kill_on_drop(false)`).
+/// The `ollama serve` this host started, while it runs. Kept across repairs and updates, so the status
+/// keeps saying this host manages it. Dropping it never stops Ollama (`kill_on_drop(false)`).
 type ServeChild = Arc<Mutex<Option<Child>>>;
 
 impl OllamaManager {
@@ -172,12 +178,14 @@ impl OllamaManager {
             tx: watch::Sender::new(status),
             task: Mutex::new(None),
             child: ServeChild::default(),
+            program: Arc::new(Mutex::new(Program::Missing)),
             log: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 
-    fn work(&self, log: LogSink) -> JoinHandle<()> {
-        let worker = Worker {
+    fn worker(&self, log: LogSink) -> Worker {
+        Worker {
             config: self.config.clone(),
             tool: self.tool.clone(),
             tx: self.tx.clone(),
@@ -189,10 +197,23 @@ impl OllamaManager {
             ),
             tag_runner: None,
             last_error: None,
-            pull_failed: false,
+            program: self.program.clone(),
             child: self.child.clone(),
+        }
+    }
+
+    /// Manages the server from now on, unless that goes on or was ended for good. `may_start`: a server
+    /// that does not run is started, once.
+    fn manage(&self, may_start: bool) {
+        let mut task = lock(&self.task);
+        if task.is_some() || self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(log) = lock(&self.log).clone() else {
+            return;
         };
-        tokio::spawn(worker.run())
+        self.tx.send_modify(|s| s.state = ModelState::Checking);
+        *task = Some(tokio::spawn(self.worker(log).run(may_start)));
     }
 
     /// Ends the worker. Ollama keeps running.
@@ -218,8 +239,15 @@ impl ModelManager for OllamaManager {
             log.warn(Component::Model, "model manager already started");
             return;
         }
-        *lock(&self.task) = Some(self.work(log.clone()));
         *started = Some(log);
+        drop(started);
+        self.manage(true);
+    }
+
+    fn repairs(self: Arc<Self>) -> Option<Arc<dyn ModelRepairs>> {
+        let local = self.config.origin.management() == OllamaManagement::Local;
+        let repairs: Arc<dyn ModelRepairs> = self;
+        local.then_some(repairs)
     }
 
     fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
@@ -235,6 +263,7 @@ impl ModelManager for OllamaManager {
     }
 
     async fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.stop_work().await;
     }
 
@@ -274,12 +303,7 @@ impl ModelManager for OllamaManager {
     }
 
     fn resume(&self) {
-        let mut task = lock(&self.task);
-        if task.is_none()
-            && let Some(log) = &*lock(&self.log)
-        {
-            *task = Some(self.work(log.clone()));
-        }
+        self.manage(true);
     }
 }
 
@@ -320,46 +344,72 @@ struct Worker {
     http: reqwest::Client,
     /// Runner from `/api/tags` (`details.runner`), shown before the model is loaded.
     tag_runner: Option<String>,
-    /// The previous attempt's failure (`None` once Ollama is up): a failure is logged only when it
-    /// differs from the previous one, so a retry every poll interval does not repeat it.
+    /// The last failure (`None` once Ollama is up), which is not logged again.
     last_error: Option<ModelFailure>,
-    /// The previous attempt's pull failed: the retry downloads without logging the download notice
-    /// and progress again (the status still shows the progress).
-    pull_failed: bool,
+    program: Arc<Mutex<Program>>,
     child: ServeChild,
 }
 
 impl Worker {
-    /// When Ollama stops answering, the status leaves `Ready` and this starts over after one poll
-    /// interval, spawning `ollama serve` again if it can.
-    async fn run(mut self) {
-        let mut first = true;
+    /// After a failure this only looks. It goes on once what was missing is there.
+    async fn run(mut self, mut may_start: bool) {
         loop {
-            match self.bring_up(first).await {
+            let failure = match self.bring_up(may_start).await {
                 Ok(()) => {
                     self.last_error = None;
-                    self.pull_failed = false;
-                    self.poll().await;
+                    self.poll().await
                 }
-                Err(failure) => {
-                    if self.last_error.as_ref() != Some(&failure) {
-                        let line = format!("the model server or its model: {}", failure.text());
-                        self.log.error(Component::Model, line);
-                    }
-                    self.last_error = Some(failure.clone());
-                    self.update(|s| {
-                        s.state = ModelState::Failed(failure);
-                        s.loaded = false;
-                        s.context_length = None;
-                    });
+                Err(failure) => failure,
+            };
+            may_start = false;
+            self.failed(&failure).await;
+            self.until_there(&failure).await;
+        }
+    }
+
+    async fn failed(&mut self, failure: &ModelFailure) {
+        if self.last_error.as_ref() != Some(failure) {
+            let line = format!("the model server or its model: {}", failure.text());
+            self.log.error(Component::Model, line);
+        }
+        self.last_error = Some(failure.clone());
+        if matches!(failure, ModelFailure::ServerUnreachable { .. }) && !self.external() {
+            let program = match self.tool.installs.look(&[]).await {
+                Ok(Look::Found(_)) => Program::Found,
+                Ok(Look::Missing | Look::Held(_)) => Program::Missing,
+                Err(e) => Program::Unusable(format!("{e:#}")),
+            };
+            *lock(&self.program) = program;
+        }
+        self.update(|s| {
+            s.state = ModelState::Failed(failure.clone());
+            s.loaded = false;
+            s.context_length = None;
+        });
+    }
+
+    /// Looks at each interval, and returns once what `failure` misses is there, or its server is gone.
+    async fn until_there(&self, failure: &ModelFailure) {
+        let mut ticker = tokio::time::interval(self.config.timing.poll_interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let managed = self.owns_ollama();
+            self.update(|s| s.managed &= managed);
+            let tags = self.tags().await;
+            let changed = match (failure, tags) {
+                (ModelFailure::ServerUnreachable { .. }, tags) => tags.is_ok(),
+                (_, Err(_)) => true,
+                (ModelFailure::ModelMissing { .. }, Ok(tags)) => {
+                    tags.find(&self.config.model).is_some()
                 }
+                // Only a repair changes the others.
+                (_, Ok(_)) => false,
+            };
+            if changed {
+                return;
             }
-            first = false;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "Ollama announces nothing: its state is read once per interval"
-            )]
-            tokio::time::sleep(self.config.timing.poll_interval).await;
         }
     }
 
@@ -395,23 +445,16 @@ impl Worker {
         false
     }
 
-    /// Make sure Ollama answers and has the model. Keeps [`Worker::child`] up to date.
-    async fn bring_up(&mut self, first: bool) -> Result<(), ModelFailure> {
-        if first {
-            self.update(|s| s.state = ModelState::Checking);
-        }
-        // The serve this host started may have exited since the last attempt: publish that before
-        // anything below can fail.
+    /// Makes sure that Ollama answers, has the model and has EVY's copy of it. Keeps [`Worker::child`]
+    /// up to date.
+    async fn bring_up(&mut self, may_start: bool) -> Result<(), ModelFailure> {
+        // The serve this host started may have exited: publish that before anything below can fail.
         let managed = self.owns_ollama();
         self.update(|s| s.managed = managed);
         let version = match self.version().await {
             Ok(version) => {
-                if first {
-                    self.log.info(
-                        Component::Model,
-                        format!("Ollama {version} is running at {}", self.config.endpoint()),
-                    );
-                }
+                let line = format!("Ollama {version} is running at {}", self.config.endpoint());
+                self.log.info(Component::Model, line);
                 version
             }
             // Never start or reconfigure a service EVY does not manage.
@@ -421,18 +464,28 @@ impl Worker {
                     self.config.endpoint()
                 )));
             }
-            Err(err) => self.bring_server(&err).await.map_err(unreachable)?,
+            Err(err) if may_start => {
+                let progress = installing(&self.tx);
+                let started = self.start_server(&progress, &err).await;
+                started.map_err(|e| unreachable(format!("{e:#}")))?
+            }
+            Err(_) => return Err(ModelFailure::silent(&self.config.endpoint())),
         };
         let managed = self.owns_ollama();
         self.update(|s| {
             s.version = Some(version);
             s.managed = managed;
         });
-        self.ensure_model().await?;
+        if self.find_model().await?.is_none() {
+            return Err(ModelFailure::ModelMissing {
+                address: self.config.endpoint(),
+                model: self.config.model.clone(),
+            });
+        }
         let called = if self.external() {
             self.config.model.clone()
         } else {
-            let copy = self.ensure_copy().await;
+            let copy = self.ensure_copy(false).await;
             copy.map_err(|e| ModelFailure::CopyNotMade {
                 why: format!("{e:#}"),
             })?
@@ -448,31 +501,26 @@ impl Worker {
         Ok(())
     }
 
-    /// Starts the Ollama of this computer, installed first when there is none, and returns its
-    /// version. `err` says why no server answers.
-    async fn bring_server(&mut self, err: &anyhow::Error) -> Result<String, String> {
-        let program = {
-            let progress = installing(&self.tx);
-            let held = self.tool.lock.hold(&progress).await;
-            let held = held.map_err(|e| format!("{e:#}"))?;
+    /// Starts the server of the program that is on this computer, and returns its version. `err` says
+    /// why no server answers. It installs nothing.
+    async fn start_server(
+        &mut self,
+        progress: &ProgressSink,
+        err: &anyhow::Error,
+    ) -> Result<String> {
+        let found = {
+            let held = self.tool.lock.hold(progress).await?;
             if held.waited
                 && let Ok(version) = self.version().await
             {
                 return Ok(version);
             }
-            self.tool.program(&progress, &self.log).await?
+            self.tool.installs.look(&[]).await?
         };
-        let version = match &program.version {
-            Some(version) => {
-                let endpoint = self.config.endpoint();
-                self.log.info(
-                    Component::Model,
-                    format!("installed Ollama {version}, which answers at {endpoint}"),
-                );
-                version.clone()
-            }
-            None => self.serve(&program.program, err).await?,
+        let Look::Found(program) = found else {
+            anyhow::bail!(ModelFailure::silent(&self.config.endpoint()).text());
         };
+        let version = self.serve(&program.program, err).await?;
         self.tool.remember(Resolved {
             version: Some(version.clone()),
             ..program
@@ -481,7 +529,7 @@ impl Worker {
     }
 
     /// Starts `<binary> serve` and returns the version of the server that then answers.
-    async fn serve(&mut self, binary: &Path, err: &anyhow::Error) -> Result<String, String> {
+    async fn serve(&mut self, binary: &Path, err: &anyhow::Error) -> Result<String> {
         self.log.info(
             Component::Model,
             format!(
@@ -490,8 +538,7 @@ impl Worker {
             ),
         );
         self.update(|s| s.state = ModelState::Starting);
-        let mut child = spawn_serve(&self.config, binary)
-            .map_err(|e| format!("Could not start Ollama: {e:#}"))?;
+        let mut child = spawn_serve(&self.config, binary).context("Ollama could not be started")?;
         let version = self.wait_for_version(&mut child).await?;
         // Ours only if our `serve` is still alive; a loser of a start race exits on bind.
         let ours = matches!(child.try_wait(), Ok(None));
@@ -537,7 +584,7 @@ impl Worker {
     /// Poll `/api/version` until it answers or `start_timeout` passes. Our own `serve` exiting is
     /// not an error: another host may have won the start race and is about to answer.
     /// The loser's own `serve` fails to bind and exits, and both hosts then find the winner here.
-    async fn wait_for_version(&self, child: &mut Child) -> Result<String, String> {
+    async fn wait_for_version(&self, child: &mut Child) -> Result<String> {
         let deadline = Instant::now() + self.config.timing.start_timeout;
         let mut exit_logged = false;
         loop {
@@ -554,11 +601,11 @@ impl Worker {
                 );
             }
             if Instant::now() >= deadline {
-                return Err(format!(
+                anyhow::bail!(
                     "Ollama did not start within {} s (see {})",
                     self.config.timing.start_timeout.as_secs(),
                     self.config.log_path.display()
-                ));
+                );
             }
             #[expect(
                 clippy::disallowed_methods,
@@ -579,114 +626,8 @@ impl Worker {
         Ok(Some(tags))
     }
 
-    fn missing(&self, download: Option<String>) -> ModelFailure {
-        ModelFailure::ModelMissing {
-            address: self.config.endpoint(),
-            model: self.config.model.clone(),
-            download,
-        }
-    }
-
-    async fn ensure_model(&mut self) -> Result<(), ModelFailure> {
-        if self.find_model().await?.is_some() {
-            return Ok(());
-        }
-        if self.external() {
-            return Err(self.missing(None));
-        }
-        let model = self.config.model.clone();
-        let quiet = self.pull_failed;
-        if !quiet {
-            let line = format!("{model} is missing; downloading it");
-            self.log.info(Component::Model, line);
-        }
-        let pulled = self.pull(quiet).await;
-        self.pull_failed = pulled.is_err();
-        pulled.map_err(|e| self.missing(Some(format!("{e:#}"))))?;
-        let tags = self.find_model().await?;
-        let tags =
-            tags.ok_or_else(|| self.missing(Some("it is not there after that".to_owned())))?;
-        self.remember_download(&tags)
-            .map_err(|e| self.missing(Some(format!("{e:#}"))))?;
-        self.log
-            .info(Component::Model, format!("{model} downloaded"));
-        Ok(())
-    }
-
-    /// `POST /api/pull`, publishing every progress line as `ModelState::Pulling`. `quiet` (a retry
-    /// during the same outage) leaves status changes out of the log.
-    async fn pull(&self, quiet: bool) -> Result<()> {
-        let path = &OLLAMA.paths.pull;
-        let resp = self
-            .http
-            .post(self.url(path))
-            .json(&serde_json::json!({ "model": self.config.model, "stream": OLLAMA.pull_stream }))
-            .send()
-            .await
-            .map_err(|e| self.pull_error(e, &format!("POST {path}")))?
-            .error_for_status()
-            .with_context(|| format!("POST {path}"))?;
-        let mut body = resp.bytes_stream();
-        let mut buf: Vec<u8> = Vec::new();
-        let mut last_status = String::new();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|e| self.pull_error(e, "reading pull progress"))?;
-            buf.extend_from_slice(&chunk);
-            while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=pos).collect();
-                if self.pull_line(&line, &mut last_status, quiet)? {
-                    return Ok(());
-                }
-            }
-        }
-        if !buf.is_empty() && self.pull_line(&buf, &mut last_status, quiet)? {
-            return Ok(());
-        }
-        bail!("the pull ended without success (last status: {last_status:?})")
-    }
-
-    /// The client's read timeout firing during a pull means Ollama sent nothing for
-    /// `pull_idle_timeout` (a connect timeout is reported as is).
-    fn pull_error(&self, e: reqwest::Error, what: &str) -> anyhow::Error {
-        if e.is_timeout() && !e.is_connect() {
-            let idle = self.config.timing.pull_idle_timeout.as_secs();
-            anyhow!("no progress for {idle} s")
-        } else {
-            anyhow::Error::new(e).context(what.to_owned())
-        }
-    }
-
-    /// Handle one NDJSON progress line. `Ok(true)` on `success`.
-    fn pull_line(&self, line: &[u8], last_status: &mut String, quiet: bool) -> Result<bool> {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            return Ok(false);
-        }
-        let p: PullProgress = serde_json::from_slice(line).context("parsing pull progress")?;
-        if let Some(error) = p.error {
-            return Err(anyhow!(error));
-        }
-        let status = p.status.unwrap_or_default();
-        if status == OLLAMA.pull_success {
-            return Ok(true);
-        }
-        if status != *last_status {
-            if !quiet {
-                self.log.info(Component::Model, format!("pull: {status}"));
-            }
-            last_status.clone_from(&status);
-        }
-        self.update(|s| {
-            s.state = ModelState::Pulling {
-                status,
-                completed: p.completed,
-                total: p.total,
-            }
-        });
-        Ok(false)
-    }
-
-    async fn poll(&mut self) {
+    /// Follows what is loaded, until the server stops answering.
+    async fn poll(&mut self) -> ModelFailure {
         let mut ticker = tokio::time::interval(self.config.timing.poll_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -700,13 +641,7 @@ impl Worker {
                         Component::Model,
                         format!("Ollama stopped answering: {err:#}"),
                     );
-                    let failure = ModelFailure::silent(&self.config.endpoint());
-                    self.update(|s| {
-                        s.state = ModelState::Failed(failure);
-                        s.loaded = false;
-                        s.context_length = None;
-                    });
-                    return;
+                    return ModelFailure::silent(&self.config.endpoint());
                 }
             };
             let before = self.tx.borrow().clone();

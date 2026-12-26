@@ -96,7 +96,6 @@ impl ModelChecks {
         found.ok_or_else(|| ModelFailure::ModelMissing {
             address: address.clone(),
             model: target.model.clone(),
-            download: None,
         })
     }
 

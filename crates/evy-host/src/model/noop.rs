@@ -8,7 +8,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::{Notify, mpsc, watch};
 
-use super::manager::{ModelManager, lock};
+use super::manager::{ModelManager, ModelRepairs, lock};
 use crate::api::{ModelState, ModelStatus, StartFailure};
 use crate::config::Settings;
 use crate::deps::InstallHolds;
@@ -30,6 +30,7 @@ pub struct NoopModelManager {
     failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
     holds: InstallHolds,
     pause_gate: Mutex<Option<Arc<Notify>>>,
+    repairs: Mutex<Option<Arc<dyn ModelRepairs>>>,
 }
 
 impl NoopModelManager {
@@ -51,7 +52,13 @@ impl NoopModelManager {
             failures: OnceLock::new(),
             holds: InstallHolds::default(),
             pause_gate: Mutex::default(),
+            repairs: Mutex::default(),
         }
+    }
+
+    /// An engine that starts from now on repairs its model with `repairs`.
+    pub fn repaired_by(&self, repairs: Arc<dyn ModelRepairs>) {
+        *lock(&self.repairs) = Some(repairs);
     }
 
     /// The next `pause` ends once this is notified.
@@ -98,6 +105,10 @@ impl ModelManager for NoopModelManager {
 
     fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
         self.failures.get_or_init(|| failures);
+    }
+
+    fn repairs(self: Arc<Self>) -> Option<Arc<dyn ModelRepairs>> {
+        lock(&self.repairs).clone()
     }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {

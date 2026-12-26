@@ -61,6 +61,10 @@ pub struct FixTexts {
     /// EVY runs on the other `{agent}`.
     pub on_other_agent: String,
     pub told: String,
+    /// The model works, and `{doing}` took `{took}` seconds, longer than `{limit}`.
+    pub too_slow: String,
+    /// A model on another computer does not work, for `{reason}`.
+    pub elsewhere: String,
     /// Goes on from `told`: all that was done, as `{tried}`.
     pub tried: String,
     /// The label of the button that starts the list again.
@@ -83,6 +87,9 @@ pub struct KindTexts {
     start_again: KindText,
     download_again: KindText,
     other_agent: KindText,
+    /// What a model has for `install` and `download_again`.
+    download: KindText,
+    set_up_again: KindText,
 }
 
 /// What a fix is called while it runs, after it, and when I stopped it.
@@ -95,6 +102,16 @@ pub struct KindText {
 }
 
 impl FixTexts {
+    /// [`Self::of`], for a fix of `part`: a model is downloaded, not installed, and one that is not EVY's is
+    /// not downloaded again.
+    pub fn of_part(&self, part: PartId, kind: FixKind) -> &KindText {
+        match (part, kind) {
+            (PartId::LocalModel, FixKind::Install) => &self.kinds.download,
+            (PartId::LocalModel, FixKind::DownloadAgain) => &self.kinds.set_up_again,
+            _ => self.of(kind),
+        }
+    }
+
     /// The words for `kind`. Telling me does nothing itself: it has those of a check.
     pub fn of(&self, kind: FixKind) -> &KindText {
         match kind {
@@ -147,6 +164,10 @@ pub struct FixRecordTexts {
     pub interrupted: String,
     pub needs: String,
     pub fits: String,
+    /// It is there, so installing it would change nothing.
+    pub installed: String,
+    /// It is not there, which this fix needs.
+    pub not_installed: String,
     pub repeated: String,
 }
 
@@ -326,8 +347,6 @@ pub struct Reasons {
     pub refused: String,
     /// `{model}` and the `{address}` that does not have it.
     pub not_listed: String,
-    /// [`Self::not_listed`], and its download failed with `{error}`.
-    pub not_downloaded: String,
     /// `{why}` EVY could not make its own copy of the model.
     pub copy_not_made: String,
     /// `{why}` the model could not be read into memory.
@@ -412,6 +431,19 @@ pub struct Steps {
     pub downloading: String,
     /// `{percent}` of it is there.
     pub downloading_part: String,
+}
+
+impl Steps {
+    /// How far a download is, when it says so.
+    pub fn download(&self, completed: Option<u64>, total: Option<u64>) -> String {
+        match completed.zip(total) {
+            Some((completed, total)) if total > 0 => {
+                let percent = (completed.min(total) * 100 / total).to_string();
+                fill(&self.downloading_part, &[("percent", &percent)])
+            }
+            _ => self.downloading.clone(),
+        }
+    }
 }
 
 crate::wire_enum! {

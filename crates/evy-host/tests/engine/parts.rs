@@ -195,12 +195,7 @@ fn silent() -> CheckFault {
 fn not_listed() -> CheckFault {
     let model = Settings::defaults().model().id().to_owned();
     let address = Settings::defaults().model().ollama().base();
-    let download = None;
-    let missing = ModelFailure::ModelMissing {
-        address,
-        model,
-        download,
-    };
+    let missing = ModelFailure::ModelMissing { address, model };
     missing.into()
 }
 

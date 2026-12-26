@@ -25,6 +25,18 @@ pub(super) fn limited(part: PartId, opts: Opts) -> Opts {
     }
 }
 
+/// Another model than the packaged one, and another place of it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ModelChange {
+    /// The documented overrides of each.
+    pub(super) variable: String,
+    pub(super) address_variable: String,
+    pub(super) model: String,
+    /// The address of another computer. Nothing is asked there.
+    pub(super) remote: String,
+}
+
 /// The settings for the test that moves the clock past the limit of the full check of `part`. That
 /// limit is the packaged one, but for a server's answer: a test holds that open, and the packaged
 /// second would run out by itself. No other check can run out of time there.

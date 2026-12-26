@@ -1,7 +1,8 @@
 //! What the engine asks of the part that manages the model server.
 
+use std::fmt::Debug;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -9,6 +10,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::api::{ModelStatus, StartFailure};
 use crate::deps::InstallHolds;
+use crate::deps::manager::FailedChange;
+use crate::deps::progress::ProgressSink;
 use crate::log::LogSink;
 
 #[async_trait]
@@ -20,6 +23,9 @@ pub trait ModelManager: Send + Sync {
 
     /// `failures` is told when the chat store fails from now on. Called before [`ModelManager::start`].
     fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>);
+
+    /// What can bring the server and its model back. `None`: nothing of EVY's can.
+    fn repairs(self: Arc<Self>) -> Option<Arc<dyn ModelRepairs>>;
 
     /// Current status; changes are published on every state transition and `/api/ps` poll.
     fn status(&self) -> watch::Receiver<ModelStatus>;
@@ -42,8 +48,33 @@ pub trait ModelManager: Send + Sync {
     async fn end_servers(&self, program: &Path) -> Result<()>;
 
     /// Manages the server again after [`ModelManager::pause`]: looks whether it answers, and starts
-    /// it when it does not. Changes nothing otherwise.
+    /// it once when it does not. Changes nothing otherwise.
     fn resume(&self);
+}
+
+/// What can start a model server that does not answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    Found,
+    Missing,
+    /// The one I named cannot be used, for this reason, and EVY installs none over it.
+    Unusable(String),
+}
+
+/// Each brings back one thing, once, and reports its steps. Dropping it ends it.
+#[async_trait]
+pub trait ModelRepairs: Debug + Send + Sync {
+    /// As it was when no server answered last. It does not wait.
+    fn program(&self) -> Program;
+
+    /// Installs the server, unless its program is there by now, and has it answer.
+    async fn install_server(&self, progress: &ProgressSink) -> Result<(), FailedChange>;
+
+    /// Starts the server of the program that is there.
+    async fn start_server(&self, progress: &ProgressSink) -> Result<(), FailedChange>;
+
+    /// Downloads the model when it is missing or EVY's own, and makes EVY's copy of it again.
+    async fn download(&self, progress: &ProgressSink) -> Result<(), FailedChange>;
 }
 
 pub(super) fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {

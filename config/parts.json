@@ -109,7 +109,6 @@
     },
     "fixes": [
       "install",
-      "reinstall",
       "download_again",
       "tell_me"
     ]

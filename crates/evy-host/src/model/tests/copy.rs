@@ -13,7 +13,10 @@ struct Host {
 impl Host {
     /// An Ollama that has the packaged model and `others`.
     async fn with(others: &[&str]) -> Host {
-        let fake = Arc::new(fake_with_model());
+        let fake = Arc::new(Fake {
+            pull_lines: FX.pulls.external.clone(),
+            ..fake_with_model()
+        });
         let others = others.iter().map(|name| (*name).to_owned());
         fake.tags.lock().unwrap().extend(others);
         Host {
@@ -33,6 +36,16 @@ impl Host {
         let status = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         m.shutdown().await;
         status.model
+    }
+
+    /// Starts EVY and has it bring its model back, once.
+    async fn repair(&self) {
+        let dir = self.folder.path();
+        let m = manager(test_config(&self.endpoint, dir), dir, None);
+        m.start(LogSink::discard());
+        m.download(&ProgressSink::discard()).await.unwrap();
+        wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+        m.shutdown().await;
     }
 
     /// The names of the models made since the last call, each with its context.
@@ -132,4 +145,55 @@ async fn a_model_of_mine_is_never_created_over_or_removed() {
     );
     let digests = host.fake.digests.lock().unwrap();
     assert_eq!(digests[&copy_name()], "mine too");
+}
+
+/// A model that EVY finds, or that I downloaded over the one EVY had, is mine.
+#[tokio::test]
+async fn a_base_that_was_there_is_not_downloaded_again() {
+    let host = Host::with(&[]).await;
+    host.run(context()).await;
+    host.made();
+    host.repair().await;
+    assert!(host.fake.pull_bodies.lock().unwrap().is_empty());
+    assert_eq!(host.made(), [(copy_name(), context())], "EVY's own is");
+}
+
+#[tokio::test]
+async fn a_base_that_changed_since_evy_downloaded_it_is_not_downloaded_again() {
+    let host = Host::with(&[]).await;
+    host.fake.tags.lock().unwrap().clear();
+    let pulls = || host.fake.pull_bodies.lock().unwrap().len();
+    host.repair().await;
+    assert_eq!(pulls(), 1);
+    // The next one still knows that EVY downloaded it.
+    host.repair().await;
+    assert_eq!(pulls(), 2);
+    host.change(&model_name(), "updated");
+    host.made();
+    host.repair().await;
+    assert_eq!(pulls(), 2);
+    assert_eq!(host.made(), [(copy_name(), context())]);
+}
+
+/// Its program is there, and it answers: whatever EVY does for its model, EVY starts none beside it.
+#[tokio::test]
+async fn a_found_ollama_gets_no_setting_and_no_restart() {
+    let host = Host::with(&["mine"]).await;
+    let dir = host.folder.path();
+    let program = fake_binary(dir, &FX.serve.tails.long);
+    let m = manager(test_config(&host.endpoint, dir), dir, Some(program));
+    m.start(LogSink::discard());
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+    let nobody = ProgressSink::discard();
+    m.download(&nobody).await.unwrap();
+    m.start_server(&nobody).await.unwrap();
+    m.install_server(&nobody).await.unwrap();
+    let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+    assert!(!s.managed);
+    m.shutdown().await;
+    assert!(!dir.join(&FX.serve.spawned).exists());
+    let computer = dir.join("computer");
+    assert!(!computer.exists(), "nothing is written for its service");
+    let there = host.fake.tags.lock().unwrap().clone();
+    assert_eq!(there, [model_name(), "mine".into(), copy_name()]);
 }

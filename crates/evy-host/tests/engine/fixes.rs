@@ -20,6 +20,8 @@ mod ends;
 mod held;
 #[path = "fixes/limits.rs"]
 mod limits;
+#[path = "fixes/model.rs"]
+mod model;
 #[path = "fixes/restarts.rs"]
 mod restarts;
 
@@ -40,6 +42,8 @@ struct Found {
     checked: Vec<PartId>,
     /// The next full check of this part waits for the test, and then finds what was so as it began.
     held: Option<(PartId, oneshot::Receiver<()>)>,
+    /// What the check of a broken part says, unless it is [`fault`].
+    says: Option<ModelFailure>,
 }
 
 impl Checks {
@@ -68,8 +72,9 @@ impl Checks {
     }
 
     fn of(&self, part: PartId) -> Result<(), CheckFault> {
-        if self.found().broken.contains(&part) {
-            return Err(fault());
+        let found = self.found();
+        if found.broken.contains(&part) {
+            return Err(found.says.clone().map_or_else(fault, CheckFault::from));
         }
         Ok(())
     }
@@ -384,12 +389,7 @@ fn failed(reason: &str) -> String {
 fn fault() -> CheckFault {
     let model = GONE.to_owned();
     let address = "the server".to_owned();
-    let download = None;
-    let missing = ModelFailure::ModelMissing {
-        address,
-        model,
-        download,
-    };
+    let missing = ModelFailure::ModelMissing { address, model };
     missing.into()
 }
 

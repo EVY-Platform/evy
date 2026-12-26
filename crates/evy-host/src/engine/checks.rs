@@ -94,7 +94,6 @@ fn unread(failure: Failure, target: &ModelTarget, ceiling: Duration) -> ModelFai
             return ModelFailure::ModelMissing {
                 address: target.address.clone(),
                 model: target.model.clone(),
-                download: None,
             };
         }
         Failure::Timeout => no_answer(ceiling),

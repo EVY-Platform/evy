@@ -18,8 +18,6 @@ pub enum ModelFailure {
     ModelMissing {
         address: String,
         model: String,
-        /// Why EVY's last download of it failed.
-        download: Option<String>,
     },
     CopyNotMade {
         why: String,
@@ -73,6 +71,20 @@ fn seconds(time: Duration) -> String {
     whole.to_string()
 }
 
+fn slow(text: &str, to: ModelQuestion, took: Duration, limit: Duration) -> String {
+    let texts = &REPAIR_TEXT.reasons;
+    let doing = match to {
+        ModelQuestion::Plain => &texts.answering,
+        ModelQuestion::Request => &texts.reading,
+    };
+    let values = [
+        ("doing", &**doing),
+        ("took", &*seconds(took)),
+        ("limit", &*seconds(limit)),
+    ];
+    fill(text, &values)
+}
+
 impl ModelFailure {
     /// Nothing answers at `address`.
     pub fn silent(address: &str) -> ModelFailure {
@@ -86,17 +98,8 @@ impl ModelFailure {
         let texts = &REPAIR_TEXT.reasons;
         match self {
             ModelFailure::ServerUnreachable { why } => why.clone(),
-            ModelFailure::ModelMissing {
-                address,
-                model,
-                download,
-            } => {
-                let (text, error) = match download {
-                    None => (&texts.not_listed, ""),
-                    Some(error) => (&texts.not_downloaded, error.as_str()),
-                };
-                let values = [("address", &**address), ("model", model), ("error", error)];
-                fill(text, &values)
+            ModelFailure::ModelMissing { address, model } => {
+                fill(&texts.not_listed, &[("address", address), ("model", model)])
             }
             ModelFailure::CopyNotMade { why } => fill(&texts.copy_not_made, &[("why", why)]),
             ModelFailure::NotLoaded { why } => fill(&texts.not_loaded, &[("why", why)]),
@@ -111,19 +114,17 @@ impl ModelFailure {
                 };
                 fill(text, &[("why", why)])
             }
-            ModelFailure::TooSlow { to, took, limit } => {
-                let doing = match to {
-                    ModelQuestion::Plain => &texts.answering,
-                    ModelQuestion::Request => &texts.reading,
-                };
-                let values = [
-                    ("doing", &**doing),
-                    ("took", &*seconds(*took)),
-                    ("limit", &*seconds(*limit)),
-                ];
-                fill(&texts.too_slow, &values)
-            }
+            ModelFailure::TooSlow { to, took, limit } => slow(&texts.too_slow, *to, *took, *limit),
         }
+    }
+
+    /// Why nothing EVY can do on this computer helps, in a sentence without its full stop. `None`:
+    /// something may.
+    pub fn beyond_repair(&self) -> Option<String> {
+        let ModelFailure::TooSlow { to, took, limit } = self else {
+            return None;
+        };
+        Some(slow(&REPAIR_TEXT.fix.too_slow, *to, *took, *limit))
     }
 }
 

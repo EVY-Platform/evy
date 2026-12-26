@@ -77,19 +77,11 @@ fn server_settled(state: &ModelState) -> bool {
     }
 }
 
+/// No server answers its manager, which starts none by itself any more.
 fn gave_up(state: &ModelState) -> bool {
-    matches!(state, ModelState::Failed(_))
-}
-
-fn pulling(completed: Option<u64>, total: Option<u64>) -> String {
-    let steps = &REPAIR_TEXT.steps;
-    match completed.zip(total) {
-        Some((completed, total)) if total > 0 => {
-            let percent = (completed.min(total) * 100 / total).to_string();
-            fill(&steps.downloading_part, &[("percent", &percent)])
-        }
-        _ => steps.downloading.clone(),
-    }
+    let unreachable =
+        |failure: &ModelFailure| matches!(failure, ModelFailure::ServerUnreachable { .. });
+    matches!(state, ModelState::Failed(failure) if unreachable(failure))
 }
 
 impl Core {
@@ -181,10 +173,11 @@ impl Core {
             ModelState::Checking | ModelState::Starting => Found::checking(),
             ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
             ModelState::Pulling { .. } | ModelState::Ready => self.last_check(part),
-            // Its manager says more than that nothing answers.
             ModelState::Failed(failure) => {
                 let found = self.last_check(part);
-                if matches!(found.health, PartHealth::Failed { .. }) {
+                // Its manager says more than that nothing answers.
+                let failed = matches!(found.health, PartHealth::Failed { .. });
+                if failed && gave_up(&self.snap.model.state) {
                     Found::failed(failure.text())
                 } else {
                     found
@@ -199,7 +192,7 @@ impl Core {
             ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
             ModelState::Pulling {
                 completed, total, ..
-            } => Found::step(pulling(*completed, *total)),
+            } => Found::step(REPAIR_TEXT.steps.download(*completed, *total)),
             // Its server is not at fault: that is a part of its own, or on another computer.
             ModelState::Failed(failure) => Found::failed(failure.text()),
             ModelState::Ready => self.last_check(part),
@@ -741,6 +734,22 @@ impl Core {
             sub_checks: Vec::new(),
             checked: None,
         })
+    }
+
+    /// Tells the fixes of the model why it does not work now.
+    pub(super) fn note_model_failure(&self) {
+        let checked = || {
+            let last = self.health.of(&Subject::EvysModel)?.last.as_ref()?;
+            match last {
+                Err(CheckFault::Model(failure)) => Some(failure.clone()),
+                Ok(()) | Err(_) => None,
+            }
+        };
+        let failure = match &self.snap.model.state {
+            ModelState::Failed(failure) => Some(failure.clone()),
+            _ => checked(),
+        };
+        self.model_failure.send_replace(failure);
     }
 }
 

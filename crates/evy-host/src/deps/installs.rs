@@ -210,7 +210,7 @@ impl InstallHolds {
 }
 
 /// Why nothing more is tried after `error`. `None`: it is an ordinary failure.
-pub(super) fn held_by(error: &anyhow::Error) -> Option<HoldReason> {
+pub(crate) fn held_by(error: &anyhow::Error) -> Option<HoldReason> {
     if error.is::<Unreached>() {
         return Some(HoldReason::Network);
     }

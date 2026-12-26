@@ -100,6 +100,7 @@ impl Core {
         if !busy {
             self.take_failed_parts();
         }
+        self.note_model_failure();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
         }
@@ -654,6 +655,10 @@ impl Core {
     /// Has `part` and what needs it checked anew, after it was brought up again when it is down. Returns
     /// the operation that comes first.
     pub(super) fn prove(&mut self, part: PartId) -> Option<u64> {
+        if let Some(model) = &self.model_rx {
+            // A fix of the model may have ended before its last report is read here.
+            self.snap.model = model.borrow().clone();
+        }
         self.check_anew(part);
         if part == PartId::Classifier {
             self.restart_checker();

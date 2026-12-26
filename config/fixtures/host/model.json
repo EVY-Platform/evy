@@ -130,12 +130,8 @@
           "error": "pull model manifest: file does not exist"
         }
       ],
-      "attempts": 3,
-      "shown_at_least": 2,
-      "first": "pulling manifest",
       "logged_once": [
-        "file does not exist",
-        "downloading it",
+        "downloading ",
         "pull: pulling manifest"
       ]
     },
@@ -151,16 +147,7 @@
       "stall_after": [
         0,
         1
-      ],
-      "attempts": 2
-    },
-    "error": {
-      "lines": [
-        {
-          "error": "pull model manifest: file does not exist"
-        }
-      ],
-      "attempts": 2
+      ]
     },
     "other_model": {
       "model": "evy-test/other:1b",
@@ -206,7 +193,6 @@
     "ran": "ran",
     "tails": {
       "long": "sleep 5",
-      "short": "sleep 2",
       "first_only": "[ -e '{ran}' ] && exit 1\ntouch '{ran}' '{up}'\nsleep 2\nrm '{up}'",
       "bind_failure": "echo 'Error: listen tcp: address already in use'; exit 1"
     }

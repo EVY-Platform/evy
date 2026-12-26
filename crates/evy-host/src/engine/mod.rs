@@ -37,6 +37,7 @@ mod messages_state;
 mod missed;
 mod missed_state;
 mod model_change;
+mod model_fixes;
 mod opening;
 pub(crate) mod operations;
 mod parts;
@@ -302,6 +303,8 @@ pub(crate) struct Core {
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
     /// `None` until the model manager is started.
     model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
+    /// What the fixes of the model go by.
+    model_failure: model_fixes::Failure,
 
     events: mpsc::UnboundedSender<Event>,
     snapshot_tx: watch::Sender<HostSnapshot>,

@@ -23,6 +23,7 @@ use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
 use super::history::HistoryWorker;
+use super::model_fixes;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
 use super::parts::Observed;
@@ -553,8 +554,8 @@ fn open<T>(
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
         first_snapshot(&config, &secret_key, &store, &parts, selected).map_err(&chats)?;
-    let max_waiting = config.settings.engine().limits.max_waiting;
-    let mut waiting = WaitingLine::open(store.clone(), max_waiting).map_err(&chats)?;
+    let mut waiting =
+        WaitingLine::open(store.clone(), settings.limits.max_waiting).map_err(&chats)?;
     snap.waiting = waiting.changed().unwrap_or_default();
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
@@ -568,22 +569,22 @@ fn open<T>(
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
     let checker = StepChecker::new(parts.classifier.clone());
-    let own = checker.fixes();
+    let (model_failure, mut own) = model_fixes::open(&parts.model, config.settings.model());
+    own.extend(checker.fixes());
     let fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
-    let gate = parts.hooks.history_gate.clone();
     let history = HistoryWorker::start(
         store.clone(),
         &permissions,
-        gate,
+        parts.hooks.history_gate.clone(),
         history_rx,
         failures_tx.clone(),
         log.clone(),
     );
-    let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
-    let first_check = parts.clock.now() + config.settings.engine().tool_updates.first_check_after;
+    let scheduler = Scheduler::new(&settings.scheduler, &parts.clock);
+    let first_check = parts.clock.now() + settings.tool_updates.first_check_after;
     let first_look = parts.clock.now() + config.settings.model().timing().poll_interval;
     let mut tasks = JoinSet::new();
     let core = Core {
@@ -607,6 +608,7 @@ fn open<T>(
         log_rx,
         peers_rx: None,
         model_rx: None,
+        model_failure,
         events,
         snapshot_tx,
         snap,

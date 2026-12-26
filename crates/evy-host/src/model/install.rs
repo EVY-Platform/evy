@@ -3,12 +3,14 @@
 
 use std::sync::{Arc, OnceLock};
 
+use anyhow::{Result, anyhow};
 use tokio::sync::{mpsc, watch};
 
 use crate::api::{ModelState, ModelStatus, StartFailure, StartPart};
 use crate::channel;
 use crate::config::Component;
-use crate::deps::installs::{InstallHolds, InstallLock, Installs, Look};
+use crate::deps::installs::{InstallHolds, InstallLock, Installs, Look, held_by};
+use crate::deps::manager::FailedChange;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -19,6 +21,15 @@ pub(super) fn installing(status: &watch::Sender<ModelStatus>) -> ProgressSink {
     let shown = status.clone();
     ProgressSink::new(move |step| {
         shown.send_modify(|s| s.state = ModelState::Installing { step });
+    })
+}
+
+/// Tells both of each step.
+pub(super) fn with(one: &ProgressSink, other: &ProgressSink) -> ProgressSink {
+    let (one, other) = (one.clone(), other.clone());
+    ProgressSink::new(move |step| {
+        one.report(&step);
+        other.report(step);
     })
 }
 
@@ -38,17 +49,22 @@ pub(super) struct ServerTool {
 }
 
 impl ServerTool {
-    /// The program to use. One with a version was just installed, and its server answers. The error
-    /// is for me.
+    /// The program to use, installed when there is none. One with a version was just installed, and its
+    /// server answers.
     pub(super) async fn program(
         &mut self,
         progress: &ProgressSink,
         log: &LogSink,
-    ) -> Result<Resolved, String> {
-        let looked = self.installs.look(&[]).await;
-        match looked.map_err(|e| format!("{e:#}"))? {
+    ) -> Result<Resolved, FailedChange> {
+        match self.installs.look(&[]).await.map_err(unusable)? {
             Look::Found(found) => return Ok(found),
-            Look::Held(message) => return Err(message),
+            Look::Held(message) => {
+                return Err(FailedChange {
+                    error: anyhow!(message.clone()),
+                    message,
+                    held: self.holds.reason(self.name).flatten(),
+                });
+            }
             Look::Missing => {}
         }
         log.info(
@@ -63,21 +79,22 @@ impl ServerTool {
                     format!("installing {}: {:#}", self.name, failed.error),
                 );
                 if let Some(placed) = failed.placed {
-                    self.remember(placed)?;
+                    self.remember(placed).map_err(unusable)?;
                 }
-                Err(failed.message)
+                Err(FailedChange {
+                    held: held_by(&failed.error),
+                    error: failed.error,
+                    message: failed.message,
+                })
             }
         }
     }
 
     /// Saves which program is used, and who installed it. A failure of the database is the engine's,
     /// which stops for it.
-    pub(super) fn remember(&self, program: Resolved) -> Result<(), String> {
+    pub(super) fn remember(&self, program: Resolved) -> Result<()> {
         let saved = self.store.remember_program(program);
-        saved.map(drop).map_err(|e| {
-            self.store_failed(&e);
-            format!("{e:#}")
-        })
+        saved.map(drop).inspect_err(|e| self.store_failed(e))
     }
 
     /// Tells the engine about `error` of the store, when the database itself failed.
@@ -88,5 +105,14 @@ impl ServerTool {
             let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), error);
             channel::tell(failures, failure);
         }
+    }
+}
+
+/// The program that is there cannot be used, and no install changes that.
+fn unusable(error: anyhow::Error) -> FailedChange {
+    FailedChange {
+        message: format!("{error:#}"),
+        error,
+        held: None,
     }
 }
