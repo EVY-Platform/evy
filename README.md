@@ -33,7 +33,7 @@ sudo pacman -S cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon
 cargo build && cargo run -p evy-desktop
 ```
 
-`cargo build` also makes `evy-classifier`, the program that checks each step of an agent. EVY starts it from its own folder, and says when it is missing.
+`cargo build` also makes `evy-classifier`, the program that checks each step of an agent. EVY starts it from the folder its own program is in, and says when it is missing. It downloads the program's library the first time it starts.
 
 Wait for **Ready** before you send a message. Press ⌘D (Ctrl+D on Linux) to inspect the runtime, model, peers and logs.
 

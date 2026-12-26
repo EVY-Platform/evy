@@ -81,7 +81,7 @@ The test fails when the cases differ from `regression/adversarial.sha256`, or wh
 
 ## Rust parity
 
-The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if resolving both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
+The program `evy-classifier` scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if resolving both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
 
 Resolving a head is the host's code on both sides: `evaluate.py` and `calibrate.py` call it through `evy-permission-ref`. A shadow-only head keeps its label and abstains, so it never adds a check, and a lead within `margin_tolerance` of the frozen margin is not a low margin. The manifest's SHA-256, pinned in `permission-classifier.json`, is what fixes the thresholds and margins of the approved bundle.
 
@@ -92,7 +92,7 @@ cargo test --locked -p evy-host --lib classifier
 scripts/python-tests.sh training/permissions/artifacts/venv
 ```
 
-The host loads the CatBoost model library at runtime. [`permission-classifier.json`](../../config/contracts/permission-classifier.json) pins one file per platform from the 1.2.8 release (macOS universal, Linux x86_64 and aarch64) with its SHA-256. The release publishes no checksum, so each pin records the first download. `scripts/fetch-classifier.sh` downloads the file for this platform into `target/classifier` (or `$CARGO_TARGET_DIR/classifier`, or a folder given as its argument) and refuses one whose digest differs.
+The host's program `evy-classifier` loads the CatBoost model library at runtime. [`catboost.json`](../../config/install/catboost.json) pins one file per platform from the 1.2.8 release (macOS universal, Linux x86_64 and aarch64) with its SHA-256. The release publishes no checksum, so each pin records the first download. EVY downloads the library itself; for the tests, `scripts/fetch-classifier.sh` downloads the file for this platform into `target/classifier` (or `$CARGO_TARGET_DIR/classifier`, or a folder given as its argument) and refuses one whose digest differs.
 
 ```sh
 scripts/fetch-classifier.sh
