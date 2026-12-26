@@ -14,6 +14,8 @@ use evy_host::engine::{CheckFault, Checked};
 use evy_host::model::check::ModelFault;
 
 use super::approval_models::{held_intent, next_call, unchecked};
+use super::schedules::asked;
+use super::settings::{check_limit, limited, limited_to};
 use super::tools::{Computer, NEW};
 use super::*;
 
@@ -154,27 +156,18 @@ impl Asks {
     }
 }
 
-/// A server may take as long to answer as a test waits for anything: the packaged second would run
-/// out on a busy computer while a test holds the answer. A test of the limit moves the clock past it.
-fn patient(o: &mut Operational) {
-    o.timing.checks.server_answer = TIMING.timeout();
-}
-
 fn checked_by(script: &Arc<Script>) -> Opts {
     let checks: Arc<dyn PartChecks> = script.clone();
     Opts {
         checks: Some(checks),
-        ..Opts::tuned(patient)
+        ..Opts::default()
     }
 }
 
-/// How long the full check of `part` may take.
+/// How long the full check of `part` may take, on a host that is [`limited`] to it.
 fn limit(part: PartId) -> Duration {
     let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
-    Limit::total(
-        &entry.full.limit,
-        &Settings::defaults_with(patient).unwrap(),
-    )
+    Limit::total(&entry.full.limit, &limited_to(part))
 }
 
 fn silent() -> CheckFault {
@@ -336,20 +329,12 @@ async fn a_failed_part_blocks_messages_schedules_and_tool_calls() {
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
 
-    // Once its check passes, the schedule goes out.
+    // Once its check passes, the run it missed is offered.
     script.look_finds(Of::Model, Ok(Vec::new()));
     asks.of(Of::Model).await.send(Ok(())).unwrap();
-    host.wait_event(|e| {
-        matches!(
-            e,
-            Event::TurnStarted {
-                scheduled: true,
-                ..
-            }
-        )
-    })
-    .await;
+    assert_eq!(asked(&mut host).await.subject, schedule.version);
     host.shutdown().await;
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
 }
 
 #[tokio::test]
@@ -458,7 +443,7 @@ async fn an_install_that_reports_progress_is_checking_not_failed() {
     assert_eq!(ollama.health, PartHealth::Checking);
     assert_eq!(ollama.step.as_deref(), Some(step.as_str()));
 
-    host.clock.advance(limit(PartId::Ollama));
+    host.clock.advance(check_limit());
     model.say(|s| {
         s.state = ModelState::Pulling {
             status: String::new(),

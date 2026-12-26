@@ -45,11 +45,28 @@ pub struct MissedRunTexts {
     pub several: String,
     /// More than are counted, and when the first was due.
     pub many: String,
-    /// Goes on from the others: `{computers}` are not connected.
-    pub unreached: String,
+    /// Goes on from the first three: my other computers all said that they ran none.
+    pub none_ran: ByCount,
+    /// Goes on from the first three: `{computers}` are not connected, so the button `{run}` can run it a
+    /// second time.
+    pub unreached: ByCount,
     /// The label of the button that runs it once.
     pub run: String,
     pub skip: String,
+}
+
+/// The same said of one missed run and of more.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByCount {
+    pub one: String,
+    pub several: String,
+}
+
+impl ByCount {
+    pub fn of(&self, count: usize) -> &str {
+        if count == 1 { &self.one } else { &self.several }
+    }
 }
 
 /// Why EVY ended a task: a check of one of its steps could not be made.

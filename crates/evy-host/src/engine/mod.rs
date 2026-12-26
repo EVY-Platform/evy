@@ -355,6 +355,7 @@ impl Core {
             }
             self.reap_tasks();
             self.run_checks();
+            self.note_able();
             self.publish();
             let input = self.next_input().await;
             // A question whose deadline passed is retired before any input can answer it.

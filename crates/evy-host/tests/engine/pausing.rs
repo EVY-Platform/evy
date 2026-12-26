@@ -33,14 +33,14 @@ pub(super) fn paused_until_restart(text: &str) -> String {
 }
 
 /// The model of a host, which breaks and works again as a test says.
-pub(super) struct Model(Arc<NoopModelManager>);
+pub(super) struct Model(pub(super) Arc<NoopModelManager>);
 
 impl Model {
     pub(super) fn breaks(&self) {
         (self.0).say(|s| s.state = ModelState::Failed("the model is gone".to_owned()));
     }
 
-    fn works(&self) {
+    pub(super) fn works(&self) {
         self.0.say(|s| s.state = ModelState::Ready);
     }
 }

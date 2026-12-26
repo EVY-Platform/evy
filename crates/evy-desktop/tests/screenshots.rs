@@ -658,6 +658,12 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     )?;
     // Three missed weeks: one question, answered with one run.
     let texts = &REPAIR_TEXT.missed_run;
+    let missed = [
+        ("count", "3"),
+        ("when", "Mon 9 Nov, 09:00"),
+        ("prompt", &prompt),
+    ];
+    let unreached = [("computers", "Desktop"), ("run", &texts.run)];
     let missed = EvyMessage {
         id: "missed".into(),
         revision: 1,
@@ -665,14 +671,11 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         created_at_ms: now - 60_000,
         kind: MessageKind::MissedRun,
         subject: "one".into(),
-        text: fill(
-            &texts.several,
-            &[
-                ("count", "3"),
-                ("when", "Mon 9 Nov, 09:00"),
-                ("prompt", &prompt),
-            ],
-        ),
+        text: [
+            fill(&texts.several, &missed),
+            fill(&texts.unreached.several, &unreached),
+        ]
+        .join(" "),
         progress: None,
         buttons: vec![
             MessageButton::answer("run", &texts.run),

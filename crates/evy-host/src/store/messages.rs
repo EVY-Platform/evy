@@ -42,14 +42,23 @@ impl Store {
         Ok(())
     }
 
-    /// The latest message of `kind` about `subject`, open or not.
-    pub fn message(&self, kind: MessageKind, subject: &str) -> Result<Option<EvyMessage>> {
+    /// The latest message of `kind` about `subject` that says `text`, open or not, made at `since_ms`
+    /// or later.
+    pub(crate) fn message_saying(
+        &self,
+        kind: MessageKind,
+        subject: &str,
+        text: &str,
+        since_ms: i64,
+    ) -> Result<Option<EvyMessage>> {
         let conn = self.lock();
         let mut query = conn.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM evy_messages WHERE kind = ?1 AND subject = ?2
+                AND created_at_ms >= ?3 AND text = ?4
              ORDER BY created_at_ms DESC, id DESC LIMIT 1"
         ))?;
-        let found = query.query_row([kind.as_str(), subject], message_row);
+        let of = params![kind.as_str(), subject, since_ms, text];
+        let found = query.query_row(of, message_row);
         found.optional().context("reading a message of EVY")
     }
 
@@ -116,8 +125,36 @@ mod tests {
             store.open_messages().unwrap(),
             std::slice::from_ref(&second)
         );
-        assert_eq!(store.messages_of("chat").unwrap(), [closed, second.clone()]);
-        let latest = store.message(MessageKind::MissedRun, "version").unwrap();
-        assert_eq!(latest, Some(second));
+        assert_eq!(store.messages_of("chat").unwrap(), [closed, second]);
+    }
+
+    #[test]
+    fn a_message_is_found_by_what_it_says_unless_it_is_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::defaults();
+        let store = Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap();
+        let said = |text: &str, created_at_ms| EvyMessage {
+            id: text.to_owned(),
+            revision: 1,
+            conversation_id: "chat".to_owned(),
+            created_at_ms,
+            kind: MessageKind::MissedRun,
+            subject: "version".to_owned(),
+            text: text.to_owned(),
+            progress: None,
+            buttons: Vec::new(),
+            details: None,
+            open: false,
+        };
+        let (none_ran, unreached) = (said("none ran it", 5), said("not reached", 6));
+        store.save_message(&none_ran).unwrap();
+        store.save_message(&unreached).unwrap();
+        let find = |subject: &str, since_ms| {
+            let kind = MessageKind::MissedRun;
+            (store.message_saying(kind, subject, "none ran it", since_ms)).unwrap()
+        };
+        assert_eq!(find("version", 5), Some(none_ran), "not only the latest");
+        assert_eq!(find("version", 6), None, "it was about earlier runs");
+        assert_eq!(find("another version", 5), None);
     }
 }

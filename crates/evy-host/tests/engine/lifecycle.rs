@@ -37,13 +37,12 @@ struct HostTuning {
 
 impl HostTuning {
     fn settings(&self) -> evy_host::config::Settings {
-        evy_host::config::Settings::defaults_with(|o| {
+        settings::unhurried(|o| {
             o.limits.engine.title_chars = self.title_chars;
             o.timing.engine.restart_delay = self.restart_delay;
             o.timing.engine.restart_multiplier = self.restart_multiplier;
             o.timing.engine.restart_attempts = self.restart_attempts;
         })
-        .unwrap()
     }
 }
 

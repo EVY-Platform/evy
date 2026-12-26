@@ -7,6 +7,8 @@ use evy_host::fresh::new_id;
 use evy_host::model::check::ModelTarget;
 use evy_host::runtime::fake::FakeOpen;
 
+use crate::waiting::message;
+
 use super::*;
 use crate::turns::another_model;
 
@@ -75,8 +77,13 @@ async fn no_turn_starts_before_the_checks_session_attached() {
     let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
+    let mine = message(&new_id(), &FX.prompts.greeting);
+    host.send_message(&mine);
+    host.wait_line(&[&mine]).await;
     pi.release_check().unwrap();
-    host.wait_event(is_admission).await;
+    host.echoes_next(&mine).await;
+    // The run came due before EVY was ready, so it is offered.
+    assert_eq!(asked(&mut host).await.subject, schedule.version);
     host.shutdown().await;
 }
 
@@ -108,7 +115,7 @@ async fn an_agent_whose_hook_never_attaches_is_failed() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.skip_check_attach();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, limited(PI, Opts::default()));
     host.wait_logged(WAITS_FOR_HOOK).await;
     host.clock.advance(limit(PI));
     let snap = host
@@ -143,7 +150,7 @@ async fn a_hook_has_what_the_open_left_of_the_checks_time() {
     let pi = &fixture.fakes.pi;
     pi.hold_check().unwrap();
     pi.skip_check_attach();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, limited(PI, Opts::default()));
     host.wait_snap("only Pi is checked", |s| {
         s.runtime.state == RuntimeState::Ready && waited_for(s) == [PI]
     })

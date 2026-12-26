@@ -12,6 +12,7 @@ use crate::host_rank::HostRank;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerOffer {
+    /// Since when its host could run schedules. No host reads another's: each uses its own.
     pub open_since_ms: i64,
     /// Only hosts that can currently dispatch advertise a rank.
     pub rank: Option<HostRank>,

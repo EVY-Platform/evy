@@ -8,6 +8,9 @@ use evy_host::host_rank::Connectivity;
 
 use super::*;
 
+#[path = "schedules/blocked.rs"]
+mod blocked;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -284,7 +287,7 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
         .await
         .messages
         .remove(0);
-    assert_eq!((&four.id, four.revision), (&three.id, three.revision + 1));
+    host.replaced(&three, &four).await;
     host.send(answer(&three, "run"));
     host.wait_logged("came too late: run").await;
     assert_eq!(host.store.runs().unwrap(), []);
@@ -300,17 +303,61 @@ async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
 }
 
-/// Also before the next look at the schedules, when it is my answer that finds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_question_is_rewritten_when_the_unreached_computers_change() {
-    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
-    let peer = |name: &str, state| PeerStatus {
+impl Host {
+    /// `new` was asked instead of `old`, which stays in the chat, closed.
+    async fn replaced(&self, old: &EvyMessage, new: &EvyMessage) {
+        assert_ne!(new.id, old.id);
+        assert_eq!((&new.subject, new.revision), (&old.subject, 1));
+        let closed = EvyMessage {
+            open: false,
+            ..old.clone()
+        };
+        let kept = self.open(&old.conversation_id).await.messages;
+        assert!(kept.ends_with(&[closed, new.clone()]), "{kept:?}");
+    }
+}
+
+/// A computer on my list, as the status of the sync has it.
+fn listed(name: &str, state: PeerState) -> PeerStatus {
+    PeerStatus {
         name: Some(name.to_owned()),
         state,
         ..PeerStatus::new(name)
+    }
+}
+
+/// The status on the screen still has it as connected when EVY asks who can run schedules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_just_left_is_named_in_the_question() {
+    let (_status, read) = watch::channel(vec![listed("Desk", PeerState::Connected)]);
+    let opts = Opts {
+        hooks: EngineHooks {
+            sync_status: Some(read),
+            ..EngineHooks::default()
+        },
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.peer_startup_grace =
+                Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+        })
     };
-    let (gone, here) = (PeerState::Disconnected, PeerState::Connected);
-    let (status, read) = watch::channel(vec![peer("Attic", gone), peer("Desk", here)]);
+    let fixture = HostFixture::new();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    assert!(question.text.contains("reach Desk to"), "{}", question.text);
+    assert_eq!(host.snap().peers[0].state, PeerState::Connected);
+    host.shutdown().await;
+    // Nothing else was said before it.
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
+/// Also before the next look at the schedules, when it is my answer that finds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_replaced_question_does_nothing() {
+    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
+    let absent = |name| listed(name, PeerState::Disconnected);
+    let (status, read) = watch::channel(vec![absent("Attic")]);
     let opts = Opts {
         hooks: EngineHooks {
             sync_status: Some(read),
@@ -318,7 +365,7 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
         },
         // The schedules are looked at when the test moves the clock.
         ..Opts::tuned(|o| {
-            o.timing.scheduler.offline_gap = hour;
+            o.timing.scheduler.offline_gap = 3 * hour;
             o.timing.scheduler.tick = hour;
             o.timing.scheduler.peer_startup_grace =
                 Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
@@ -332,29 +379,43 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
     let one = asked(&mut host).await;
     assert!(one.text.contains("reach Attic to"), "{}", one.text);
 
-    status.send_replace(vec![peer("Attic", gone), peer("Desk", gone)]);
-    host.wait_snap("both are gone", |s| s.peers[1].state == gone)
+    status.send_replace(vec![absent("Attic"), absent("Desk")]);
+    host.wait_snap("both are listed", |s| s.peers.len() == 2)
         .await;
     host.clock.advance(hour);
     let both = host.wait_snap("both are named", |s| {
         s.messages[0].text.contains("reach Attic, Desk to")
     });
     let both = both.await.messages.remove(0);
-    assert_eq!((&both.id, both.revision), (&one.id, one.revision + 1));
+    host.replaced(&one, &both).await;
+    host.send(answer(&one, "run"));
+    host.wait_logged("came too late: run").await;
+    assert_eq!(host.snap().messages, std::slice::from_ref(&both));
 
-    status.send_replace(vec![peer("Attic", here), peer("Desk", here)]);
-    host.wait_snap("both are back", |s| {
-        s.peers.iter().all(|peer| peer.state == here)
-    })
-    .await;
+    status.send_replace(Vec::new());
+    host.wait_snap("none is listed", |s| s.peers.is_empty())
+        .await;
     host.send(answer(&both, "run"));
     let none = host.wait_snap("none is named", |s| {
-        s.messages[0].revision == both.revision + 1
+        s.messages.iter().any(|message| message.id != both.id)
     });
     let none = none.await.messages.remove(0);
     assert!(!none.text.contains("reach"), "{}", none.text);
+    host.replaced(&both, &none).await;
+
+    // What the first one said is true again, so it is that one I am asked.
+    status.send_replace(vec![absent("Attic")]);
+    host.wait_snap("one is listed", |s| s.peers.len() == 1)
+        .await;
+    host.send(answer(&none, "run"));
+    let again = host.wait_snap("the first question", |s| {
+        s.messages.iter().any(|message| message.id != none.id)
+    });
+    assert_eq!(again.await.messages, std::slice::from_ref(&one));
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 3, "{kept:?}");
     assert_eq!(host.store.runs().unwrap(), [], "I was not asked this");
-    host.send(answer(&none, "skip"));
+    host.send(answer(&one, "skip"));
     host.wait_snap("the question is closed", |s| s.messages.is_empty())
         .await;
     host.shutdown().await;
@@ -364,26 +425,25 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_does_not_ask_about_the_same_missed_run_twice() {
     let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let schedule = hourly_missed(&host, 1);
-    let question = asked(&mut host).await;
-    host.shutdown().await;
-    drop(host);
-
-    // This time it waits for another computer first, which can have run it: it takes the question
-    // back, and then asks it in the same place.
-    let absent = PeerStatus::new("absent");
-    let (_status, read) = watch::channel(vec![absent]);
-    let opts = Opts {
+    let (_status, read) = watch::channel(vec![PeerStatus::new("absent")]);
+    let opts = || Opts {
         hooks: EngineHooks {
-            sync_status: Some(read),
+            sync_status: Some(read.clone()),
             ..EngineHooks::default()
         },
         ..Opts::tuned(|o| {
             o.timing.scheduler.peer_startup_grace = FX.scheduling.peer_grace.grace;
         })
     };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    host.shutdown().await;
+    drop(host);
+
+    // It takes the question back while it checks its parts and waits for the other computer, and then
+    // asks it in the same place.
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts()).await;
     for open in [false, true] {
         let said = host.wait_event(
             |e| matches!(e, Event::MessageChanged(said) if said.open == open && said.id == question.id),
@@ -428,10 +488,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.timing.scheduler.peer_startup_grace = g.grace;
-    })
-    .unwrap();
+    let settings = settings::unhurried(|o| o.timing.scheduler.peer_startup_grace = g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
     let mut host = Host::ready(
@@ -497,7 +554,9 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert_eq!(question.conversation_id, schedule.conversation_id);
     assert!(question.text.starts_with("Many "), "{}", question.text);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    // The switch takes it back while it goes on, and it is then the same question.
     host.switch(RuntimeKind::Hermes).await;
+    assert_eq!(asked(&mut host).await, question);
     host.send(answer(&question, "run"));
     host.send(answer(&question, "run"));
     wait_until("the catch-up run completed", || {

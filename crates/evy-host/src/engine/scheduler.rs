@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use evy_contracts::record::ConversationBody;
+use evy_contracts::record::{ConversationBody, short_id};
 use evy_contracts::schedule::{
     Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
 };
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::recover_state::step_digest;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-use crate::api::{ScheduleRank, StoreName};
+use crate::api::{PeerStatus, ScheduleRank, StoreName};
 use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
@@ -37,26 +37,31 @@ pub(super) struct DueTurn {
     pub(super) turn: ScheduledTurn,
 }
 
-struct Election {
+pub(super) struct Election {
     /// Every peer acknowledged this host as the one that dispatches.
     elected: bool,
-    /// The startup grace is over and every connected peer has sent its offer.
-    caught_up: bool,
-    /// The earliest instant since which this host or a connected peer has been open.
-    open_since: i64,
+    /// This host is able, my other computers are connected or had the time to connect, and each
+    /// connected one has answered since: what it ran is in the store.
+    pub(super) answered: bool,
+    /// The names of my computers that had no part in it: none of them is connected.
+    pub(super) unreached: Vec<String>,
 }
 
 pub(super) struct Scheduler {
     pub(super) tick_at: Instant,
-    started: Instant,
     last_tick_ms: i64,
-    open_since_ms: i64,
+    /// Since when this host could run schedules. `None`: it is blocked. What came due before is
+    /// missed, and starts only when I say so.
+    able_since_ms: Option<i64>,
+    /// When it became able: a computer that is not connected has the grace from then on to connect.
+    able_at: Instant,
+    /// The generations of the offers made since it became able, from the oldest one that a
+    /// connected peer still echoes.
+    offers_since: Vec<String>,
     /// Per schedule version, the instant up to which every occurrence already has a run:
-    /// one cursor for occurrences missed before `open_since`, one for those due since.
+    /// one cursor for occurrences missed before `able_since_ms`, one for those due since.
     missed_from: HashMap<String, i64>,
     live_from: HashMap<String, i64>,
-    /// The `open_since` of the latest scan, which the live cursors were measured from.
-    live_since: i64,
     setup_retries: HashMap<Occurrence, (String, Instant)>,
     /// The schedule versions whose next time cannot be computed, each logged once.
     unplanned: HashSet<String>,
@@ -66,24 +71,31 @@ pub(super) struct Scheduler {
 
 impl Scheduler {
     pub(super) fn new(settings: &SchedulerSettings, clock: &Clock) -> Self {
-        let wall_time = clock.now_ms();
         Self {
             settings: settings.clone(),
             tick_at: clock.now(),
-            started: clock.now(),
-            last_tick_ms: wall_time,
-            open_since_ms: wall_time,
+            last_tick_ms: clock.now_ms(),
+            able_since_ms: None,
+            able_at: clock.now(),
+            offers_since: Vec::new(),
             missed_from: HashMap::new(),
             live_from: HashMap::new(),
-            live_since: wall_time,
             setup_retries: HashMap::new(),
             unplanned: HashSet::new(),
             offer: SchedulerOffer::default(),
         }
     }
 
-    /// The occurrences of `schedule` that have no run: those missed before `live_since`, at most
-    /// `missed_listed` of them, and those due since, which are looked for only `with_live`.
+    fn became_able(&mut self, clock: &Clock) {
+        self.able_since_ms = Some(clock.now_ms());
+        self.able_at = clock.now();
+        self.offers_since.clear();
+        self.live_from.clear();
+    }
+
+    /// The occurrences of `schedule` that have no run: those missed before `able_since_ms`, at most
+    /// `missed_listed` of them, and those due since, which are looked for only `with_live`. None
+    /// while this host is blocked.
     pub(super) fn due(
         &mut self,
         store: &Store,
@@ -91,7 +103,9 @@ impl Scheduler {
         now: i64,
         with_live: bool,
     ) -> Result<(Vec<Occurrence>, Vec<Occurrence>)> {
-        let since = self.live_since;
+        let Some(since) = self.able_since_ms else {
+            return Ok((Vec::new(), Vec::new()));
+        };
         let cursor = (self.missed_from.entry(schedule.version.clone()))
             .or_insert(schedule.effective_ms.saturating_sub(1));
         let until = now.min(since.saturating_sub(1));
@@ -152,11 +166,23 @@ impl Core {
         }
     }
 
+    /// Keeps since when this host could run schedules. Called after every input: a run that comes due
+    /// during a block shorter than a tick is missed too. A blocked host asks about no missed run.
+    pub(super) fn note_able(&mut self) {
+        if self.blocked().is_some() {
+            self.scheduler.able_since_ms = None;
+            self.keep_missed(&[]);
+        } else if self.scheduler.able_since_ms.is_none() {
+            self.scheduler.became_able(&self.clock);
+        }
+    }
+
     /// Whether this host could take a scheduled prompt now. A scheduled turn still preparing
     /// its session does not count against it: that turn is the one waiting to be claimed. My
     /// waiting messages go first.
     fn can_dispatch_schedules(&self) -> bool {
         self.blocked().is_none()
+            && self.scheduler.able_since_ms.is_some()
             && self.waiting.is_empty()
             && self
                 .turn
@@ -166,7 +192,10 @@ impl Core {
 
     /// The local and remote hosts make the same choice from their current live offers. Wait for
     /// peers to acknowledge that choice so a connection or restart cannot start both copies.
-    fn elect_scheduler(&mut self) -> Election {
+    ///
+    /// A peer's offer comes after every run it held when it made it. So once it echoes an offer made
+    /// since this host became able, the store has what it ran while this host was blocked.
+    pub(super) fn elect_scheduler(&mut self) -> Election {
         let peers = self
             .sync
             .as_ref()
@@ -178,15 +207,20 @@ impl Core {
                 .unwrap_or_default()
         });
         let (winner, standing) = scheduler_host(&peers, rank, &self.host_id);
+        let able_since = self.scheduler.able_since_ms;
+        let offers_since = &mut self.scheduler.offers_since;
         let offer = &mut self.scheduler.offer;
-        if offer.open_since_ms != self.scheduler.open_since_ms
+        if (able_since.is_some() && offers_since.is_empty())
             || offer.rank != rank
             || offer.selected_host.as_deref() != winner
         {
             offer.generation = new_id();
-            offer.open_since_ms = self.scheduler.open_since_ms;
             offer.rank = rank;
             offer.selected_host = winner.map(str::to_owned);
+            if let Some(since) = able_since {
+                offer.open_since_ms = since;
+                offers_since.push(offer.generation.clone());
+            }
         }
         offer.seen = peers
             .iter()
@@ -198,28 +232,30 @@ impl Core {
                     && peer.seen.get(&self.host_id) == Some(&offer.generation)
             })
         };
-        let grace_elapsed = self.snap.peers.is_empty()
-            || self.scheduler.started.elapsed() >= self.scheduler.settings.peer_startup_grace;
-        let caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
-        self.snap.schedule_rank = if caught_up || rank.is_none() {
+        let echoed = oldest_echoed(&peers, &self.host_id, offers_since);
+        if let Some(oldest) = echoed {
+            offers_since.drain(..oldest);
+        }
+        let able_for = (self.clock.now()).saturating_duration_since(self.scheduler.able_at);
+        let unreached = unreached(&self.snap.peers, &peers);
+        let grace_elapsed =
+            unreached.is_empty() || able_for >= self.scheduler.settings.peer_startup_grace;
+        let answered = able_since.is_some() && grace_elapsed && echoed.is_some();
+        self.snap.schedule_rank = if answered || rank.is_none() {
             standing
         } else {
             ScheduleRank::WaitingForPeers
         };
-        let elected = caught_up
+        let elected = answered
             && winner == Some(self.host_id.as_str())
             && peers.iter().all(|(_, offer)| agrees(offer));
         if let Some(sync) = &self.sync {
             sync.advertise_scheduler(offer.clone());
         }
-        let open_since = peers
-            .iter()
-            .filter_map(|(_, offer)| Some(offer.as_ref()?.open_since_ms))
-            .fold(self.scheduler.open_since_ms, i64::min);
         Election {
             elected,
-            caught_up,
-            open_since,
+            answered,
+            unreached,
         }
     }
 
@@ -227,10 +263,11 @@ impl Core {
     pub(super) fn tick_scheduler(&mut self) -> Option<DueTurn> {
         self.scheduler.tick_at = self.clock.now() + self.scheduler.settings.tick;
         let now = self.clock.now_ms();
-        if now.saturating_sub(self.scheduler.last_tick_ms)
-            > self.scheduler.settings.offline_gap.as_millis() as i64
+        let gap = now.saturating_sub(self.scheduler.last_tick_ms);
+        if gap > self.scheduler.settings.offline_gap.as_millis() as i64
+            && self.scheduler.able_since_ms.is_some()
         {
-            self.scheduler.open_since_ms = now;
+            self.scheduler.became_able(&self.clock);
         }
         self.scheduler.last_tick_ms = now;
         let election = self.elect_scheduler();
@@ -244,7 +281,6 @@ impl Core {
     }
 
     fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
-        let open_since = election.open_since;
         let schedules = self.store.schedules()?;
         // A host that is blocked made no offer in this tick, and so was not elected.
         let can_dispatch = election.elected && self.turn.is_none();
@@ -253,12 +289,8 @@ impl Core {
         } else {
             Vec::new()
         };
-        let wording = self.missed_wording();
+        let wording = self.missed_wording(&election.unreached);
         let scheduler = &mut self.scheduler;
-        if scheduler.live_since != open_since {
-            scheduler.live_since = open_since;
-            scheduler.live_from.clear();
-        }
         let current: HashSet<_> = schedules.iter().map(|s| s.version.as_str()).collect();
         scheduler
             .missed_from
@@ -273,9 +305,9 @@ impl Core {
             .unplanned
             .retain(|version| current.contains(version.as_str()));
 
-        // Election requires catch-up. Until then, discard stale questions without scanning runs.
-        if !election.caught_up {
-            self.ask_about_missed(Vec::new())?;
+        // A run that looks missed can be one that another computer has yet to tell of.
+        if !election.answered {
+            self.keep_missed(&[]);
             return Ok(None);
         }
         let mut questions = Vec::new();
@@ -382,13 +414,16 @@ impl Core {
     /// missed occurrence, so a long absence asks once: the latest is queued or skipped, and it
     /// takes the older ones with it.
     pub(super) fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
-        let Some(schedule) = self.store.schedule(schedule_id)? else {
+        let (Some(schedule), Some(since)) = (
+            self.store.schedule(schedule_id)?,
+            self.scheduler.able_since_ms,
+        ) else {
             return Ok(());
         };
         let now = self.clock.now_ms();
         let mut cursor = (self.scheduler.missed_from.get(version).copied())
             .unwrap_or(schedule.effective_ms.saturating_sub(1));
-        let until = now.min(self.scheduler.live_since.saturating_sub(1));
+        let until = now.min(since.saturating_sub(1));
         let mut missed = unrun(&self.store, &schedule, &mut cursor, until, usize::MAX)?;
         let Some(latest) = missed.pop() else {
             return Ok(());
@@ -592,6 +627,33 @@ fn scheduler_host<'a>(
     (winner, standing)
 }
 
+/// The names of the computers `listed` that are not among the `connected` ones. The list can be older
+/// than they are, so the state it has for each is not read.
+fn unreached(listed: &[PeerStatus], connected: &[(String, Option<SchedulerOffer>)]) -> Vec<String> {
+    (listed.iter())
+        .filter(|peer| connected.iter().all(|(id, _)| *id != peer.id))
+        .map(|peer| (peer.name.as_deref().unwrap_or_else(|| short_id(&peer.id))).to_owned())
+        .collect()
+}
+
+/// Which of the offers `made` by this host, oldest first, is the oldest that a connected peer echoes.
+/// `None`: a peer echoes none of them, so it has yet to answer.
+fn oldest_echoed(
+    peers: &[(String, Option<SchedulerOffer>)],
+    id: &str,
+    made: &[String],
+) -> Option<usize> {
+    peers
+        .iter()
+        .map(|(_, offer)| {
+            let echoed = offer.as_ref()?.seen.get(id)?;
+            made.iter().position(|generation| generation == echoed)
+        })
+        .try_fold(made.len().saturating_sub(1), |oldest, echoed| {
+            Some(oldest.min(echoed?))
+        })
+}
+
 /// The schedule's due occurrences in `(cursor, until]` that have no run yet, oldest first and
 /// at most `limit`. Moves `cursor` past the leading occurrences that already have one.
 fn unrun(
@@ -707,6 +769,32 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn an_offer_from_before_the_fix_answers_nothing() {
+        let me = "me";
+        let echo = |generation: &str| SchedulerOffer {
+            seen: BTreeMap::from([(me.to_owned(), generation.to_owned())]),
+            ..Default::default()
+        };
+        let made = ["fixed", "busy", "idle"].map(str::to_owned);
+        let answer = |offers: Vec<Option<SchedulerOffer>>| {
+            let peers: Vec<_> = (offers.into_iter().zip(["a", "b"]))
+                .map(|(offer, peer)| (peer.to_owned(), offer))
+                .collect();
+            oldest_echoed(&peers, me, &made)
+        };
+        assert_eq!(answer(vec![Some(echo("before"))]), None);
+        assert_eq!(answer(vec![Some(SchedulerOffer::default())]), None);
+        assert_eq!(answer(vec![None]), None, "it made no offer in this session");
+        assert_eq!(answer(vec![Some(echo("idle")), Some(echo("before"))]), None);
+        // An older offer made since is an answer: my own work does not take the question back.
+        assert_eq!(
+            answer(vec![Some(echo("idle")), Some(echo("busy"))]),
+            Some(1)
+        );
+        assert_eq!(answer(Vec::new()), Some(2), "nobody to ask");
     }
 
     #[test]

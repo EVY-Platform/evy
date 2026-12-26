@@ -9,7 +9,8 @@ async fn a_check_that_runs_out_of_time_is_failed() {
     for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
         let fixture = HostFixture::new();
         let (script, mut asks) = Script::holding(&[held]);
-        let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
+        let opts = limited(id, checked_by(&script));
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
         let mut slow = asks.of(held).await;
         host.clock.advance(limit(id));
         let snap = host.wait_broken(&[id]).await;
@@ -26,7 +27,8 @@ async fn a_check_that_runs_out_of_time_is_failed() {
 async fn a_late_server_is_checked_again_once_a_look_finds_it() {
     let fixture = HostFixture::new();
     let (script, mut asks) = Script::holding(&[Of::Server]);
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
+    let opts = limited(PartId::Ollama, checked_by(&script));
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
     let _late = asks.of(Of::Server).await;
     // The next look is due by then too, and finds the server.
     host.clock.advance(limit(PartId::Ollama));
