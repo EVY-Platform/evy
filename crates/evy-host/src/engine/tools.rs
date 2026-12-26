@@ -429,7 +429,13 @@ impl Core {
         self.note_mine_changed();
     }
 
-    pub(super) fn tools_saved(&self, saved: Result<()>) {
+    /// Saves what is known of the updates of `tool`.
+    pub(super) fn save_known(&self, tool: usize) {
+        let known = self.tools.entry(tool).known.clone();
+        self.tools_saved(self.store.save_tool_updates(&[known]));
+    }
+
+    fn tools_saved(&self, saved: Result<()>) {
         if let Err(e) = saved.context("saving what is known of the tools") {
             self.chat_store_said(Component::Engine, &e);
         }
@@ -477,8 +483,7 @@ impl Core {
             }
         }
         if action == ToolAction::Update {
-            let known = entry.known.clone();
-            self.tools_saved(self.store.save_tool_updates(&[known]));
+            self.save_known(tool);
         }
         if running.stops_model {
             self.model.resume();

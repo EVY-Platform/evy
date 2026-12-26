@@ -338,10 +338,15 @@ impl Tools {
         self.queue(Job::Try(kind));
     }
 
-    /// A pending update that could not be settled can be judged again.
+    /// A pending update that could not be settled can be judged again. One that waits to be settled is
+    /// judged.
     pub(super) fn judge_again(&mut self) {
-        for entry in &mut self.entries {
-            entry.judged = None;
+        for (tool, entry) in self.entries.iter_mut().enumerate() {
+            let settles =
+                |job: &Job| matches!(job, Job::Accept(of) | Job::PutBack(of, _) if *of == tool);
+            if !self.queue.iter().any(settles) {
+                entry.judged = None;
+            }
         }
     }
 
@@ -588,9 +593,15 @@ impl Entry {
         }
     }
 
-    /// EVY went back from the version `new`, for which `told` is what I read.
-    pub(super) fn went_back(&mut self, new: String, told: String) {
-        self.known.failed_version = Some(new);
+    /// EVY goes back from the version of its pending update, and does not bring it again by itself.
+    pub(super) fn goes_back(&mut self) {
+        let version = self.pending().map(|pending| pending.version.clone());
+        self.known.failed_version = version.or(self.known.failed_version.take());
+        self.known.failure = None;
+    }
+
+    /// EVY went back, for which `told` is what I read.
+    pub(super) fn went_back(&mut self, told: String) {
         self.known.failure = Some(told);
     }
 

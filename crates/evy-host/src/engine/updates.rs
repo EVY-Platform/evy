@@ -112,6 +112,9 @@ impl Core {
         self.begin_tool_job(Job::PutBack(tool, by), stops_runtime, false);
         let line = format!("going back from the update of {}", self.tools.label(tool));
         self.log.info(Component::Engine, line);
+        // Before anything changes: EVY can end before it knows how this ends.
+        self.tools.entry_mut(tool).goes_back();
+        self.save_known(tool);
         if stops_runtime {
             let conn = self.take_conn();
             self.stop(conn, self.kind, AfterStop::Update);
@@ -163,7 +166,7 @@ impl Core {
             Ok(back) => {
                 let line = if let Some(back) = back {
                     let text = back.message(&label);
-                    entry.went_back(back.new, text.clone());
+                    entry.went_back(text.clone());
                     told = Some(text.clone());
                     text
                 } else {
@@ -179,11 +182,8 @@ impl Core {
                 Err(failed)
             }
         };
-        let (name, known) = (
-            self.tools.all()[tool].name.clone(),
-            self.tools.entry(tool).known.clone(),
-        );
-        self.tools_saved(self.store.save_tool_updates(&[known]));
+        self.save_known(tool);
+        let name = self.tools.all()[tool].name.clone();
         if running.stops_runtime {
             match &result {
                 // The fix goes on from there: nothing starts on what may be half put back.

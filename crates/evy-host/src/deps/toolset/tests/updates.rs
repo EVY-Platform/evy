@@ -412,6 +412,46 @@ async fn a_version_that_could_not_be_put_back_is_put_back_at_the_next_look() {
     assert_eq!(kept(&computer, "hermes"), [false; 3]);
 }
 
+/// My Stop and the end of the host both cut it short, with some of the files back.
+#[tokio::test]
+async fn a_way_back_that_was_cut_short_is_taken_to_its_end() {
+    for asked_again in [false, true] {
+        let computer = Computer::new().await;
+        let waits = computer.path("waits");
+        let runs = format!(
+            "if [ -e '{}' ]; then {}fi\n{OLD_HERMES}",
+            waits.display(),
+            lines(&FX.waiting_installer)
+        );
+        put_hermes(&computer, &runs);
+        serve_hermes(&computer, "echo Hermes Agent v1.1.1");
+        update(&computer, "hermes").await.unwrap();
+        let its = pending(&computer, "hermes").await;
+        computer.make_fifo("go");
+        std::fs::write(&waits, "").unwrap();
+        let (hermes, quiet) = (computer.tool("hermes"), ProgressSink::discard());
+        tokio::select! {
+            ended = hermes.put_back(&its.id, &[], &quiet) => panic!("{ended:?}"),
+            // The earlier version is asked which one it is.
+            _ = computer.installer() => {}
+        }
+        std::fs::remove_file(&waits).unwrap();
+        let source = computer.path(&format!("{CHECKOUT}/source"));
+        std::fs::remove_file(&source).unwrap();
+
+        if asked_again {
+            hermes.accept(&its.id).await.unwrap();
+            let back = hermes.put_back(&its.id, &[], &quiet).await.unwrap();
+            let back = back.expect("it was not put back yet");
+            assert_eq!((back.new, back.old), ("1.1.1".into(), "1.1.0".into()));
+        }
+        let now = located(&computer, "hermes").await;
+        assert_eq!(now.version.as_deref(), Some("1.1.0"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "old\n");
+        assert_eq!(kept(&computer, "hermes"), [false; 3]);
+    }
+}
+
 #[tokio::test]
 async fn accepting_or_putting_back_twice_does_nothing() {
     let quiet = ProgressSink::discard();

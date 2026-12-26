@@ -98,9 +98,9 @@ impl Maintained for SystemTool {
     }
 
     async fn accept(&self, id: &str) -> Result<()> {
-        match self.kept_pending(id)? {
-            Some(_) => self.forget().await,
-            None => Ok(()),
+        match self.kept_pending(id)?.map(|(kept, _)| kept.state) {
+            Some(KeptState::Pending { .. }) => self.forget().await,
+            _ => Ok(()),
         }
     }
 
@@ -110,9 +110,14 @@ impl Maintained for SystemTool {
         needs: &[PathBuf],
         progress: &ProgressSink,
     ) -> Result<Option<WentBack>> {
-        let Some((kept, new)) = self.kept_pending(id)? else {
+        let Some((mut kept, new)) = self.kept_pending(id)? else {
             return Ok(None);
         };
+        // From here on whoever looks takes it to its end.
+        kept.state = KeptState::GoingBack {
+            version: new.clone(),
+        };
+        ownership::write(&self.kept_path(), &kept)?;
         self.prepare_work().await?;
         let back = self.go_back(kept, needs, progress).await;
         let cleared = self.clear_work().await;
@@ -321,6 +326,8 @@ impl SystemTool {
             KeptBy::Homebrew { versions, brew }
         } else {
             progress.report(&MESSAGES.keeping);
+            // One may be there of another copy, which has nothing to do with what is kept now.
+            remove_if_present(&self.kept_path())?;
             let places = self.filled(self.steps().keep())?;
             let (copied, folder) = (places.clone(), self.place.kept.clone());
             blocking("keeping a version", move || kept::keep(&copied, &folder)).await?;
@@ -429,7 +436,9 @@ impl SystemTool {
         };
         let version = match &kept.state {
             KeptState::Changing => None,
-            KeptState::Pending { version } => Some(version.clone()),
+            KeptState::Pending { version } | KeptState::GoingBack { version } => {
+                Some(version.clone())
+            }
             KeptState::Failed { version } => version.clone(),
         };
         let failed = Kept {
@@ -503,15 +512,15 @@ impl SystemTool {
         version.context("the earlier program says no version")
     }
 
-    /// Ends what a host that ended during an update left: it goes back, unless that failed before and
-    /// there is a copy that works since. A pending update stays, unless another version took the place
+    /// Ends what a host that ended during an update or the way back from one left: it goes back, unless that
+    /// failed before and there is a copy that works since. A pending update stays, unless another version took the place
     /// of the one it brought.
     pub(super) async fn recover(&self, needs: &[PathBuf]) -> Result<()> {
         let Some(kept) = ownership::read::<Kept>(&self.kept_path())? else {
             return self.clear_kept().await;
         };
         match &kept.state {
-            KeptState::Changing => {}
+            KeptState::Changing | KeptState::GoingBack { .. } => {}
             KeptState::Pending { version } => {
                 let env = self.environment(needs)?;
                 let there = self.version_of(&kept.program.program, &env).await;

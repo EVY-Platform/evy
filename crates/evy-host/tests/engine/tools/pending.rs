@@ -2,10 +2,12 @@
 //! earlier version is put back.
 
 use evy_contracts::messages::{EvyMessage, MessageKind};
+use evy_contracts::parts::{FixKind, REPAIR_TEXT};
 use evy_host::deps::provider::WentBack;
 use evy_host::runtime::fake::FakeOpen;
 
 use super::*;
+use crate::fixes::{failed, line, record};
 use crate::parts::limit;
 use crate::settings::limited;
 
@@ -102,6 +104,85 @@ async fn an_update_whose_hook_does_not_attach_is_put_back_once_and_names_both_ve
     host.wait_tool("pi-acp", newer).await;
     host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
+}
+
+/// A check for new versions that was in hand when Pi broke ends before its update is put back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_that_waits_to_be_put_back_outlives_a_check_for_new_versions() {
+    let computer = Computer::new();
+    let (pi, adapter) = (&computer.host.fakes.pi, computer.tool("pi-acp"));
+    let mut host = computer.start().await;
+    adapter.leave_pending(OLD, NEW, Source::Found);
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    let (gate, checks) = (adapter.hold_next_check(), adapter.checks());
+    host.send(Command::CheckTools);
+    wait_until("the next check", || adapter.checks() == checks + 1).await;
+    pi.end_check_as(&[FakeOpen::Die]);
+    host.send(Command::RestartRuntime);
+    let doing = &REPAIR_TEXT.fix.of(FixKind::PutBack).doing;
+    let doing = fill(doing, &[("name", "Pi")]);
+    host.wait_snap("the fix waits", |s| {
+        let progress = s.messages.iter().filter_map(|m| m.progress.as_ref());
+        progress.into_iter().any(|p| p.contains(&doing))
+    })
+    .await;
+    assert_eq!(adapter.settled(), []);
+    gate.notify_one();
+    let message = host.told(MessageKind::Fix).await;
+    assert_eq!(message.text, back_to_old("Pi's ACP adapter"));
+    assert_eq!(adapter.settled(), [put_back()]);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// EVY ends in the middle of the way back, so nothing told how it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_evy_was_going_back_from_is_not_brought_again() {
+    let computer = Computer::new();
+    let adapter = computer.tool("pi-acp");
+    computer.breaks_pi(1);
+    adapter.publish(NEW);
+    let _never = adapter.hold_next_put_back();
+    let mut host = computer.start().await;
+    host.first_check();
+    computer.settled("pi-acp").await;
+    host.kill().await;
+    drop(host);
+
+    let mut host = computer.start().await;
+    let snap = host.checked(Host::first_check).await;
+    assert_eq!(view_of(&snap).update, UpdateState::Available);
+    assert_eq!(view_of(&snap).activity, ToolActivity::Idle);
+    assert_eq!(adapter.updates(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_that_cannot_be_put_back_says_why() {
+    for works_after_all in [false, true] {
+        let computer = Computer::new();
+        let (pi, adapter) = (&computer.host.fakes.pi, computer.tool("pi-acp"));
+        computer.breaks_pi(if works_after_all { 1 } else { 2 });
+        adapter.publish(NEW);
+        adapter.fail_next_put_back("the disk is full");
+        let mut host = computer.start().await;
+        host.first_check();
+        if works_after_all {
+            // Nothing was put back, so EVY does not say that it was.
+            let message = host.told(MessageKind::Fix).await;
+            assert_eq!(message.text, "Pi works again.");
+        } else {
+            let told = host.offers(&["try_again"]).await;
+            let why = failed("the disk is full");
+            assert_eq!(record(&told)[2], line(FixKind::PutBack, &why));
+        }
+        let failure = view_of(&host.snap()).failure.unwrap();
+        let says = "Pi's ACP adapter doesn't work with EVY since its last update, and the earlier \
+                    version could not be put back: the disk is full.";
+        assert_eq!(failure, says);
+        assert_eq!(pi.starts(), 3, "as EVY started, on the update and after it");
+        host.shutdown().await;
+    }
 }
 
 fn view_of(snap: &HostSnapshot) -> ToolView {

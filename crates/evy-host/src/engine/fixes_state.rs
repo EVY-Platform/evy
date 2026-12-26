@@ -576,6 +576,7 @@ impl Mend {
         self.tried.clear();
         self.no_network = false;
         self.repeated = false;
+        self.did = None;
         self.other = None;
         self.state = State::Waiting;
     }
@@ -659,8 +660,11 @@ impl Mend {
     pub(super) fn told(&self, end: &End) -> String {
         let texts = &REPAIR_TEXT.fix;
         match end {
-            End::Ready(None) => capitalized(&self.named(&texts.works_again)),
             End::Ready(Some(FixKind::PutBack)) if let Some(did) = &self.did => did.clone(),
+            // Nothing was put back.
+            End::Ready(None | Some(FixKind::PutBack)) => {
+                capitalized(&self.named(&texts.works_again))
+            }
             End::Ready(Some(kind)) => {
                 let did = self.named(&self.words(Some(*kind)).did);
                 let name = capitalized(&self.name);

@@ -48,12 +48,13 @@ struct State {
     held: Option<Arc<Notify>>,
     on_update: Option<OnChange>,
     on_install: Option<OnChange>,
-    on_put_back: Option<OnChange>,
     /// With the copy that was there before.
     pending: Option<(Pending, Resolved)>,
     settled: Vec<FakeSettled>,
+    hold_put_back: Option<Arc<Notify>>,
     fail_put_back: Option<String>,
     newest_asked: usize,
+    hold_newest: Option<Arc<Notify>>,
     updates: usize,
     installs: usize,
     hold_install: Option<Arc<Notify>>,
@@ -108,11 +109,12 @@ impl FakeTool {
                 held: None,
                 on_update: None,
                 on_install: None,
-                on_put_back: None,
                 pending: None,
                 settled: Vec::new(),
+                hold_put_back: None,
                 fail_put_back: None,
                 newest_asked: 0,
+                hold_newest: None,
                 updates: 0,
                 installs: 0,
                 hold_install: None,
@@ -206,9 +208,12 @@ impl FakeTool {
         self.state().on_install = Some(Arc::new(f));
     }
 
-    /// Called as each version before an update is there again.
-    pub fn on_put_back(&self, f: impl Fn() + Send + Sync + 'static) {
-        self.state().on_put_back = Some(Arc::new(f));
+    /// The next version before an update is there again, and the way back goes on once the returned gate
+    /// is notified.
+    pub fn hold_next_put_back(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_put_back = Some(gate.clone());
+        gate
     }
 
     /// The next version before an update cannot be put back, for `why`.
@@ -236,6 +241,13 @@ impl FakeTool {
     /// How often its latest version was asked for.
     pub fn checks(&self) -> usize {
         self.state().newest_asked
+    }
+
+    /// The next answer to which version is the latest waits until the returned gate is notified.
+    pub fn hold_next_check(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_newest = Some(gate.clone());
+        gate
     }
 
     /// How often an update began.
@@ -328,9 +340,15 @@ impl Provider for FakeTool {
 #[async_trait]
 impl Maintained for FakeTool {
     async fn newest(&self) -> Result<String> {
-        let mut state = self.state();
-        state.newest_asked += 1;
-        (state.newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
+        let held = {
+            let mut state = self.state();
+            state.newest_asked += 1;
+            state.hold_newest.take()
+        };
+        if let Some(held) = held {
+            held.notified().await;
+        }
+        (self.state().newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
     }
 
     fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
@@ -396,7 +414,7 @@ impl Maintained for FakeTool {
         _needs: &[PathBuf],
         progress: &ProgressSink,
     ) -> Result<Option<WentBack>> {
-        let (back, on_put_back) = {
+        let (back, held) = {
             let mut state = self.state();
             let Some((pending, old)) = state.take_pending(id) else {
                 return Ok(None);
@@ -410,11 +428,11 @@ impl Maintained for FakeTool {
             };
             state.found = Some(old);
             state.settled.push(FakeSettled::PutBack(back.clone()));
-            (back, state.on_put_back.clone())
+            (back, state.hold_put_back.take())
         };
         progress.report("putting it back");
-        if let Some(on_put_back) = on_put_back {
-            on_put_back();
+        if let Some(held) = held {
+            held.notified().await;
         }
         Ok(Some(back))
     }

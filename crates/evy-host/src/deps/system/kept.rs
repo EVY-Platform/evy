@@ -26,9 +26,10 @@ pub(super) struct Kept {
 }
 
 impl Kept {
+    /// The update that nothing settled yet.
     pub(super) fn pending(&self) -> Option<Pending> {
         match &self.state {
-            KeptState::Pending { version } => Some(Pending {
+            KeptState::Pending { version } | KeptState::GoingBack { version } => Some(Pending {
                 id: self.id.clone(),
                 version: version.clone(),
             }),
@@ -45,6 +46,8 @@ pub(super) enum KeptState {
     Changing,
     /// `version` is there and passed the check of its spec. It is not judged yet.
     Pending { version: String },
+    /// It does not work, and the way back from it began. What is there may be of both versions.
+    GoingBack { version: String },
     /// The way back was tried and failed. The owner may repair the tool then. `version` is the one it
     /// was to go back from, when that one was there.
     Failed { version: Option<String> },
