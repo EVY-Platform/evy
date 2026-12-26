@@ -38,7 +38,7 @@ pub fn run(library: &Path, input: impl BufRead, output: impl Write) -> io::Resul
 
 fn serve<S: Scorer>(
     loaded: Result<Loaded<S>, LoadError>,
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
 ) -> io::Result<()> {
     let mut loaded = match loaded {
@@ -48,7 +48,10 @@ fn serve<S: Scorer>(
                 fault: e.fault(),
                 reason: e.to_string(),
             };
-            return say(&mut output, &failed);
+            say(&mut output, &failed)?;
+            // EVY ends it. One that exits by itself could be killed in the middle of that.
+            io::copy(&mut input, &mut io::sink())?;
+            return Ok(());
         }
     };
     say(&mut output, &Hello::Ready(loaded.parity.clone()))?;
@@ -122,10 +125,12 @@ mod tests {
 
     /// A missing library is the only fault that another library can end.
     #[test]
-    fn a_program_that_cannot_load_says_which_part_is_to_blame_and_ends() {
+    fn a_program_that_cannot_load_says_which_part_is_to_blame_and_waits_for_its_end() {
         let folder = tempfile::tempdir().unwrap();
         let mut output = Vec::new();
-        run(&folder.path().join("absent"), &b"[]\n"[..], &mut output).unwrap();
+        let mut input = &b"[]\n"[..];
+        run(&folder.path().join("absent"), &mut input, &mut output).unwrap();
+        assert!(input.is_empty(), "it ended before its input did");
         let said = lines(&output);
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(said[0]["failed"]["fault"], "library");
