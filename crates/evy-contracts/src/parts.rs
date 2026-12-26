@@ -322,6 +322,8 @@ pub struct ClassifierTexts {
     /// The packaged models do not verify, or do not score as they were exported.
     pub damaged: String,
     pub no_program: String,
+    /// The program is of another build than EVY.
+    pub other_build: String,
 }
 
 /// The status line while the parts are checked.

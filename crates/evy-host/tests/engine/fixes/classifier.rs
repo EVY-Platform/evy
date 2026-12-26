@@ -142,7 +142,7 @@ async fn a_damaged_library_is_downloaded_again() {
     host.shutdown().await;
 }
 
-/// Neither can a program that is not there: only another EVY has a good one.
+/// Neither can a program that is not there or is of another build: only another EVY has a good one.
 #[tokio::test]
 async fn a_damaged_bundle_ends_at_tell_me_and_nothing_is_started_or_downloaded() {
     let tool = library_tool();
@@ -151,10 +151,19 @@ async fn a_damaged_bundle_ends_at_tell_me_and_nothing_is_started_or_downloaded()
     let whole = damaged.opts(TIMING.timeout(), TIMING.timeout());
     let none = TestClassifier::AllFrom(absent.path().to_owned());
     std::fs::write(absent.path().join(file()), "never read").unwrap();
+    // The shell runs what stands where the library should be.
+    let stale = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/bin/sh", stale.path().join(PROGRAM)).unwrap();
+    let says = r#"echo start >> "$0.starts"
+        echo '{"ready":{"vectors":0,"max_drift":[]}}'
+        while read -r _; do :; done"#;
+    std::fs::write(stale.path().join(file()), says).unwrap();
+    let other = TestClassifier::AllFrom(stale.path().to_owned());
     let texts = &REPAIR_TEXT.classifier;
     for (classifier, why) in [
         (whole.classifier, &texts.damaged),
         (none, &texts.no_program),
+        (other, &texts.other_build),
     ] {
         let fixture = HostFixture::new();
         let opts = Opts {
@@ -171,6 +180,8 @@ async fn a_damaged_bundle_ends_at_tell_me_and_nothing_is_started_or_downloaded()
         host.shutdown().await;
     }
     assert_eq!(damaged.started().len(), 1);
+    let starts = stale.path().join(format!("{}.starts", file()));
+    assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
     assert_eq!(tool.installs(), 0);
 }
 

@@ -14,10 +14,26 @@ use crate::engine::policy::Prediction;
 
 /// The first line.
 #[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Hello {
+    #[serde(flatten)]
+    pub loaded: Loading,
+    /// [`bundle::digest`] of the build this program is of. EVY starts none of another build.
+    pub bundle: String,
+}
+
+/// Whether the models passed their checks.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Hello {
+pub(super) enum Loading {
     Ready(ParityReport),
     Failed { fault: Fault, reason: String },
+}
+
+impl Hello {
+    fn of(loaded: Loading) -> Hello {
+        let bundle = bundle::digest().to_owned();
+        Hello { loaded, bundle }
+    }
 }
 
 /// Each line in: a projected vector.
@@ -129,14 +145,15 @@ fn serve<S: Scorer>(
     let mut loaded = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
-            let failed = Hello::Failed {
+            let failed = Loading::Failed {
                 fault: e.fault(),
                 reason: e.to_string(),
             };
-            return say(&mut output, &failed);
+            return say(&mut output, &Hello::of(failed));
         }
     };
-    say(&mut output, &Hello::Ready(loaded.parity.clone()))?;
+    let ready = Loading::Ready(loaded.parity.clone());
+    say(&mut output, &Hello::of(ready))?;
     for line in input {
         // A line that is no question has no number to answer to, and ends the program.
         let Question { number, vector } = serde_json::from_str(&line?)?;
@@ -192,10 +209,8 @@ mod tests {
         serve(loaded, asked.join("\n").as_bytes().lines(), &mut output).unwrap_err();
         let said = lines(&output);
         assert_eq!(said.len(), 3, "{said:?}");
-        assert!(
-            matches!(serde_json::from_value(said[0].clone()), Ok(Hello::Ready(_))),
-            "{said:?}"
-        );
+        let hello = Hello::deserialize(&said[0]).unwrap();
+        assert!(matches!(hello.loaded, Loading::Ready(_)), "{said:?}");
         let [refused, scored] = [1, 2].map(|at| Reply::deserialize(&said[at]).unwrap());
         assert_eq!(refused.number, 7);
         assert!(refused.answer.is_err(), "{refused:?}");

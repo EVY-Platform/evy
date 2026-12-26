@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use super::bundle;
 use super::heads::Fault;
 use super::native::this_library;
-use super::serve::{Hello, Question, Reply};
+use super::serve::{Hello, Loading, Question, Reply};
 use super::{ParityReport, Score, verified};
 use crate::config::HostConfig;
 use crate::config::defaults::ClassifierSettings;
@@ -70,6 +70,8 @@ impl Unready {
 pub(crate) enum NotStarted {
     /// It is not beside EVY's own program.
     NoProgram(PathBuf),
+    /// It is of another build than EVY.
+    OtherBuild(PathBuf),
     /// It says that its models did not load.
     Refused { fault: Fault, reason: String },
     /// It said nothing for this long.
@@ -84,6 +86,13 @@ impl fmt::Display for NotStarted {
             NotStarted::NoProgram(path) => {
                 write!(f, "its program is missing: {}", path.display())
             }
+            NotStarted::OtherBuild(path) => {
+                write!(
+                    f,
+                    "its program and EVY are not of one build: {}",
+                    path.display()
+                )
+            }
             NotStarted::Refused { reason, .. } => f.write_str(reason),
             NotStarted::Late(limit) => write!(f, "it was not ready within {limit:?}"),
             NotStarted::Ended(e) => write!(f, "it did not start: {e}"),
@@ -96,6 +105,7 @@ impl From<NotStarted> for Unready {
         let reason = why.to_string();
         let cure = match why {
             NotStarted::NoProgram(_) => Cure::Update(REPAIR_TEXT.classifier.no_program.clone()),
+            NotStarted::OtherBuild(_) => Cure::Update(REPAIR_TEXT.classifier.other_build.clone()),
             NotStarted::Refused { fault, .. } => match fault {
                 Fault::Library => Cure::Library,
                 // The library was the pinned one by then.
@@ -274,8 +284,9 @@ impl Launch {
             .map_err(|_elapsed| NotStarted::Late(self.timeout))?
             .map_err(|e| NotStarted::Ended(format!("{e:#}")))?;
         match hello {
-            Hello::Ready(parity) => Ok((program, parity)),
-            Hello::Failed { fault, reason } => Err(NotStarted::Refused { fault, reason }),
+            None => Err(NotStarted::OtherBuild(self.program.clone())),
+            Some(Loading::Ready(parity)) => Ok((program, parity)),
+            Some(Loading::Failed { fault, reason }) => Err(NotStarted::Refused { fault, reason }),
         }
     }
 }
@@ -314,13 +325,18 @@ impl Program {
         })
     }
 
-    /// What it says first. One that failed ends by itself, which this waits for.
-    async fn hello(&mut self) -> Result<Hello> {
-        let hello = self.line().await?;
-        if let Hello::Failed { .. } = hello {
+    /// What it says first. `None`: it is of another build, so nothing else of the line is read. One that
+    /// failed ends by itself, which this waits for.
+    async fn hello(&mut self) -> Result<Option<Loading>> {
+        let said: serde_json::Value = self.line().await?;
+        if said["bundle"] != bundle::digest() {
+            return Ok(None);
+        }
+        let Hello { loaded, .. } = serde_json::from_value(said)?;
+        if let Loading::Failed { .. } = loaded {
             self.output.read_to_end(&mut Vec::new()).await?;
         }
-        Ok(hello)
+        Ok(Some(loaded))
     }
 
     /// Its answer to `vector`. After an error it is not to be asked again.

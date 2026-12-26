@@ -404,6 +404,12 @@ pub(super) fn embedded() -> Result<VerifiedBundle, LoadError> {
     verify_pinned(&packaged())
 }
 
+/// The digest of the bundle that [`embedded`] verifies, which tells one build of the classifier from
+/// another.
+pub(super) fn digest() -> &'static str {
+    &CONTRACT.manifest_sha256
+}
+
 /// Verify `files`, whose manifest must have the pinned digest: the manifest pins every model,
 /// threshold and margin in it.
 fn verify_pinned<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
