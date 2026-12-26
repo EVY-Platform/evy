@@ -41,7 +41,7 @@ VENV=$ROOT/training/permissions/artifacts/venv
 # Every check: its name, its group and what it needs. The check `a-b` is the function check_a_b.
 # The groups run beside each other: those of `quick` all at once, those of another one by one.
 #   python    share the training environment
-#   build     share Cargo's own target directory
+#   build     share Cargo's own target directory, and only check the code
 #   coverage  share target/llvm-cov-target, where the tests build instrumented
 #   ci        only CI and --only run them
 #   push      only scripts/pre-push.sh and --only run them (the live ones with --live), but CI repeats the
@@ -64,12 +64,12 @@ pi-hook          quick     npm node jq
 python-env       python
 python-tests     python    cargo jq @classifier
 clippy           build     cargo
-doctests         build     cargo
 shear            build     cargo-shear
 shipped          build     cargo
 docs             build     cargo
 tests-host       coverage  cargo-nextest @classifier
 tests-desktop    coverage  cargo-nextest
+doctests         coverage  cargo
 ignored-tests    coverage  cargo-nextest jq
 screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
@@ -143,23 +143,29 @@ check_tests_desktop() { run_tests evy-desktop; }
 # whole workspace each time, as the doctests and ignored-tests do, and builds it once.
 builds_workspace() { has tests-host && has tests-desktop; }
 
+# select_packages <package>...: sets `selection` to the options that build them.
+select_packages() {
+    local package
+    selection=(--workspace)
+    if builds_workspace; then return; fi
+    selection=()
+    for package in "$@"; do selection+=(-p "$package"); done
+}
+
 # run_tests <package>...
 run_tests() {
-    local package packages=() filter=""
-    for package in "$@"; do
-        packages+=(-p "$package")
-        filter="$filter${filter:+ | }package(=$package)"
-    done
-    if builds_workspace; then packages=(--workspace -E "$filter"); fi
-    cargo nextest run --locked --no-fail-fast "${packages[@]}"
+    local package selection
+    select_packages "$@"
+    for package in "$@"; do selection+=(-E "package(=$package)"); done
+    cargo nextest run --locked --no-fail-fast "${selection[@]}"
 }
 
 check_ignored_tests() { scripts/ignored-tests.sh; }
 # By the packages tests-desktop names: Cargo then uses the crates that check built.
 check_screenshots() {
-    local packages=(-p evy-desktop)
-    if builds_workspace; then packages=(--workspace); fi
-    cargo test --locked "${packages[@]}" --test screenshots
+    local selection
+    select_packages evy-desktop
+    cargo test --locked "${selection[@]}" --test screenshots
 }
 
 # Writes the report even when the floor fails.
