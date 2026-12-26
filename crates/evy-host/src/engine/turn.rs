@@ -194,7 +194,7 @@ pub(super) struct OpenFailed {
 
 impl OpenFailed {
     /// The ACP open itself failed.
-    fn open(error: anyhow::Error) -> OpenFailed {
+    pub(super) fn open(error: anyhow::Error) -> OpenFailed {
         let answered = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<crate::acp::AgentError>());
@@ -549,7 +549,7 @@ impl Core {
 
     /// The runtime would run a session EVY does not decide the steps of (`what`): it is
     /// stopped.
-    fn stop_not_attached(&mut self, what: &str) {
+    pub(super) fn stop_not_attached(&mut self, what: &str) {
         self.stop_runtime_itself(what, &TEXT.own_stops.not_attached);
     }
 

@@ -231,7 +231,8 @@ impl Core {
             format!("switch to {to} failed ({error}); going back to {from}"),
         );
         s.step = SwitchStep::RollBack;
-        s.error = Some(error);
+        s.error = Some(error.clone());
+        self.agent_failed(to, error);
         let start = AfterStop::Start {
             kind: from,
             reason: StartReason::RollBack,

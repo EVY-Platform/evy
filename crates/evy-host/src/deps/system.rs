@@ -567,6 +567,15 @@ fn package_version(program: &Path, path: &str, name: &str) -> Result<String> {
 impl Provider for SystemTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
         self.recover(needs).await?;
+        let found = self.observe(needs).await?;
+        if found.is_some() && self.installed()?.unfinished() {
+            // Whoever completed it, a later install may not take it for its own.
+            remove_if_present(&self.installed_path())?;
+        }
+        Ok(found)
+    }
+
+    async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
         let Some(found) = self.search(needs).await?.found else {
             return Ok(None);
         };
@@ -577,10 +586,7 @@ impl Provider for SystemTool {
             };
         }
         let installed = self.installed()?;
-        if installed.unfinished() {
-            // Whoever completed it, a later install may not take it for its own.
-            remove_if_present(&self.installed_path())?;
-        } else if installed.is(&found)? {
+        if !installed.unfinished() && installed.is(&found)? {
             let source = Source::InstalledByEvy;
             return Ok(Some(Resolved { source, ..found }));
         }

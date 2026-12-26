@@ -32,7 +32,7 @@ pub use engine::intent::benchmark as intent_benchmark;
 mod tests {
     use std::sync::LazyLock;
 
-    use crate::config::{defaults, limits, operational, timing};
+    use crate::config::{defaults, limits, operational, parts, timing};
 
     /// Loads and validates every resource this crate embeds, so a broken one fails here by name
     /// and not at the first start that happens to read it.
@@ -48,5 +48,6 @@ mod tests {
         LazyLock::force(&operational::PACKAGED);
         LazyLock::force(&timing::PACKAGED);
         LazyLock::force(&limits::PACKAGED);
+        LazyLock::force(&parts::PACKAGED);
     }
 }

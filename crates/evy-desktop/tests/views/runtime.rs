@@ -1,17 +1,19 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness, the
 //! classifier and missed runs.
 
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    ClassifierStatus, Command, MissedSchedule, ModelState, OtherModel, PromptRefusal, RuntimeState,
-    SwitchStatus, SwitchStep,
+    Command, MissedSchedule, ModelState, OtherModel, PromptRefusal, RuntimeState, SwitchStatus,
+    SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 
-use crate::harness::{click, composer_text, has, label, open_app, ready_snapshot};
+use crate::fixture::FX;
+use crate::harness::{Harness, click, composer_text, has, label, open_app, ready_snapshot};
 
 #[gpui::test]
 fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
@@ -128,40 +130,211 @@ fn a_different_agent_model_is_shown(cx: &mut TestAppContext) {
     }
 }
 
+fn status(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
+    app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
+        .to_string()
+}
+
+fn part(id: PartId, name: &str, health: PartHealth) -> PartStatus {
+    PartStatus {
+        id,
+        name: name.into(),
+        health,
+        step: None,
+        waits_for: None,
+        sub_checks: Vec::new(),
+        checked: None,
+    }
+}
+
+fn failed(reason: &str) -> PartHealth {
+    PartHealth::Failed {
+        reason: reason.into(),
+    }
+}
+
+/// `parts` as the engine tells of them: what holds the work back goes with them.
+fn have_parts(fx: &Harness, cx: &mut VisualTestContext, parts: Vec<PartStatus>) {
+    let those = |has: fn(&PartHealth) -> bool| -> Vec<PartStatus> {
+        let them = parts.iter().filter(|part| has(&part.health));
+        them.cloned().collect()
+    };
+    let broken = those(|health| matches!(health, PartHealth::Failed { .. }));
+    let checking = those(|health| *health == PartHealth::Checking);
+    let (blocked, refuses) = if !broken.is_empty() {
+        let blocked = Blocked::Failed { parts: broken };
+        (Some(blocked), Some(PromptRefusal::RuntimeFailed))
+    } else if !checking.is_empty() {
+        let blocked = Blocked::GettingReady { parts: checking };
+        (Some(blocked), Some(PromptRefusal::NotReady))
+    } else {
+        (None, None)
+    };
+    fx.set_snapshot(|s| {
+        s.parts = parts;
+        s.blocked = blocked;
+        s.refuses = refuses;
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_status_line_counts_the_checks_at_start(cx: &mut TestAppContext) {
+    let mut starting = ready_snapshot();
+    starting.blocked = Some(Blocked::GettingReady { parts: Vec::new() });
+    let (app, cx, fx) = open_app(cx, starting);
+    assert_eq!(status(&app, cx), "Getting ready…");
+    let parts = |ollama: PartHealth, pi: PartHealth| {
+        vec![
+            part(PartId::Sync, "sync", PartHealth::Ready),
+            part(PartId::Ollama, "Ollama", ollama),
+            part(PartId::Pi, "Pi", pi),
+        ]
+    };
+    let (ready, checking) = (PartHealth::Ready, PartHealth::Checking);
+    have_parts(&fx, cx, parts(checking.clone(), checking.clone()));
+    assert_eq!(status(&app, cx), "Getting ready · 1 of 3 checks passed");
+    have_parts(&fx, cx, parts(ready.clone(), checking));
+    assert_eq!(status(&app, cx), "Getting ready · 2 of 3 checks passed");
+    have_parts(&fx, cx, parts(ready.clone(), ready));
+    let model = ready_snapshot().model.model;
+    assert_eq!(status(&app, cx), format!("Ready · {model}"));
+}
+
+#[gpui::test]
+fn the_status_line_lists_each_part(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    let mut ollama = part(PartId::Ollama, "Ollama", PartHealth::Checking);
+    ollama.step = Some("downloading, 41%".into());
+    let mut model = part(PartId::LocalModel, "the model", PartHealth::Checking);
+    model.waits_for = Some(PartId::Ollama);
+    let parts = vec![
+        part(PartId::Sync, "sync", PartHealth::Ready),
+        ollama,
+        model,
+        part(PartId::Pi, "Pi", PartHealth::Checking),
+        part(PartId::Classifier, "the step checker", failed("no library")),
+    ];
+    have_parts(&fx, cx, parts);
+    assert!(!has(cx, "parts"));
+    click(cx, "status-line");
+    for (id, line) in [
+        (PartId::Sync, "Sync · Ready"),
+        (PartId::Ollama, "Ollama · Downloading, 41%"),
+        (PartId::LocalModel, "The model · Waiting for Ollama"),
+        (PartId::Pi, "Pi · Checking"),
+        (
+            PartId::Classifier,
+            "The step checker · Not working: no library",
+        ),
+    ] {
+        assert_eq!(
+            label(cx, &format!("part-{}", id.as_str())).as_deref(),
+            Some(line)
+        );
+    }
+    click(cx, "status-line");
+    assert!(!has(cx, "parts"));
+}
+
+#[gpui::test]
+fn a_failed_part_is_named_with_its_reason(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
+            .expect("a message is refused")
+    };
+    let pi = part(PartId::Pi, "Pi", failed("it did not answer in time"));
+    have_parts(&fx, cx, vec![pi.clone()]);
+    let pis = "Pi is not working: it did not answer in time";
+    assert_eq!(status(&app, cx), pis);
+    assert!(reason(&app, cx).starts_with("Pi stopped working. Restart it"));
+
+    let model = |health| part(PartId::LocalModel, "the model", health);
+    have_parts(&fx, cx, vec![model(failed("it is gone")), pi]);
+    let models = "The model is not working: it is gone";
+    assert_eq!(status(&app, cx), format!("{models}. {pis}"));
+    let why = reason(&app, cx);
+    assert!(
+        why.starts_with(&format!("{models}. Have it checked again")),
+        "{why}"
+    );
+
+    have_parts(&fx, cx, vec![model(PartHealth::Checking)]);
+    let why = reason(&app, cx);
+    assert!(why.contains("getting the model ready"), "{why}");
+}
+
+#[gpui::test]
+fn the_debug_panel_tells_of_each_part_and_has_it_checked_again(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    let mut model = part(PartId::LocalModel, "the model", PartHealth::Checking);
+    model.waits_for = Some(PartId::Ollama);
+    let parts = vec![
+        part(PartId::Ollama, "Ollama", failed("nothing answers")),
+        model,
+        part(PartId::Pi, "Pi", PartHealth::Ready),
+    ];
+    have_parts(&fx, cx, parts);
+    click(cx, "toggle-debug");
+    for (id, says) in [
+        ("ollama", "ollama failed: nothing answers"),
+        ("local_model", "local_model checking: waits for ollama"),
+        ("agent.pi", "agent.pi ready"),
+    ] {
+        let id = format!("debug-part-{id}");
+        assert_eq!(label(cx, &id).as_deref(), Some(says));
+    }
+    let to_end = gpui::ScrollDelta::Pixels(gpui::point(
+        gpui::px(FX.debug_scroll.x),
+        gpui::px(FX.debug_scroll.y),
+    ));
+    cx.update(|window, cx| window.scroll("debug-sections", to_end, cx));
+    click(cx, "check-ollama");
+    assert_eq!(fx.commands(), vec![Command::CheckPart(PartId::Ollama)]);
+}
+
 #[gpui::test]
 fn the_status_line_says_what_an_ollama_install_does(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let mut ollama = part(PartId::Ollama, "Ollama", PartHealth::Checking);
+    ollama.step = Some("installing".into());
+    have_parts(&fx, cx, vec![ollama]);
+    assert_eq!(status(&app, cx), "Getting ready · 0 of 1 checks passed");
+    click(cx, "status-line");
+    let line = label(cx, "part-ollama");
+    assert_eq!(line.as_deref(), Some("Ollama · Installing"));
+
+    have_parts(&fx, cx, Vec::new());
     fx.set_snapshot(|s| {
-        s.model.state = ModelState::Installing {
+        s.model.state = ModelState::Updating {
             step: "downloading".into(),
         };
+        s.blocked = Some(Blocked::Updating {
+            tool: "Ollama".into(),
+        });
     });
     cx.run_until_parked();
-    let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    assert!(
-        status.starts_with("Installing Ollama · downloading"),
-        "{status}"
-    );
+    assert_eq!(status(&app, cx), "Updating Ollama · downloading");
 }
 
 #[gpui::test]
 fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
-        app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
-            .to_string()
-    };
+    let name = "the part that checks each step";
+    let checker = |health| vec![part(PartId::Classifier, name, health)];
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
-    let why = "the step checker’s library is missing. Run `fetch` and start EVY again.";
-    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Failed(why.into()));
-    cx.run_until_parked();
-    assert_eq!(
-        status(&app, cx),
-        format!("EVY can’t check steps, so no task can use a tool: {why}")
-    );
-    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Ready);
-    cx.run_until_parked();
+    // The step checker gives its reason as whole sentences.
+    let why = "its library is missing. Run `fetch`. Start EVY again";
+    have_parts(&fx, cx, checker(failed(&format!("{why}."))));
+    let trouble = format!("The part that checks each step is not working: {why}");
+    assert_eq!(status(&app, cx), trouble);
+    let refused = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+    let refused = refused.expect("a message is refused");
+    // Its reason ends with what to do: a check from the debug panel does not bring it back.
+    assert_eq!(refused, format!("{trouble}."));
+    have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
 }
 

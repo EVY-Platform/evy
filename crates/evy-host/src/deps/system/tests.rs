@@ -1,3 +1,4 @@
+mod observes;
 mod updates;
 
 use std::sync::atomic::Ordering;

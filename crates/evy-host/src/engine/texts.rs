@@ -109,7 +109,6 @@ pub(super) struct TurnErrors {
 pub(super) struct Unchecked {
     pub score: String,
     pub score_in_time: String,
-    pub any_score: String,
     pub inputs: String,
     pub page: String,
     pub page_in_time: String,
@@ -119,8 +118,12 @@ pub(super) struct Unchecked {
     pub request_unanswered: String,
     /// The model's address is not this computer's, so it was not asked.
     pub request_not_asked: String,
-    /// Why no step can be checked any more, with `{reason}`.
+    /// `{why}`: the parts that are not ready.
+    pub blocked: String,
+    /// Why the classifier failed during a task, with `{reason}`.
     pub failed_twice: String,
+    /// Why no step can be checked, for `{reason}`, and what I can do about it.
+    pub no_checker: String,
 }
 
 /// Why EVY stopped a runtime itself.

@@ -46,6 +46,7 @@ async fn restart(host: &mut Host, kind: RuntimeKind) {
     host.wait_snap("restarted", |s| {
         s.runtime.kind == kind
             && s.runtime.state == RuntimeState::Ready
+            && s.blocked.is_none()
             && s.runtime.started_at_ms.is_some()
             && s.runtime.started_at_ms != before
     })
@@ -354,7 +355,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     assert_eq!(fixture.fakes.pi.starts(), starts);
     gate.notify_one();
     host.wait_snap("restarted after the stop", |s| {
-        s.runtime.state == RuntimeState::Ready
+        s.runtime.state == RuntimeState::Ready && s.blocked.is_none()
     })
     .await;
     assert_eq!(fixture.fakes.pi.starts(), starts + 1);

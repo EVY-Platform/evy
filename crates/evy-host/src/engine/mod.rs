@@ -13,11 +13,15 @@
 mod admission;
 mod approval;
 pub(crate) mod audit;
+mod check_session;
+mod checks;
 mod classifier;
 mod clock;
 mod data_folder;
 pub(crate) mod facts;
 pub(crate) mod grants;
+mod health;
+mod health_state;
 mod history;
 mod hooks;
 pub(crate) mod intent;
@@ -49,6 +53,7 @@ mod turn_state;
 mod waiting;
 mod waiting_state;
 
+pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
@@ -107,7 +112,7 @@ pub(crate) fn force_contracts() {
     LazyLock::force(&intent::contract::PAGE_SUBJECT);
     LazyLock::force(&intent::steer::STEER);
     LazyLock::force(&facts::contract::TOOL_FACTS);
-    LazyLock::force(&TEXT);
+    LazyLock::force(&texts::TEXT);
     classifier::force_contracts();
 }
 
@@ -119,7 +124,6 @@ use scheduler::Scheduler;
 use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Preparation, Runtime, StartReason};
 use switch_state::Switch;
-use texts::TEXT;
 use tools_state::{ToolMsg, Tools};
 use turn::{SessionReady, Turn};
 use waiting_state::WaitingLine;
@@ -150,6 +154,7 @@ enum TaskMsg {
         op: u64,
     },
     Tools(ToolMsg),
+    Health(health_state::HealthMsg),
     /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
     Programs,
     Started {
@@ -311,6 +316,7 @@ pub(crate) struct Core {
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tools: Tools,
+    health: health_state::Health,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
@@ -339,6 +345,7 @@ impl Core {
                 break Exit::Shutdown;
             }
             self.reap_tasks();
+            self.run_checks();
             self.publish();
             let input = self.next_input().await;
             // A question whose deadline passed is retired before any input can answer it.
@@ -516,6 +523,7 @@ impl Core {
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
             Command::CheckTools => self.tools.ask_check(),
+            Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
             Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
@@ -542,6 +550,7 @@ impl Core {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
+            TaskMsg::Health(msg) => self.on_health(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
@@ -601,6 +610,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
+        self.end_checks(now);
         (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing
             && deadline <= now
@@ -621,6 +631,7 @@ impl Core {
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());
+        let checks = self.health.deadline();
         let question = self.turn.as_ref().and_then(|t| t.approvals.deadline());
         [
             self.attach_deadline(),
@@ -630,6 +641,7 @@ impl Core {
             question,
             Some(self.scheduler.tick_at),
             self.tools.check_at,
+            self.closing.is_none().then_some(checks),
         ]
         .into_iter()
         .flatten()
@@ -705,7 +717,8 @@ impl Core {
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
-        self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
+        self.snap.parts = self.part_health();
+        self.show_blocked();
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

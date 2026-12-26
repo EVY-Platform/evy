@@ -32,7 +32,7 @@ impl Rig {
         let dir = tempfile::tempdir().unwrap();
         let agent = env!("CARGO_BIN_EXE_evy-fake-agent");
         let adapter = FakeAdapter::new(RuntimeKind::Pi, dir.path(), agent);
-        adapter.skip_attach();
+        adapter.skip_check_attach();
         adapter.set_steering(steering);
         let (log, logs) = LogSink::channel();
         let started = adapter.start(log, HookEndpoint::new("", "")).await.unwrap();

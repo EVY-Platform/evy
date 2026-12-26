@@ -1,0 +1,666 @@
+//! Whether each part EVY needs works, and what holds back everything that goes out to an agent.
+//!
+//! Health is worked out each time it is asked for, from what the part's owner reports ([`Runtime`],
+//! [`ModelState`], [`ClassifierStatus`]) and from the part's last full check, which is kept with
+//! what it was asked for ([`Subject`]). [`Core::run_checks`] is called after every input: it drops
+//! the checks of what is gone and starts those that nothing holds up. Each runs in a task, inside its
+//! own limit, so none holds up the loop or another check.
+//!
+//! [`Core::blocked`] is the one answer to whether work may go out. It only reads.
+
+use evy_contracts::fill;
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT};
+use evy_contracts::runtime_names::RuntimeKind;
+use tokio::time::Instant;
+
+use super::checks::Checked;
+use super::health_state::{Asker, FullCheck, HealthMsg, Run, Subject};
+use super::switch_state::Held;
+use super::texts::TEXT;
+use super::turn_state::AbortOnDrop;
+use super::{AfterStop, Core, Runtime, TaskMsg};
+use crate::api::{ClassifierStatus, Event, ModelState, SwitchStep};
+use crate::config::Component;
+use crate::config::defaults::MODEL;
+use crate::config::parts::{self, Check, Limit, Part, Required};
+use crate::model::check::{ModelFault, ModelTarget};
+
+/// The health of a part, with what is done for it now.
+struct Found {
+    health: PartHealth,
+    step: Option<String>,
+    waits_for: Option<PartId>,
+}
+
+impl Found {
+    fn of(health: PartHealth) -> Found {
+        Found {
+            health,
+            step: None,
+            waits_for: None,
+        }
+    }
+
+    fn checking() -> Found {
+        Found::of(PartHealth::Checking)
+    }
+
+    fn failed(reason: impl Into<String>) -> Found {
+        let reason = reason.into();
+        Found::of(PartHealth::Failed { reason })
+    }
+
+    fn step(step: impl Into<String>) -> Found {
+        Found {
+            step: Some(step.into()),
+            ..Found::checking()
+        }
+    }
+
+    fn waiting_for(part: PartId) -> Found {
+        Found {
+            waits_for: Some(part),
+            ..Found::checking()
+        }
+    }
+}
+
+/// The model manager is done with the server itself, one way or the other.
+fn server_settled(state: &ModelState) -> bool {
+    match state {
+        ModelState::Pulling { .. } | ModelState::Ready | ModelState::Failed(_) => true,
+        ModelState::Checking
+        | ModelState::Installing { .. }
+        | ModelState::Updating { .. }
+        | ModelState::Starting => false,
+    }
+}
+
+fn gave_up(state: &ModelState) -> bool {
+    matches!(state, ModelState::Failed(_))
+}
+
+fn pulling(completed: Option<u64>, total: Option<u64>) -> String {
+    let steps = &REPAIR_TEXT.steps;
+    match completed.zip(total) {
+        Some((completed, total)) if total > 0 => {
+            let percent = (completed.min(total) * 100 / total).to_string();
+            fill(&steps.downloading_part, &[("percent", &percent)])
+        }
+        _ => steps.downloading.clone(),
+    }
+}
+
+impl Core {
+    fn is_required(&self, part: &Part) -> bool {
+        match part.required {
+            Required::Always => true,
+            Required::AgentInUse => part.id == PartId::agent(self.kind),
+            Required::ModelOnThisComputer => self.snap.model.local,
+        }
+    }
+
+    fn required_parts(&self) -> impl Iterator<Item = &'static Part> {
+        (parts::packaged().iter()).filter(|part| self.is_required(part))
+    }
+
+    /// Every part that is required now, in the order of the list.
+    pub(super) fn part_health(&self) -> Vec<PartStatus> {
+        self.required_parts()
+            .map(|part| self.status_of(part))
+            .collect()
+    }
+
+    fn status_of(&self, part: &Part) -> PartStatus {
+        let Found {
+            health,
+            step,
+            waits_for,
+        } = self.found(part);
+        let subject = self.subject(part);
+        let check = (subject.as_ref()).and_then(|subject| self.health.of(subject));
+        PartStatus {
+            id: part.id,
+            name: part.name.clone(),
+            health,
+            step,
+            waits_for,
+            sub_checks: check.map_or_default(|check| check.sub_checks.clone()),
+            checked: (subject.as_ref())
+                .filter(|_| check.is_some_and(|check| check.last.is_some()))
+                .map(|subject| self.asked_for(subject)),
+        }
+    }
+
+    /// The first part `part` needs that is not ready.
+    fn waits_for(&self, part: &Part) -> Option<PartId> {
+        let needed = |other: &&Part| part.needs.contains(&other.id);
+        self.required_parts()
+            .filter(needed)
+            .find(|other| self.found(other).health != PartHealth::Ready)
+            .map(|other| other.id)
+    }
+
+    fn found(&self, part: &Part) -> Found {
+        if let Some(need) = self.waits_for(part) {
+            return Found::waiting_for(need);
+        }
+        match part.full.check {
+            // A part that does not open stops the start, and one that fails later stops EVY.
+            Check::Start => Found::of(PartHealth::Ready),
+            Check::Classifier => match &self.snap.classifier {
+                ClassifierStatus::Starting => Found::checking(),
+                ClassifierStatus::Ready => Found::of(PartHealth::Ready),
+                ClassifierStatus::Failed(reason) => Found::failed(reason),
+            },
+            Check::Ollama => self.server_found(part),
+            Check::Model => self.model_found(part),
+            Check::AgentSession => self.agent_found(part),
+        }
+    }
+
+    /// What the last full check of `part` says.
+    fn last_check(&self, part: &Part) -> Found {
+        let subject = self.subject(part);
+        let check = subject.and_then(|subject| self.health.of(&subject));
+        match check.and_then(|check| check.last.as_ref()) {
+            None => Found::checking(),
+            Some(Ok(())) => Found::of(PartHealth::Ready),
+            Some(Err(reason)) => Found::failed(reason),
+        }
+    }
+
+    fn server_found(&self, part: &Part) -> Found {
+        if let Some(failure) = self.tools.look_failure(|tool| tool.serves_model) {
+            return Found::failed(failure);
+        }
+        match &self.snap.model.state {
+            ModelState::Checking | ModelState::Starting => Found::checking(),
+            ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
+            ModelState::Pulling { .. } | ModelState::Ready => self.last_check(part),
+            // Its manager says more than that nothing answers.
+            ModelState::Failed(why) => {
+                let found = self.last_check(part);
+                if matches!(found.health, PartHealth::Failed { .. }) {
+                    Found::failed(why)
+                } else {
+                    found
+                }
+            }
+        }
+    }
+
+    fn model_found(&self, part: &Part) -> Found {
+        match &self.snap.model.state {
+            ModelState::Checking | ModelState::Starting => Found::checking(),
+            ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
+            ModelState::Pulling {
+                completed, total, ..
+            } => Found::step(pulling(*completed, *total)),
+            // Its server is not at fault: that is a part of its own, or on another computer.
+            ModelState::Failed(why) => Found::failed(why),
+            ModelState::Ready => self.last_check(part),
+        }
+    }
+
+    fn agent_found(&self, part: &Part) -> Found {
+        match &self.runtime {
+            Runtime::Failed { error } => return Found::failed(error),
+            Runtime::Stopping {
+                then: AfterStop::Fail { why },
+                ..
+            } => {
+                let stopping = &TEXT.runtime_stops.stopping;
+                return Found::failed(self.stopped_text(why, stopping));
+            }
+            Runtime::Starting { step: Some(s), .. } => return Found::step(s),
+            // A stop of EVY's own is always followed by a start, or by the end of EVY.
+            Runtime::Stopped
+            | Runtime::Stopping { .. }
+            | Runtime::Starting { .. }
+            | Runtime::Backoff { .. } => return Found::checking(),
+            Runtime::Running(_) => {}
+        }
+        let kind = self.kind;
+        if let Some(failure) = (self.tools).look_failure(|tool| tool.runtimes.contains(&kind)) {
+            return Found::failed(failure);
+        }
+        let agent = self.last_check(part);
+        // Its session is an open like a turn's: no turn starts meanwhile.
+        let opening = (self.subject(part)).is_some_and(|subject| {
+            self.health
+                .of(&subject)
+                .is_some_and(|c| c.running.is_some())
+        });
+        if agent.health != PartHealth::Ready {
+            return agent;
+        }
+        if opening {
+            return Found::checking();
+        }
+        let Some(target) = self.agents_target() else {
+            return agent;
+        };
+        if let Some(server) = self.server_awaited_by(&target) {
+            return Found::waiting_for(server);
+        }
+        let subject = self.agents_model(target.clone());
+        let check = subject.and_then(|subject| self.health.of(&subject));
+        match check.and_then(|check| check.last.as_ref()) {
+            None => Found::checking(),
+            Some(Ok(())) => agent,
+            Some(Err(reason)) => {
+                let values = [("model", &*target.model), ("reason", reason)];
+                Found::failed(fill(&REPAIR_TEXT.reasons.agents_model, &values))
+            }
+        }
+    }
+
+    /// What the full check of `part` would be of, as things are. `None`: there is nothing to check
+    /// yet, or its owner says how it is.
+    fn subject(&self, part: &Part) -> Option<Subject> {
+        let state = &self.snap.model.state;
+        match part.full.check {
+            Check::Start | Check::Classifier => None,
+            Check::Ollama => server_settled(state).then_some(Subject::Server {
+                gave_up: gave_up(state),
+            }),
+            Check::Model => (*state == ModelState::Ready).then_some(Subject::EvysModel),
+            Check::AgentSession => {
+                self.conn()?;
+                Some(Subject::Agent(self.launched.as_ref()?.number))
+            }
+        }
+    }
+
+    /// Everything there is to check now, with its part.
+    fn subjects(&self) -> Vec<(&'static Part, Subject)> {
+        let mut all = Vec::new();
+        for part in self.required_parts() {
+            if self.waits_for(part).is_some() {
+                continue;
+            }
+            all.extend(self.subject(part).map(|subject| (part, subject)));
+            if part.full.check == Check::AgentSession
+                && let Some(target) = self.agents_target()
+                && self.server_awaited_by(&target).is_none()
+            {
+                let model = self.agents_model(target);
+                all.extend(model.map(|subject| (part, subject)));
+            }
+        }
+        all
+    }
+
+    /// The server EVY manages, when `target` is on it and it is not ready.
+    fn server_awaited_by(&self, target: &ModelTarget) -> Option<PartId> {
+        if !self.is_on_evys_server(target) {
+            return None;
+        }
+        self.required_parts()
+            .find(|part| part.full.check == Check::Ollama)
+            .filter(|part| self.found(part).health != PartHealth::Ready)
+            .map(|part| part.id)
+    }
+
+    fn evys_target(&self) -> ModelTarget {
+        let model = self.config.settings.model();
+        ModelTarget {
+            address: model.ollama().base(),
+            model: model.id().to_owned(),
+            context: model.ollama_context(),
+        }
+    }
+
+    fn is_on_evys_server(&self, target: &ModelTarget) -> bool {
+        target.address == self.config.settings.model().ollama().base()
+    }
+
+    /// The model the running agent's profile names, when it is another than EVY's: with the same
+    /// address, model and context, one check serves both. A provider EVY did not write has a key
+    /// that only the agent knows, so EVY cannot ask its model anything.
+    fn agents_target(&self) -> Option<ModelTarget> {
+        let other = self.snap.runtime.other_model.as_ref()?;
+        let (agents, evys) = (&other.agents, &other.evys);
+        let address = agents.address.as_deref()?;
+        if agents.provider != evys.provider {
+            return None;
+        }
+        let address = address.trim_end_matches('/');
+        let api = MODEL.runtime_api_path.trim_end_matches('/');
+        let server = address.strip_suffix(api).unwrap_or(address);
+        let ours = self.evys_target();
+        let target = ModelTarget {
+            address: server.to_owned(),
+            model: agents.model.clone(),
+            context: agents.context.unwrap_or(ours.context),
+        };
+        (target != ours).then_some(target)
+    }
+
+    fn agents_model(&self, target: ModelTarget) -> Option<Subject> {
+        self.conn()?;
+        Some(Subject::AgentsModel {
+            launch: self.launched.as_ref()?.number,
+            gave_up: self.is_on_evys_server(&target) && gave_up(&self.snap.model.state),
+            target,
+        })
+    }
+
+    /// What is asked of `subject`, as it is there now.
+    pub(super) fn as_checked(&self, subject: &Subject) -> Checked {
+        match subject {
+            Subject::Server { .. } => Checked::Server {
+                address: self.snap.model.endpoint.clone(),
+                program: self.tools.server_program().map(|p| p.program.clone()),
+            },
+            Subject::EvysModel => Checked::Model(self.evys_target()),
+            Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
+            Subject::Agent(_) => {
+                let programs = self.adapter(self.kind).programs();
+                Checked::Agent {
+                    programs: programs.into_iter().map(|p| p.program).collect(),
+                }
+            }
+        }
+    }
+
+    /// `subject` in words, for the debug panel.
+    fn asked_for(&self, subject: &Subject) -> String {
+        match subject {
+            Subject::Server { .. } => {
+                let version = self.snap.model.version.as_deref().unwrap_or_default();
+                format!("{} {version}", self.snap.model.endpoint)
+            }
+            Subject::EvysModel => said(&self.evys_target()),
+            Subject::AgentsModel { target, .. } => said(target),
+            Subject::Agent(launch) => match &self.snap.runtime.agent {
+                Some(agent) => format!("{} {}, launch {launch}", agent.name, agent.version),
+                None => format!("launch {launch}"),
+            },
+        }
+    }
+
+    /// Drops the checks of what is gone and starts the ones that nothing holds up. Called after
+    /// every input.
+    pub(super) fn run_checks(&mut self) {
+        if self.closing.is_some() {
+            return;
+        }
+        loop {
+            let subjects = self.subjects();
+            let all: Vec<Subject> = (subjects.iter()).map(|(_, s)| s.clone()).collect();
+            self.health.keep(&all);
+            let next = (subjects.into_iter()).find(|(_, subject)| self.may_check(subject));
+            let Some((part, subject)) = next else {
+                break;
+            };
+            self.start_check(part, &subject);
+        }
+        self.note_agent();
+        self.answer_askers();
+    }
+
+    /// A check of a model or an agent waits for the turn's end, since both answer one question at a
+    /// time.
+    fn may_check(&self, subject: &Subject) -> bool {
+        let Some(check) = self.health.of(subject) else {
+            return false;
+        };
+        check.wanted
+            && check.running.is_none()
+            && match subject {
+                Subject::Server { .. } => true,
+                Subject::Agent(_) => self.turn.is_none(),
+                Subject::EvysModel | Subject::AgentsModel { .. } => {
+                    self.turn.is_none() && !self.health.asks_a_model()
+                }
+            }
+    }
+
+    fn start_check(&mut self, part: &Part, subject: &Subject) {
+        let op = self.next_op();
+        let limit = Limit::total(&part.full.limit, &self.config.settings);
+        let (checks, of) = (self.health.checks.clone(), self.as_checked(subject));
+        let answer = {
+            let subject = subject.clone();
+            move |result| {
+                TaskMsg::Health(HealthMsg::Checked {
+                    op,
+                    subject,
+                    result,
+                })
+            }
+        };
+        let panicked = answer.clone();
+        let task = if let Subject::Agent(launch) = *subject {
+            self.open_check_session(op, launch)
+        } else {
+            self.spawn_task(async move { answer(checks.check(&of).await) }, |panic| {
+                panicked(Err(ModelFault::Refused(panic).into()))
+            })
+        };
+        let until = self.clock.now() + limit;
+        if let Some(check) = self.health.of_mut(subject) {
+            check.wanted = false;
+            check.running = Some(Run {
+                op,
+                until,
+                attaching: None,
+                _task: AbortOnDrop(task),
+            });
+        }
+    }
+
+    pub(super) fn on_health(&mut self, msg: HealthMsg) {
+        match msg {
+            HealthMsg::Looked {
+                op,
+                subject,
+                result,
+            } => {
+                if let Some(check) = self.health.of_mut(&subject) {
+                    check.looked(op, result.map_err(|fault| fault.reason()));
+                }
+            }
+            HealthMsg::Checked {
+                op,
+                subject,
+                result,
+            } => {
+                if let Some(check) = self.health.running(&subject, op) {
+                    check.end(result);
+                }
+            }
+            HealthMsg::Opened { op, launch, result } => self.on_check_opened(op, launch, *result),
+        }
+    }
+
+    /// Fails the checks that ran out of time, and looks at each part that was checked when a look
+    /// is due.
+    pub(super) fn end_checks(&mut self, now: Instant) {
+        for subject in self.health.overdue(now) {
+            if matches!(subject, Subject::Agent(_)) {
+                self.agent_overdue(&subject);
+            } else if let Some(check) = self.health.of_mut(&subject) {
+                check.end(Err(ModelFault::Late.into()));
+            }
+        }
+        if self.health.look_at > now {
+            return;
+        }
+        self.health.look_at = now + self.config.settings.model().timing().poll_interval;
+        for (part, subject) in self.subjects() {
+            self.look_at_part(part, subject);
+        }
+    }
+
+    fn agent_overdue(&mut self, subject: &Subject) {
+        let run = (self.health.of(subject)).and_then(|check| check.running.as_ref());
+        if run.is_some_and(|run| run.attaching.is_some()) {
+            let why = format!("{}'s hook did not attach the session in time", self.kind);
+            return self.stop_not_attached(&why);
+        }
+        self.end_check_session(subject, ModelFault::Late.into());
+    }
+
+    fn look_at_part(&mut self, part: &Part, subject: Subject) {
+        // The models an agent names have no look of their own: the part's is of its programs.
+        let own = self.subject(part).as_ref() == Some(&subject);
+        let Some(quick) = part.quick.as_ref().filter(|_| own) else {
+            return;
+        };
+        let (checks, of) = (self.health.checks.clone(), self.as_checked(&subject));
+        let op = self.next_op();
+        let Some(check) = (self.health.of_mut(&subject))
+            .filter(|check| check.last.is_some() && !check.is_due() && check.looking.is_none())
+        else {
+            return;
+        };
+        check.looking = Some(op);
+        let limit = Limit::total(&quick.limit, &self.config.settings);
+        let answer = move |result| {
+            TaskMsg::Health(HealthMsg::Looked {
+                op,
+                subject,
+                result,
+            })
+        };
+        let panicked = answer.clone();
+        self.spawn_task(
+            async move {
+                let looked = tokio::time::timeout(limit, checks.look(&of)).await;
+                answer(looked.unwrap_or(Err(ModelFault::Late.into())))
+            },
+            |panic| panicked(Err(ModelFault::Refused(panic).into())),
+        );
+    }
+
+    /// Runs the full check of `part` for what is there now, also when the part is ready. Whoever
+    /// asks while it runs gets the result of that check.
+    pub(super) fn request_full_check(&mut self, part: PartId, asker: Asker) {
+        let known = self.required_parts().any(|required| required.id == part);
+        if !known {
+            let line = format!("{} is not needed now, so it is not checked", part.as_str());
+            self.log.info(Component::Engine, line);
+            return;
+        }
+        for (of, subject) in self.subjects() {
+            if of.id == part
+                && let Some(check) = self.health.of_mut(&subject)
+            {
+                check.ask();
+            }
+        }
+        if asker == Asker::Owner {
+            self.health.askers.push(part);
+        }
+    }
+
+    /// Tells who asked for a full check how the part is, once no check of it is left to run.
+    fn answer_askers(&mut self) {
+        if self.health.askers.is_empty() {
+            return;
+        }
+        let subjects = self.subjects();
+        for id in std::mem::take(&mut self.health.askers) {
+            let due = (subjects.iter())
+                .filter(|(part, _)| part.id == id)
+                .filter_map(|(_, subject)| self.health.of(subject))
+                .any(FullCheck::is_due);
+            let status = self.part_health().into_iter().find(|part| part.id == id);
+            match status {
+                Some(status) if due || status.health == PartHealth::Checking => {
+                    self.health.askers.push(id);
+                }
+                Some(status) => self.emit(Event::PartChecked(status)),
+                // Another agent is in use by now, and has a check of its own.
+                None => {}
+            }
+        }
+    }
+
+    /// Keeps why the agent in use does not work, for when EVY is on the other one.
+    fn note_agent(&mut self) {
+        let kind = self.kind;
+        let agent = self
+            .required_parts()
+            .find(|part| part.id == PartId::agent(kind));
+        match agent.map(|part| self.found(part).health) {
+            Some(PartHealth::Failed { reason }) => self.agent_failed(kind, reason),
+            Some(PartHealth::Ready) => drop(self.health.failed_agents.remove(&kind)),
+            Some(PartHealth::Checking) | None => {}
+        }
+    }
+
+    pub(super) fn agent_failed(&mut self, kind: RuntimeKind, reason: String) {
+        self.health.failed_agents.insert(kind, reason);
+    }
+
+    /// The whole reason why nothing goes out to an agent. A running turn and messages that wait are
+    /// none: whoever asks tests those itself.
+    pub(super) fn blocked(&self) -> Option<Blocked> {
+        if self.closing.is_some() {
+            return Some(Blocked::Closing);
+        }
+        match self.held_by() {
+            Some(Held::Switch(s)) if s.step == SwitchStep::RollBack => {
+                return Some(Blocked::SwitchingBack { to: s.from });
+            }
+            Some(Held::Switch(s)) if s.admission_closed() => {
+                return Some(Blocked::Switching { to: s.to });
+            }
+            Some(Held::Update(tool)) => {
+                let tool = tool.to_owned();
+                return Some(Blocked::Updating { tool });
+            }
+            Some(Held::Switch(_)) | None => {}
+        }
+        self.blocked_by_parts()
+    }
+
+    /// The required parts that hold the work back: those that failed, or else those that are
+    /// checked. A step is refused for these also in a task that a switch lets finish.
+    pub(super) fn blocked_by_parts(&self) -> Option<Blocked> {
+        let parts = self.part_health();
+        let failed = |part: &&PartStatus| matches!(part.health, PartHealth::Failed { .. });
+        let mut broken: Vec<PartStatus> = parts.iter().filter(failed).cloned().collect();
+        if !broken.is_empty() {
+            broken.extend(self.other_agent_failed(&broken));
+            return Some(Blocked::Failed { parts: broken });
+        }
+        let checking: Vec<PartStatus> = (parts.into_iter())
+            .filter(|part| part.health == PartHealth::Checking)
+            .collect();
+        (!checking.is_empty()).then_some(Blocked::GettingReady { parts: checking })
+    }
+
+    /// The agent EVY is not on, when both do not work.
+    fn other_agent_failed(&self, broken: &[PartStatus]) -> Option<PartStatus> {
+        broken.iter().find(|part| part.id.as_agent().is_some())?;
+        let (kind, reason) =
+            (self.health.failed_agents.iter()).find(|(kind, _)| **kind != self.kind)?;
+        let id = PartId::agent(*kind);
+        let part = parts::packaged().iter().find(|part| part.id == id)?;
+        Some(PartStatus {
+            id,
+            name: part.name.clone(),
+            health: PartHealth::Failed {
+                reason: reason.clone(),
+            },
+            step: None,
+            waits_for: None,
+            sub_checks: Vec::new(),
+            checked: None,
+        })
+    }
+}
+
+fn said(target: &ModelTarget) -> String {
+    let ModelTarget {
+        address,
+        model,
+        context,
+    } = target;
+    format!("{model} at {address}, context {context}")
+}

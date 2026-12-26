@@ -62,7 +62,9 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
     // Default backoff: the first restart comes after 1 s.
     let snap = host
         .wait_snap("restarted", |s| {
-            s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 1
+            s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
+                && s.runtime.restart_count == 1
         })
         .await;
     assert_eq!(fakes.pi.starts(), 2);
@@ -306,7 +308,9 @@ async fn a_reinstall_that_failed_is_tried_again() {
     pi.fail_next_prepare();
     host.prompt(None, &FAKE.keywords.crash).await;
     host.wait_snap("restarted twice", |s| {
-        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 2
+        s.runtime.state == RuntimeState::Ready
+            && s.blocked.is_none()
+            && s.runtime.restart_count == 2
     })
     .await;
     assert_eq!(runs(pi), [1, 3, 3]);
@@ -328,7 +332,9 @@ async fn a_supervised_restart_prepares_until_preparing_succeeds() {
     pi.fail_next_prepare();
     host.prompt(None, &FAKE.keywords.crash).await;
     host.wait_snap("restarted three times", |s| {
-        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 3
+        s.runtime.state == RuntimeState::Ready
+            && s.blocked.is_none()
+            && s.runtime.restart_count == 3
     })
     .await;
     assert_eq!(runs(pi), [1, 3, 3]);
@@ -344,7 +350,9 @@ async fn a_supervised_restart_prepares_again_when_a_program_changed() {
     pi.change_program();
     host.prompt(None, &FAKE.keywords.crash).await;
     host.wait_snap("restarted once", |s| {
-        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 1
+        s.runtime.state == RuntimeState::Ready
+            && s.blocked.is_none()
+            && s.runtime.restart_count == 1
     })
     .await;
     assert_eq!(runs(pi), [0, 2, 3]);
@@ -459,6 +467,7 @@ async fn a_switch_to_a_runtime_that_does_not_fit_reinstalls_it_once_then_goes_ba
             s.switch.as_ref().is_some_and(|w| w.error.is_some())
                 && s.runtime.kind == RuntimeKind::Hermes
                 && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
         })
         .await;
     let error = snap.switch.unwrap().error.unwrap();

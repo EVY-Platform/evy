@@ -214,6 +214,25 @@ pub enum Failure {
     OversizedRequest,
 }
 
+impl Failure {
+    /// The model itself did not answer. With the others, nothing is wrong with it: it was not asked, or
+    /// what it was asked or what it answered cannot be used.
+    pub(super) fn is_of_the_model(self) -> bool {
+        match self {
+            Failure::Unreachable
+            | Failure::MissingWeights
+            | Failure::Unsupported
+            | Failure::Timeout => true,
+            Failure::NotLoopback
+            | Failure::OversizedReply
+            | Failure::InvalidReply
+            | Failure::InvalidEvidence
+            | Failure::Truncated
+            | Failure::OversizedRequest => false,
+        }
+    }
+}
+
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&wire_name(self))

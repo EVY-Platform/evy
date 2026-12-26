@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
+use evy_contracts::parts::{Blocked, PartId, PartStatus};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
@@ -64,6 +65,9 @@ pub enum Command {
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
+    /// Run the full check of a part again. Answered with [`Event::PartChecked`], unless the part is
+    /// not required now.
+    CheckPart(PartId),
     /// Do one of [`ToolView::actions`] with the tool of that name, an update also to a version whose
     /// update failed. One EVY cannot do is not done, and [`ToolView::failure`] says why a removal is
     /// not.
@@ -239,6 +243,8 @@ pub enum ChunkKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
+    /// The full check [`Command::CheckPart`] asked for ended.
+    PartChecked(PartStatus),
     /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
     TurnStarted {
         conversation_id: String,
@@ -638,6 +644,10 @@ pub struct HostSnapshot {
     pub active_turn: Option<ActiveTurn>,
     /// Why EVY takes no message now. One sent all the same is refused for this reason.
     pub refuses: Option<PromptRefusal>,
+    /// The parts EVY needs now, in the order of `config/parts.json`.
+    pub parts: Vec<PartStatus>,
+    /// Why nothing goes out to an agent.
+    pub blocked: Option<Blocked>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
@@ -688,6 +698,8 @@ impl HostSnapshot {
             switch: None,
             active_turn: None,
             refuses: Some(PromptRefusal::NotReady),
+            parts: Vec::new(),
+            blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             waiting: Vec::new(),
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),

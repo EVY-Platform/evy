@@ -41,6 +41,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod approvals;
 #[path = "support/history.rs"]
 mod history_support;
+#[path = "screenshots/parts.rs"]
+mod parts;
 use history_support::FakeHistory;
 #[path = "support/png.rs"]
 mod png;
@@ -124,8 +126,9 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 15] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 16] = [
         ("cannot-start", scene_cannot_start, default),
+        ("getting-ready", parts::scene_getting_ready, default),
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
@@ -362,6 +365,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
     );
     s.runtime.state = RuntimeState::Ready;
     s.refuses = None;
+    s.blocked = None;
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
     s

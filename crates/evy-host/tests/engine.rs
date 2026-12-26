@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use evy_contracts::parts::{Blocked, PartId};
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_contracts::schedule::{Frequency, Recurrence, Schedule};
@@ -35,7 +36,8 @@ use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::deps::manager::ToolManager;
 use evy_host::engine::scripts::{IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
-    Clock, ClockHand, Engine, EngineHandle, EngineHooks, EngineParts, Observed, PermissionRecords,
+    Clock, ClockHand, Engine, EngineHandle, EngineHooks, EngineParts, Observed, PartChecks,
+    PermissionRecords,
 };
 use evy_host::fresh::{new_id, now_ms};
 use evy_host::host_rank::HostRank;
@@ -73,10 +75,14 @@ mod approval_records;
 mod approval_unknown_tools;
 #[path = "engine/history.rs"]
 mod history;
+#[path = "engine/hook_calls.rs"]
+mod hook_calls;
 #[path = "engine/hooks.rs"]
 mod hooks;
 #[path = "engine/lifecycle.rs"]
 mod lifecycle;
+#[path = "engine/parts.rs"]
+mod parts;
 #[path = "engine/peers.rs"]
 mod peers;
 #[path = "engine/schedules.rs"]
@@ -516,6 +522,8 @@ struct Opts {
     hooks: EngineHooks,
     model: Arc<dyn ModelManager>,
     tools: Option<Arc<ToolManager>>,
+    /// Checks the parts: each passes unless a test brings its own.
+    checks: Option<Arc<dyn PartChecks>>,
     /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
@@ -560,6 +568,7 @@ impl Default for Opts {
             hooks: EngineHooks::default(),
             model: Arc::new(NoopModelManager::new()),
             tools: None,
+            checks: None,
             peers: Vec::new(),
             peer_addrs: BTreeMap::new(),
             settings: None,
@@ -604,6 +613,7 @@ impl Host {
         config.peers = opts.peers;
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync)
+            .with_working_parts()
             .with_intent_script(opts.intent);
         parts = opts.classifier.install(parts, &mut config);
         if let Some(script) = opts.pages {
@@ -614,6 +624,9 @@ impl Host {
         }
         parts.hooks = opts.hooks;
         parts.tools = opts.tools;
+        if let Some(checks) = opts.checks {
+            parts.checks = checks;
+        }
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
         let started = Engine::start_with_observed(config, parts)?;
@@ -737,7 +750,10 @@ impl Host {
 
     async fn wait_ready(&mut self, kind: RuntimeKind) -> HostSnapshot {
         self.wait_snap(&format!("{kind} ready"), |s| {
-            s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
+            s.runtime.kind == kind
+                && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
+                && s.switch.is_none()
         })
         .await
     }
@@ -747,6 +763,7 @@ impl Host {
             s.switch.as_ref().is_some_and(|w| w.error.is_some())
                 && s.runtime.kind == RuntimeKind::Pi
                 && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
         })
         .await
     }
@@ -826,6 +843,7 @@ impl Host {
             s.selected_runtime == to
                 && s.runtime.kind == to
                 && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
                 && s.switch.is_none()
         })
         .await;
@@ -1125,64 +1143,6 @@ fn allowed(reply: &Value) -> bool {
 fn denied(reply: &Value, why: &str) -> bool {
     reply["decision"] == WIRE["replies"]["deny"]["decision"]
         && reply["reason"] == evy_contracts::denial(why)
-}
-
-impl Hook {
-    /// The JSON answer; `None` when the route was unreachable or did not answer 200.
-    async fn send(&self, body: Value) -> Option<Value> {
-        let (status, answer) = self.post(&body).await.ok()?;
-        (status == 200).then_some(answer)
-    }
-
-    async fn check(&self, call_id: &str, call: &Value) -> Value {
-        self.send(self.check_body(call_id, call))
-            .await
-            .expect("check answered")
-    }
-
-    /// Checks in the background, for a call that waits on the owner.
-    fn ask(&self, call_id: &str, call: &Value) -> tokio::task::JoinHandle<Option<Value>> {
-        let (hook, body) = (self.clone(), self.check_body(call_id, call));
-        tokio::spawn(async move { hook.send(body).await })
-    }
-
-    /// Reports the allowed call `allow` completed; `Some` when the engine recorded it.
-    async fn report(&self, allow: &Value) -> Option<Value> {
-        self.report_with(allow, &WIRE["report"]["outcome"], None)
-            .await
-    }
-
-    async fn report_with(
-        &self,
-        allow: &Value,
-        outcome: &Value,
-        result: Option<&str>,
-    ) -> Option<Value> {
-        self.send(report_body(allow, outcome, result)).await
-    }
-
-    /// List the browser's pages under the call id `call_id`, as a runtime does, so EVY knows the
-    /// open pages' addresses.
-    async fn list_pages(&self, call_id: &str) {
-        self.list_pages_as(call_id, &FX.approvals.open_pages).await;
-    }
-
-    /// [`list_pages`](Self::list_pages), when the browser has `pages` open.
-    async fn list_pages_as(&self, call_id: &str, pages: &Value) {
-        let reply = self.check(call_id, call("list_pages")).await;
-        assert!(allowed(&reply), "{reply}");
-        assert_eq!(reply["result"], wanted_result(), "{reply}");
-        let (outcome, pages) = (&WIRE["report"]["outcome"], pages.to_string());
-        let listed = self.report_with(&reply, outcome, Some(&pages)).await;
-        assert!(listed.is_some());
-    }
-
-    async fn run(&self, call_id: &str, call: &Value) -> Value {
-        let reply = self.check(call_id, call).await;
-        assert!(allowed(&reply), "{call_id}: {reply}");
-        assert!(self.report(&reply).await.is_some());
-        reply
-    }
 }
 
 impl Host {

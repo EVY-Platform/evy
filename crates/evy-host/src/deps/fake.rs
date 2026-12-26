@@ -40,6 +40,10 @@ struct State {
     on_update: Option<OnUpdate>,
     newest_asked: usize,
     updates: usize,
+    /// Why no look finds anything out.
+    unreadable: Option<String>,
+    /// The looks that may change something.
+    locates: usize,
 }
 
 /// One tool of the [`ToolManager`] that [`FakeTool::manager`] makes.
@@ -71,6 +75,8 @@ impl FakeTool {
                 on_update: None,
                 newest_asked: 0,
                 updates: 0,
+                unreadable: None,
+                locates: 0,
             }),
         })
     }
@@ -161,12 +167,30 @@ impl FakeTool {
     pub fn program(&self) -> Option<Resolved> {
         self.state().found.clone()
     }
+
+    /// Every look at it from now on fails with `why` (`None`: none does).
+    pub fn fail_looks(&self, why: Option<&str>) {
+        self.state().unreadable = why.map(str::to_owned);
+    }
+
+    /// How often it was looked for in the way that may change something.
+    pub fn locates(&self) -> usize {
+        self.state().locates
+    }
 }
 
 #[async_trait]
 impl Provider for FakeTool {
-    async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+    async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+        self.state().locates += 1;
+        self.observe(needs).await
+    }
+
+    async fn observe(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
         let state = self.state();
+        if let Some(why) = &state.unreadable {
+            bail!("{why}");
+        }
         Ok(state.found.clone().map(|found| Resolved {
             version: found.version.filter(|_| !state.is_server),
             ..found

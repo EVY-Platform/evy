@@ -174,6 +174,7 @@ impl Core {
         }
         channel::answer(reply, AttachReply::Attached);
         self.on_session_attached(session_id);
+        self.admit_check_session(session_id);
     }
 
     /// The engine starts the ACP open `op` (`reloading` a session no longer loaded): attaches

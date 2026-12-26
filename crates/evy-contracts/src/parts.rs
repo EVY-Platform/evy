@@ -1,0 +1,269 @@
+//! The parts EVY needs before anything goes out to an agent, how each is doing, and what holds the
+//! work back. `config/parts.json` lists them.
+
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::runtime_names::RuntimeKind;
+use crate::{fill, load};
+
+/// `config/contracts/repair-text.json`.
+pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
+    let json = include_str!("../../../config/contracts/repair-text.json");
+    load(("config/contracts/repair-text.json", json), |_| Ok(()))
+});
+
+/// What EVY tells me of its parts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairText {
+    pub reasons: Reasons,
+    pub steps: Steps,
+    pub status_line: StatusLine,
+    pub list: PartList,
+    pub states: States,
+}
+
+/// Why a part does not work. Each goes on from the part's name.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reasons {
+    /// Its check ran out of time.
+    pub late: String,
+    /// `{program}` was found there before.
+    pub gone: String,
+    /// `{address}`
+    pub silent: String,
+    /// `{error}`: the server's own words.
+    pub refused: String,
+    /// `{model}` and the `{address}` that does not have it.
+    pub not_listed: String,
+    pub wrong_answer: String,
+    /// `{took}` and `{limit}`, in seconds.
+    pub too_slow: String,
+    /// The `{model}` only the agent's profile names does not work, for `{reason}`.
+    pub agents_model: String,
+    /// An agent refused to open a session, with this `{error}`.
+    pub session: String,
+}
+
+/// The status line while the parts are checked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusLine {
+    /// `{passed}` of `{total}` required parts are ready.
+    pub counting: String,
+    /// The engine has not said yet which parts are required.
+    pub starting: String,
+}
+
+/// The list behind the status line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartList {
+    /// A part's `{name}` and its `{state}`: one of the others, or the step that runs for it.
+    pub line: String,
+    pub ready: String,
+    pub checking: String,
+    /// For the part called `{name}`.
+    pub waiting: String,
+    /// For `{reason}`.
+    pub failed: String,
+}
+
+/// How a part is, in a sentence that begins with its `{name}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    /// For `{reason}`.
+    pub not_working: String,
+    pub not_ready: String,
+}
+
+/// What is done for a part now, where nothing else says it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steps {
+    pub downloading: String,
+    /// `{percent}` of it is there.
+    pub downloading_part: String,
+}
+
+crate::wire_enum! {
+    /// A part of `config/parts.json`.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub enum PartId {
+        DataFolder => "data_folder",
+        ChatStore => "chat_store",
+        PermissionStore => "permission_store",
+        Settings => "settings",
+        Sync => "sync",
+        Ollama => "ollama",
+        LocalModel => "local_model",
+        Classifier => "classifier",
+        Pi => "agent.pi",
+        Hermes => "agent.hermes",
+    }
+}
+
+impl PartId {
+    /// The part that is the agent `kind`.
+    pub fn agent(kind: RuntimeKind) -> PartId {
+        match kind {
+            RuntimeKind::Pi => PartId::Pi,
+            RuntimeKind::Hermes => PartId::Hermes,
+        }
+    }
+
+    /// The agent the part is; `None` for any other part.
+    pub fn as_agent(self) -> Option<RuntimeKind> {
+        RuntimeKind::ALL
+            .into_iter()
+            .find(|kind| PartId::agent(*kind) == self)
+    }
+}
+
+crate::wire_enum! {
+    /// A kind of fix of a part. The list has only the names.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum FixKind {
+        /// It is not there.
+        Install => "install",
+        /// It is there and does not work, and EVY installed it.
+        Reinstall => "reinstall",
+        /// The copy an update set aside.
+        PutBack => "put_back",
+        StartAgain => "start_again",
+        DownloadAgain => "download_again",
+        OtherAgent => "other_agent",
+        TellMe => "tell_me",
+    }
+}
+
+/// How a part is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum PartHealth {
+    /// Its check runs, or waits for what the part needs. So does its install.
+    Checking,
+    /// Its full check passed for what is there now.
+    Ready,
+    Failed {
+        /// Without the part's name.
+        reason: String,
+    },
+}
+
+/// Something a part can do without: it is shown with the part and never fails it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SubCheck {
+    pub name: String,
+    /// Why it does not work. `None`: it does.
+    pub failure: Option<String>,
+}
+
+/// A part that is required now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PartStatus {
+    pub id: PartId,
+    /// What it is called in a sentence, e.g. "the model EVY thinks with".
+    pub name: String,
+    pub health: PartHealth,
+    /// What is done for it now, e.g. a step of its install.
+    pub step: Option<String>,
+    /// The part whose check has to pass first.
+    pub waits_for: Option<PartId>,
+    pub sub_checks: Vec<SubCheck>,
+    /// What the last full check that counts was asked for, e.g. a version.
+    pub checked: Option<String>,
+}
+
+/// `text` with a capital first letter, as a sentence or a line begins.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+impl PartStatus {
+    /// Its name as a sentence or a line begins with it.
+    pub fn title(&self) -> String {
+        capitalized(&self.name)
+    }
+
+    /// Its line in the list of `parts`, which has the part it waits for.
+    pub fn line(&self, parts: &[PartStatus]) -> String {
+        let list = &REPAIR_TEXT.list;
+        let needed = |id| parts.iter().find(|part| part.id == id);
+        let state = match (&self.health, &self.step, self.waits_for.and_then(needed)) {
+            (PartHealth::Ready, ..) => list.ready.clone(),
+            (PartHealth::Failed { reason }, ..) => fill(&list.failed, &[("reason", reason)]),
+            (PartHealth::Checking, Some(step), _) => capitalized(step),
+            (PartHealth::Checking, None, Some(other)) => {
+                fill(&list.waiting, &[("name", &other.name)])
+            }
+            (PartHealth::Checking, None, None) => list.checking.clone(),
+        };
+        fill(&list.line, &[("name", &self.title()), ("state", &state)])
+    }
+
+    /// Why it holds the work back, in a sentence without its full stop. `None` when it is ready.
+    pub fn trouble(&self) -> Option<String> {
+        let states = &REPAIR_TEXT.states;
+        let name = self.title();
+        match &self.health {
+            PartHealth::Ready => None,
+            PartHealth::Checking => Some(fill(&states.not_ready, &[("name", &name)])),
+            PartHealth::Failed { reason } => {
+                // A reason that ends with a sentence of its own brings that sentence's stop.
+                let values = [("name", &*name), ("reason", reason.trim_end_matches('.'))];
+                Some(fill(&states.not_working, &values))
+            }
+        }
+    }
+}
+
+/// What is wrong with each of `parts`.
+pub fn troubles(parts: &[PartStatus]) -> String {
+    let each: Vec<String> = parts.iter().filter_map(PartStatus::trouble).collect();
+    each.join(". ")
+}
+
+/// How far the checks of `parts` are, for the status line.
+pub fn progress(parts: &[PartStatus]) -> String {
+    let texts = &REPAIR_TEXT.status_line;
+    if parts.is_empty() {
+        return texts.starting.clone();
+    }
+    let ready = |part: &&PartStatus| part.health == PartHealth::Ready;
+    let passed = parts.iter().filter(ready).count().to_string();
+    let total = parts.len().to_string();
+    fill(&texts.counting, &[("passed", &passed), ("total", &total)])
+}
+
+/// Why nothing goes out to an agent. When several hold, it is the first in this order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Blocked {
+    Closing,
+    /// A switch failed, and EVY goes back to `to`.
+    SwitchingBack {
+        to: RuntimeKind,
+    },
+    Switching {
+        to: RuntimeKind,
+    },
+    Updating {
+        /// The name messages use.
+        tool: String,
+    },
+    /// Required parts that failed.
+    Failed {
+        parts: Vec<PartStatus>,
+    },
+    /// Required parts that are being checked.
+    GettingReady {
+        parts: Vec<PartStatus>,
+    },
+}

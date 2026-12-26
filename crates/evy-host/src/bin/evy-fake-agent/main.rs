@@ -38,8 +38,8 @@ use clap::Parser;
 use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::{
-    FAKE, FakeOpen, FakeSteering, opens_path, prompted_path, reply_release_path, session_hold_path,
-    turn_hold_path,
+    FAKE, FakeOpen, FakeSteering, check_hold_path, opens_path, prompted_path, reply_release_path,
+    session_hold_path, turn_hold_path,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,12 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
+    /// As `no_attach`, for the first session, which is EVY's check.
+    #[arg(long)]
+    no_check_attach: bool,
+    /// How the open of the first session ends.
+    #[arg(long, value_parser = wire::parse_name::<FakeOpen>)]
+    check_open: Option<FakeOpen>,
     /// What to answer a message that steers a running turn. Without it, the turn takes the message.
     #[arg(long, value_parser = wire::parse_name::<FakeSteering>)]
     steering: Option<FakeSteering>,
@@ -121,6 +127,8 @@ struct Agent {
     args: Args,
     sessions: Mutex<HashMap<String, Session>>,
     questions: Questions,
+    /// The first session was asked for.
+    checked: AtomicBool,
 }
 
 /// One prompt being answered.
@@ -170,6 +178,7 @@ async fn main() {
         args,
         sessions: Mutex::new(HashMap::new()),
         questions: Questions::new(),
+        checked: AtomicBool::new(false),
     });
 
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -272,19 +281,31 @@ impl Agent {
         if method == m.initialize {
             self.initialize(message)
         } else if method == m.session_new {
-            // Held by the test (`FakeAdapter::hold_sessions`).
-            let hold = session_hold_path(&self.args.state_dir);
+            let check = !self.checked.swap(true, Ordering::SeqCst);
+            // Held by the test (`FakeAdapter::hold_check`, `FakeAdapter::hold_sessions`).
+            let hold = if check {
+                check_hold_path
+            } else {
+                session_hold_path
+            };
+            let hold = hold(&self.args.state_dir);
             while hold.exists() {
                 pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
             }
-            let scripted = self.next_open();
+            let (scripted, attaches) = if check {
+                (self.args.check_open, !self.args.no_check_attach)
+            } else {
+                (self.next_open(), !self.args.no_attach)
+            };
             if let Some(refusal) = self.refused(scripted) {
                 Err(refusal)
             } else {
                 match self.new_session(message) {
                     Ok(created) => {
                         let id = created["sessionId"].as_str().unwrap_or_default();
-                        self.attach(id).await;
+                        if attaches {
+                            self.args.hook.attach(id).await;
+                        }
                         self.opened(scripted, created)
                     }
                     Err(e) => Err(e),
@@ -341,6 +362,7 @@ impl Agent {
                 RPC.codes.invalid_params,
                 "the session is unknown".to_owned(),
             )),
+            FakeOpen::Exit => std::process::exit(FAKE.agent.exit_codes.crash),
             FakeOpen::Fail => None,
         }
     }

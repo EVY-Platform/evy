@@ -104,6 +104,7 @@ pub struct FakeSessionFiles {
     pub reply_release_extension: String,
     pub turn_hold_file: String,
     pub session_hold_file: String,
+    pub check_hold_file: String,
     /// How the next session opens end ([`FakeOpen`](super::FakeOpen)), first first.
     pub opens_file: String,
     /// Each session the fake process received a prompt in, one line per prompt.

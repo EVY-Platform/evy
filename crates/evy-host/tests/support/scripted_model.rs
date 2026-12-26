@@ -77,6 +77,8 @@ struct Routes {
     /// Ollama's native chat, which EVY itself uses to read the owner's request and to name a
     /// page's subject.
     chat: String,
+    /// Loads the model.
+    generate: String,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +97,12 @@ static SERVER: LazyLock<Server> = LazyLock::new(|| {
     );
     serde_json::from_value(fixture["model"].clone())
         .unwrap_or_else(|e| panic!("fixture live_tools.json model is invalid: {e}"))
+});
+
+/// `plain_question` of `config/model.json`: the full check of a model asks it.
+static PLAIN_QUESTION: LazyLock<Value> = LazyLock::new(|| {
+    let model: Value = serde_json::from_str(include_str!("../../../../config/model.json")).unwrap();
+    model["plain_question"].clone()
 });
 
 fn env_name(target: &str) -> String {
@@ -346,6 +354,7 @@ impl ModelFixture {
             .route(&routes.models, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"data": [{"id": s.model, "object": "model", "created": SERVER.ollama.created, "owned_by": SERVER.ollama.owned_by}]})) }))
             .route(&routes.completions, post(completion))
             .route(&routes.chat, post(native_chat))
+            .route(&routes.generate, post(|| async { Json(json!({"done": true})) }))
             .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
@@ -512,15 +521,20 @@ pub(crate) fn finds_nothing() -> String {
     SERVER.reading.nothing.to_string()
 }
 
-/// EVY's own call: answered from the script, as Ollama's native chat answers. A reading the script
-/// does not answer finds nothing.
+/// EVY's own call: answered from the script, as Ollama's native chat answers. The question of the
+/// model's check is no script's, and a reading the script does not answer finds nothing.
 async fn native_chat(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
+    let checked = request["messages"][0]["content"] == PLAIN_QUESTION["ask"];
     let reads = request.pointer(&SERVER.reading.schema).is_some();
-    let content = state.script.chat(&request);
-    match content.or_else(|| reads.then(finds_nothing)) {
+    let content = if checked {
+        PLAIN_QUESTION["answer"].as_str().map(str::to_owned)
+    } else {
+        (state.script.chat(&request)).or_else(|| reads.then(finds_nothing))
+    };
+    match content {
         Some(content) => Json(json!({
             "model": state.model,
             "message": {"role": "assistant", "content": content},

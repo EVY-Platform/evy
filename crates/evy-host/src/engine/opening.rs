@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
 use super::grants::PermissionStore;
+use super::health_state::Health;
 use super::history::HistoryWorker;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
@@ -567,6 +568,7 @@ fn open<T>(
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
     let first_check = config.settings.engine().tool_updates.first_check_after;
     let first_check = parts.clock.now() + first_check;
+    let first_look = parts.clock.now() + config.settings.model().timing().poll_interval;
     let mut tasks = JoinSet::new();
     let core = Core {
         host_rank: watch_rank(&config, &parts, &mut tasks),
@@ -613,6 +615,7 @@ fn open<T>(
         context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
+        health: Health::new(parts.checks, first_look),
         tool_server,
         tool_requests,
         permission_requests,

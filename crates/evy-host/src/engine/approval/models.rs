@@ -12,6 +12,7 @@ use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
 use crate::engine::facts::{self, PageQuery};
+use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
@@ -19,6 +20,7 @@ use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
+use evy_contracts::parts::PartId;
 use tokio::time::Instant;
 
 impl Approvals {
@@ -151,6 +153,9 @@ impl Core {
             Component::Engine,
             format!("could not read what was asked in this turn ({failure})"),
         );
+        if failure.is_of_the_model() {
+            self.request_full_check(PartId::LocalModel, Asker::Health);
+        }
         // With no step left waiting, the next one has the message read.
         let Some(deadline) = held_until else {
             return;
@@ -303,8 +308,8 @@ impl Core {
         self.start_naming();
     }
 
-    /// Load the classifier the engine was given, off the loop. Steps are held until it is ready, and
-    /// refused if it fails (see [`classifier`]).
+    /// Load the classifier the engine was given, off the loop. No task starts before it is ready
+    /// ([`Core::blocked`]).
     pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
         match source {
             #[cfg(feature = "test-support")]
@@ -366,25 +371,20 @@ impl Core {
                 self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
             }
-            Err(reason) => self.classifier_failed(reason),
-        }
-        let held: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
-            (turn.approvals.ops.iter())
-                .map(|entry| entry.op.id().to_owned())
-                .collect()
-        });
-        for id in held {
-            self.start_scoring(&id, 1);
+            Err(reason) => self.classifier_failed(&reason),
         }
     }
 
-    fn classifier_failed(&mut self, reason: String) {
+    /// It stays failed until EVY starts again, so the reason ends with that.
+    fn classifier_failed(&mut self, reason: &str) {
         self.log.warn(
             Component::Engine,
             format!("the local permission model failed, so no step can run: {reason}"),
         );
         self.approvals.classifier = None;
-        self.snap.classifier = ClassifierStatus::Failed(reason);
+        let values = [("reason", reason.trim_end_matches('.'))];
+        let why = fill(&TEXT.unchecked.no_checker, &values);
+        self.snap.classifier = ClassifierStatus::Failed(why);
     }
 
     /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
@@ -415,8 +415,8 @@ impl Core {
         Some(inputs)
     }
 
-    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. While
-    /// the classifier starts the step waits; if it failed the step is refused.
+    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. It is
+    /// there: a step that arrives without it is refused, and its failure ends the task.
     pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -425,14 +425,8 @@ impl Core {
         let Some(entry) = turn.approvals.op(id) else {
             return;
         };
-        let scorer = match &self.snap.classifier {
-            ClassifierStatus::Starting => return,
-            ClassifierStatus::Ready => self.approvals.classifier.clone(),
-            ClassifierStatus::Failed(_) => None,
-        };
-        let Some(scorer) = scorer else {
-            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
-        };
+        let scorer = (self.approvals.classifier.clone())
+            .expect("a step is held only while the classifier works");
         let generation = turn.generation;
         let inputs = entry.inputs.clone();
         let timeout = self.config.settings.classifier().timeout;
@@ -501,7 +495,7 @@ impl Core {
             format!("no answer from the local permission model for operation {id} ({reason})"),
         );
         if attempt > 1 {
-            self.classifier_failed(fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
+            self.classifier_failed(&fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
             self.refuse_unchecked(Unmade::Score, CLASSIFIER);
         } else if in_time {
             self.start_scoring(&id, attempt + 1);

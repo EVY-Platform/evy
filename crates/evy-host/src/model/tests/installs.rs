@@ -93,6 +93,10 @@ impl Provider for NoProgram {
         Ok(None)
     }
 
+    async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+        self.locate(needs).await
+    }
+
     async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
@@ -282,6 +286,10 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
                 version: None,
                 source: Source::InstalledByEvy,
             }))
+        }
+
+        async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            self.locate(needs).await
         }
 
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {

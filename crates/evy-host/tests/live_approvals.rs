@@ -16,12 +16,15 @@
 
 use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
-use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
+use evy_host::api::{
+    ApprovalView, AuditOutcome, Event, OwnerDecision, PromptRefusal, RuntimeState,
+};
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::native_tools;
 use evy_test_support::environment;
+use evy_test_support::timing::TIMING;
 use support::approval_probe::{Fault, PROBE};
-use support::live::{Dir, own_stop_error};
+use support::live::{Dir, own_stop_error, own_stop_runtime, send_prompt};
 
 #[path = "support/approval_harness.rs"]
 mod harness;
@@ -185,22 +188,34 @@ async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
 }
 
 /// A hook that never attaches the session, because it is missing, cannot load or import, or
-/// holds a token EVY never issued: EVY sends the session no prompt, fails the turn and stops the
-/// runtime. A missing hook or a refused attach stops it once the attach wait ends; a hook Pi
-/// cannot load makes the `pi` of the session exit, so the session cannot be opened and EVY
+/// holds a token EVY never issued: the check of the runtime finds it, EVY stops the runtime and
+/// takes no message. A missing hook or a refused attach stops it once the check's time is over; a
+/// hook Pi cannot load makes the `pi` of the session exit, so the session cannot be opened and EVY
 /// stops Pi then. Nothing reaches the model and nothing is written.
 async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fault) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(fault)).await;
-    let ran = bench.run("write_marker", unasked).await;
-    let (error, _) = ran.failed.clone().expect("the turn failed");
-    assert_eq!(error, own_stop_error("not_attached", kind), "{fault:?}");
+    let error = bench.wait_failed().await;
+    let stopped = own_stop_runtime("not_attached", kind);
+    assert!(error.starts_with(&stopped), "{fault:?}: {error}");
     let prompt = &bench.scenario("write_marker").prompt;
+    send_prompt(&bench.host, None, prompt);
+    let refused = tokio::time::timeout(TIMING.live(), async {
+        loop {
+            match bench.host.events.recv().await.expect("engine closed") {
+                Event::PromptRefused { reason, .. } => return reason,
+                Event::TurnStarted { .. } => panic!("{fault:?}: a turn started"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the message was refused");
+    assert_eq!(refused, PromptRefusal::RuntimeFailed, "{fault:?}");
     assert!(
         bench.model.messages_for(prompt).is_empty(),
         "the prompt reached the model"
     );
     assert_eq!(bench.read(&FX.files.marker.path), None);
-    bench.wait_failed().await;
     bench.finish().await;
 }
 

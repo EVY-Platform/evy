@@ -1,0 +1,32 @@
+{
+  "reasons": {
+    "late": "it did not answer in time",
+    "gone": "its program is no longer at {program}",
+    "silent": "nothing answers at {address}",
+    "refused": "the server says: {error}",
+    "not_listed": "{address} does not have {model}",
+    "wrong_answer": "it could not answer a plain question",
+    "too_slow": "it took {took} s to answer a plain question, and EVY needs an answer within {limit} s",
+    "agents_model": "its own model, {model}, does not work: {reason}",
+    "session": "it did not open a chat: {error}"
+  },
+  "steps": {
+    "downloading": "downloading",
+    "downloading_part": "downloading, {percent}%"
+  },
+  "status_line": {
+    "counting": "Getting ready · {passed} of {total} checks passed",
+    "starting": "Getting ready…"
+  },
+  "list": {
+    "line": "{name} · {state}",
+    "ready": "Ready",
+    "checking": "Checking",
+    "waiting": "Waiting for {name}",
+    "failed": "Not working: {reason}"
+  },
+  "states": {
+    "not_working": "{name} is not working: {reason}",
+    "not_ready": "{name} is not ready yet"
+  }
+}

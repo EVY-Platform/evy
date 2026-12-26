@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use evy_contracts::parts::SubCheck;
 use evy_contracts::wire_name;
 use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
 
+use super::checks::{CheckFault, Checked, PartChecks};
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
@@ -37,6 +39,13 @@ pub type PageScript =
 pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 impl EngineParts {
+    /// Every check of a part passes, for tests.
+    #[must_use]
+    pub fn with_working_parts(mut self) -> Self {
+        self.checks = Arc::new(Working);
+        self
+    }
+
     /// Answer the classifier from a script instead of the native models, for tests: an
     /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails).
     #[must_use]
@@ -109,6 +118,20 @@ impl PageNamer for Unanswered {
 impl SteerReader for Unanswered {
     async fn read(&self, _question: SteerQuestion) -> SteerReading {
         Err(Failure::Unreachable).into()
+    }
+}
+
+/// See [`EngineParts::with_working_parts`].
+struct Working;
+
+#[async_trait]
+impl PartChecks for Working {
+    async fn look(&self, _of: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
+        Ok(Vec::new())
+    }
+
+    async fn check(&self, _of: &Checked) -> Result<(), CheckFault> {
+        Ok(())
     }
 }
 

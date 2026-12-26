@@ -11,7 +11,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, WaitingPrompt};
 use evy_host::config::Settings;
 use evy_host::deps::environment::HostEnvironment;
-use evy_host::engine::{Engine, EngineParts};
+use evy_host::engine::{Engine, EngineParts, HostChecks};
 use evy_host::log::LogLevel;
 use evy_host::model::OllamaManager;
 use evy_host::runtime::RuntimeAdapter;
@@ -109,9 +109,10 @@ impl Host {
                 // The scripted model reads no message: whatever is sent during a task is about it,
                 // and a task's own message forbids nothing.
                 let answer = |answer: String| Box::pin(std::future::ready(Some(answer)));
-                let parts = EngineParts::new(adapters, model, *sync)
+                let mut parts = EngineParts::new(adapters, model, *sync)
                     .with_intent_script(Arc::new(move |_| answer(finds_nothing())))
                     .with_steer_script(Arc::new(move |_, _| answer("now".to_owned())));
+                parts.checks = Arc::new(HostChecks::new(&config.settings));
                 Engine::start_with_observed(config, parts).expect("engine start")
             }
         };
@@ -246,7 +247,10 @@ impl Host {
     pub(crate) async fn wait_ready(&mut self, kind: RuntimeKind) {
         let started = Instant::now();
         self.wait_snap(&format!("{kind} ready"), TIMING.live(), |s| {
-            s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
+            s.runtime.kind == kind
+                && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
+                && s.switch.is_none()
         })
         .await;
         eprintln!("[{}] {kind} ready in {:?}", self.name, started.elapsed());
@@ -322,6 +326,7 @@ impl Host {
             s.selected_runtime == to
                 && s.runtime.kind == to
                 && s.runtime.state == RuntimeState::Ready
+                && s.blocked.is_none()
                 && s.switch.is_none()
         })
         .await;

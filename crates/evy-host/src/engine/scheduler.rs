@@ -15,10 +15,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::switch_state::Switch;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-use crate::api::{MissedSchedule, ModelState, ScheduleRank, StoreName};
+use crate::api::{MissedSchedule, ScheduleRank, StoreName};
 use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
@@ -153,15 +152,12 @@ impl Core {
     /// its session does not count against it: that turn is the one waiting to be claimed. My
     /// waiting messages go first.
     fn can_dispatch_schedules(&self) -> bool {
-        self.conn().is_some()
-            && self.snap.model.state == ModelState::Ready
-            && self.closing.is_none()
+        self.blocked().is_none()
             && self.waiting.is_empty()
             && self
                 .turn
                 .as_ref()
                 .is_none_or(|turn| turn.scheduled.as_ref().is_some_and(|run| !run.claimed))
-            && !self.switch.as_ref().is_some_and(Switch::admission_closed)
     }
 
     /// The local and remote hosts make the same choice from their current live offers. Wait for
@@ -246,8 +242,8 @@ impl Core {
     fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
         let open_since = election.open_since;
         let schedules = self.store.schedules()?;
-        let can_dispatch =
-            election.elected && self.turn.is_none() && self.admission_error().is_none();
+        // A host that is blocked made no offer in this tick, and so was not elected.
+        let can_dispatch = election.elected && self.turn.is_none();
         let requested = if can_dispatch {
             self.store.requested_runs()?
         } else {

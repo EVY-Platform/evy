@@ -82,6 +82,13 @@ pub(super) struct EndedReply {
     pub(super) before: Option<String>,
 }
 
+/// The list behind the status line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PartsList {
+    Closed,
+    Open,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Permissions {
     pub(super) panel_open: bool,

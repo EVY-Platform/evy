@@ -12,17 +12,17 @@ use super::start::store_file;
 use super::*;
 
 const OLD: &str = "1.0.0";
-const NEW: &str = "2.0.0";
+pub(super) const NEW: &str = "2.0.0";
 
 /// Both runtimes, a model server and every tool, each of the latest version unless a test says so.
-struct Computer {
-    host: HostFixture,
-    model: Arc<NoopModelManager>,
+pub(super) struct Computer {
+    pub(super) host: HostFixture,
+    pub(super) model: Arc<NoopModelManager>,
     tools: Vec<Arc<FakeTool>>,
 }
 
 impl Computer {
-    fn new() -> Computer {
+    pub(super) fn new() -> Computer {
         let names = [
             "ollama",
             "node",
@@ -47,7 +47,7 @@ impl Computer {
         }
     }
 
-    fn tool(&self, name: &str) -> &FakeTool {
+    pub(super) fn tool(&self, name: &str) -> &FakeTool {
         let at = |tool: &&Arc<FakeTool>| tool.program().is_some_and(|p| p.tool == name);
         self.tools.iter().find(at).unwrap()
     }
@@ -58,7 +58,7 @@ impl Computer {
     }
 
     /// A host that looked at every tool.
-    async fn start(&self) -> Host {
+    pub(super) async fn start(&self) -> Host {
         let dir = self.host.dir.parent().unwrap();
         let opts = Opts {
             model: self.model.clone(),
@@ -88,7 +88,7 @@ impl Host {
     }
 
     /// EVY's first check of its own is due.
-    fn first_check(&self) {
+    pub(super) fn first_check(&self) {
         let updates = Settings::defaults().engine().tool_updates;
         self.clock.advance(updates.first_check_after);
     }
@@ -116,7 +116,7 @@ impl Host {
         .await
     }
 
-    async fn failed(&mut self, name: &str) -> ToolView {
+    pub(super) async fn failed(&mut self, name: &str) -> ToolView {
         self.wait_tool(name, |t| {
             t.failure.is_some() && t.activity == ToolActivity::Idle
         })
@@ -414,6 +414,11 @@ async fn evy_checks_after_it_starts_and_then_at_an_interval_and_when_i_ask() {
     host.pass_ms(1);
     host.checked(|host| host.send(Command::CheckTools)).await;
     assert_eq!(computer.hermes().checks(), 3);
+    assert_eq!(
+        computer.hermes().locates(),
+        1,
+        "every later look only reads"
+    );
     host.shutdown().await;
 }
 

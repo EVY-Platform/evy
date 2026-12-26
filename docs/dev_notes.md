@@ -57,6 +57,21 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 
 The Ollama EVY installs runs as the system service `ollama`, with the context length in `/etc/systemd/system/ollama.service.d/evy.conf`. A service that was there before keeps its own: set `OLLAMA_CONTEXT_LENGTH=65536` for it, or stop it and let EVY start Ollama.
 
+## The parts EVY needs
+
+[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, EVY takes no message: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
+
+**How long a check may take** is `checks` in [`config/timing.json`](../config/timing.json). A part that works answers far sooner, so a limit is only how long a broken part shows as being checked before EVY says it failed.
+
+| Check | Slowest seen (Apple M4 Pro, 26 December 2026) | Limit |
+| --- | --- | --- |
+| Ollama answers | 3.5 ms | 1 s |
+| The model loads, then answers a plain question | 2.95 s from cold, 0.14 s loaded | 20 s: 15 s to load, and the 5 s a page's naming gets |
+| A session opens on Pi and its hook attaches | 0.56 s | 10 s |
+| A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
+
+A computer that needs longer than this fails the check. Raise the limit there, and send the times.
+
 ## Permissions
 
 Pi and Hermes start with EVY's time and schedule tools and their [native file, command and browser tools](architecture.html#native-tools). `native_tools.pi` and `native_tools.hermes` in [config/host.json](../config/host.json) are `["files", "shell", "browser"]` by default.
@@ -82,7 +97,7 @@ EVY's rules decide every step. Two helpers on this computer join them on every c
 - **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
 - **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
-**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run, the task ends and your message is back in the box. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task stops. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. A step waits for the classifier. If the classifier can't start, for example because its library is missing, no task can use a tool: the status line says why and what to run, and a task that tries a step stops. The same happens when it fails to check a step twice; start EVY again then. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
+**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run, the task ends and your message is back in the box. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task stops. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, EVY takes no message: the status line says why and what to do. The same happens when it fails to check a step twice, and that task stops. Start EVY again then. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the step's check](architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](architecture.html#questions). **Stop** declines the question and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime reports the step. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 

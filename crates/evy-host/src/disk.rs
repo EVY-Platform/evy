@@ -179,6 +179,22 @@ pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
     }
 }
 
+/// Whether the lock file `path` has a holder. Creates nothing.
+pub(crate) fn is_locked(path: &Path) -> Result<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("looking at the lock {}", path.display()))
+        }
+    }
+}
+
 fn lock_file(path: &Path) -> Result<File> {
     std::fs::OpenOptions::new()
         .create(true)

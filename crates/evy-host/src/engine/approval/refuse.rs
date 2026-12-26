@@ -3,17 +3,23 @@
 //! [`Core::refuse_unchecked`].
 
 use evy_contracts::Denial;
+use evy_contracts::parts::{Blocked, PartId, troubles};
+use tokio::sync::oneshot;
 
 use super::native::answer_native;
-use super::unchecked::{CLASSIFIER, Cause, Unmade};
+use super::unchecked::{CLASSIFIER, Cause, Part, Unmade};
 use super::{Asks, OpState, deny};
 use crate::acp::PermissionReply;
 use crate::config::Component;
 use crate::engine::Core;
 use crate::engine::audit::{AuditReason, Code};
+use crate::engine::facts::OWN_TOOLS;
+use crate::engine::health_state::Asker;
 use crate::engine::operations::Event as Audit;
 use crate::engine::policy::Category;
 use crate::engine::texts::TEXT;
+use crate::engine::turn::Turn;
+use crate::tools::permissions::CheckReply;
 
 impl Core {
     /// The one way to refuse a step because a check of it could not be made. It ends the task: every
@@ -34,7 +40,62 @@ impl Core {
         {
             turn.approvals.returned = Some(turn.said());
         }
-        self.stop_turn(unmade.told(cause), Denial::Unavailable, Denial::Unavailable);
+        self.stop_turn(
+            &unmade.told(cause),
+            Denial::Unavailable,
+            Denial::Unavailable,
+        );
+        if matches!(cause, Cause::Prerequisite(Part::Model)) {
+            self.request_full_check(PartId::LocalModel, Asker::Health);
+        }
+    }
+
+    /// Why a call of the turn `generation` in `session` is not of the live turn. `None`: it is.
+    pub(super) fn not_live(&self, generation: u64, session: &str) -> Option<Denial> {
+        if self.live_context(generation, session).is_some() {
+            return None;
+        }
+        let other_session = (self.turn.as_ref())
+            .and_then(Turn::streaming_session)
+            .is_some_and(|streaming| streaming != session);
+        Some(if other_session {
+            Denial::UnknownSession
+        } else {
+            Denial::NoActiveTurn
+        })
+    }
+
+    /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, also
+    /// in a task that a switch lets finish. EVY's own tools need no part. Gives `reply` back when
+    /// nothing is in the way.
+    pub(super) fn refuse_blocked(
+        &mut self,
+        tool: &str,
+        reply: oneshot::Sender<CheckReply>,
+    ) -> Option<oneshot::Sender<CheckReply>> {
+        if OWN_TOOLS.contains(tool) {
+            return Some(reply);
+        }
+        let Some(blocked) = self.unmade_for_parts() else {
+            return Some(reply);
+        };
+        deny(reply, Denial::Unavailable);
+        self.refuse_unchecked(blocked, Cause::Blocked);
+        None
+    }
+
+    /// Why no step may go ahead while a part EVY needs is failed or being checked. `None`: all work.
+    /// It is asked as a call arrives and again as it is allowed, since a part can fail in between.
+    pub(super) fn unmade_for_parts(&self) -> Option<Unmade> {
+        match self.blocked_by_parts()? {
+            Blocked::Failed { parts } | Blocked::GettingReady { parts } => {
+                Some(Unmade::Blocked(troubles(&parts)))
+            }
+            Blocked::Closing
+            | Blocked::SwitchingBack { .. }
+            | Blocked::Switching { .. }
+            | Blocked::Updating { .. } => None,
+        }
     }
 
     pub(in crate::engine) fn overflow(&mut self) {

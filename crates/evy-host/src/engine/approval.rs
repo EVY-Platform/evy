@@ -31,7 +31,7 @@ use super::policy::{
 use super::turn::Turn;
 use super::turn_state::AbortOnDrop;
 use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
-use crate::api::{ApprovalKey, ApprovalView, ClassifierStatus, OwnerDecision};
+use crate::api::{ApprovalKey, ApprovalView, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
@@ -50,7 +50,7 @@ mod view;
 use native::{allow_once, answer_native, refusal};
 use reading::Intent;
 pub(super) use reading::Reading;
-use unchecked::{CLASSIFIER, Cause, Unmade};
+use unchecked::{Cause, Unmade};
 use view::{Asked, check_view, native_view};
 
 /// What deciding checks needs for the engine's life, whichever turn they belong to.
@@ -239,7 +239,7 @@ impl CheckedOp {
 
 /// Where a step's score is. Nothing runs without one.
 enum Score {
-    /// The classifier is starting.
+    /// The classifier is asked next.
     Waiting,
     /// The classifier was asked, for the `attempt`th time. Dropped on retirement, which cancels it.
     Asked {
@@ -415,17 +415,12 @@ impl Core {
         let Some(generation) = stamp.turn.filter(|_| self.launched_for(stamp).is_some()) else {
             return deny(reply, Denial::NoActiveTurn);
         };
-        if self.live_context(generation, &request.session_id).is_none() {
-            let other_session = (self.turn.as_ref())
-                .and_then(Turn::streaming_session)
-                .is_some_and(|session| session != request.session_id);
-            let reason = if other_session {
-                Denial::UnknownSession
-            } else {
-                Denial::NoActiveTurn
-            };
+        if let Some(reason) = self.not_live(generation, &request.session_id) {
             return deny(reply, reason);
         }
+        let Some(reply) = self.refuse_blocked(&request.tool, reply) else {
+            return;
+        };
         // Each call id is checked once in a turn, whatever was answered, and not again in its
         // session while an allowed call under it waits for its report.
         let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {
@@ -752,15 +747,14 @@ impl Core {
 
     /// Records the call as dispatched, in one store transaction that checks its saved grants again,
     /// then looks at its file once more, and only then answers the allow. In this order because the
-    /// store can block: nothing EVY waits for may come between that look and the allow. The page of a
-    /// step I was asked about is compared first, as only EVY's own loop learns that one moved.
+    /// store can block: nothing EVY waits for may come between that look and the allow. The parts EVY
+    /// needs and the page of a step I was asked about come first: only EVY's own loop learns of them.
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)]) {
         if !self.check_waiting(id) {
             return;
         }
-        // A step that already had its score is refused with the rest once the classifier failed.
-        if self.snap.classifier != ClassifierStatus::Ready {
-            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        if let Some(blocked) = self.unmade_for_parts() {
+            return self.refuse_unchecked(blocked, Cause::Blocked);
         }
         if self.page_moved_while_asked(id, authority) {
             return self.close_operation(id, Denial::Changed, None);
