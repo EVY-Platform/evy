@@ -414,6 +414,11 @@ async fn evy_checks_after_it_starts_and_then_at_an_interval_and_when_i_ask() {
     host.pass_ms(1);
     host.checked(|host| host.send(Command::CheckTools)).await;
     assert_eq!(computer.hermes().checks(), 3);
+    assert_eq!(
+        computer.hermes().locates(),
+        1,
+        "every later look only reads"
+    );
     host.shutdown().await;
 }
 

@@ -149,7 +149,73 @@ impl CheckFault {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::State;
+    use axum::http::Uri;
+    use axum::{Json, Router};
+    use evy_contracts::OLLAMA;
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::config::defaults::MODEL;
+
+    type Asked = Arc<Mutex<Vec<String>>>;
+
+    const HAS: &str = "small";
+
+    /// As a model server that has one model, which answers the plain question.
+    async fn respond(State(asked): State<Asked>, uri: Uri) -> Json<Value> {
+        let paths = &OLLAMA.paths;
+        let path = uri.path().to_owned();
+        let answer = if path == paths.tags {
+            json!({ "models": [{ "name": HAS, "model": HAS }] })
+        } else if path == paths.chat {
+            json!({ "message": { "content": MODEL.plain_question.answer } })
+        } else {
+            // What it says of itself, and of a model it loaded.
+            json!({ "version": "1.0.0", "done": true })
+        };
+        asked.lock().unwrap().push(path);
+        Json(answer)
+    }
+
+    /// Each check asks a server what its part's line of `config/parts.json` says, and no more: a
+    /// look loads no model.
+    #[tokio::test]
+    async fn a_look_and_a_check_ask_the_server_what_their_part_needs() {
+        let asked = Asked::default();
+        let loopback = Settings::defaults().host().tool_bind().ip();
+        let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(respond).with_state(asked.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let checks = HostChecks::new(&Settings::defaults());
+        let paths = &OLLAMA.paths;
+        let server = Checked::Server {
+            address: address.clone(),
+            program: None,
+        };
+        let model = Checked::Model(ModelTarget {
+            address,
+            model: HAS.to_owned(),
+            context: Settings::defaults().model().ollama_context(),
+        });
+        let mut all = Vec::new();
+        for (of, looked, checked) in [
+            (&server, vec![paths.version], vec![paths.version]),
+            (
+                &model,
+                vec![paths.tags],
+                vec![paths.tags, paths.generate, paths.chat],
+            ),
+        ] {
+            assert_eq!(checks.look(of).await, Ok(Vec::new()));
+            checks.check(of).await.unwrap();
+            all.extend(looked.into_iter().chain(checked));
+        }
+        assert_eq!(*asked.lock().unwrap(), all);
+    }
 
     #[tokio::test]
     async fn a_program_that_is_gone_fails_its_part_and_a_look_changes_nothing() {

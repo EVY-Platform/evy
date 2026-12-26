@@ -72,10 +72,9 @@ async fn no_turn_starts_before_the_checks_session_attached() {
     .await;
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
-    schedule_for(&host, Frequency::Once, now, due);
+    let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
-    host.refused(None, &FX.prompts.greeting).await;
-    assert!(host.snap().active_turn.is_none());
+    host.leaves_its_run_waiting(&schedule).await;
     pi.release_check().unwrap();
     host.wait_event(is_admission).await;
     host.shutdown().await;
@@ -157,6 +156,69 @@ async fn an_agent_that_refuses_the_checks_session_is_failed_and_goes_on_running(
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_agent_whose_program_is_gone_is_failed_and_opens_no_session() {
+    let fixture = HostFixture::new();
+    let (script, mut asks) = Script::holding(&[Of::Agent]);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
+    let gone = CheckFault::Gone(fixture.dir.join("pi"));
+    asks.of(Of::Agent).await.send(Err(gone.clone())).unwrap();
+    let snap = host.wait_broken(&[PI]).await;
+    assert_eq!(part(&snap, PI).health, failed(gone.reason()));
+    assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    assert_eq!(opened(&fixture), None);
+    // A look that finds it again is a reason to check.
+    host.look();
+    asks.of(Of::Agent).await.send(Ok(())).unwrap();
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(fixture.fakes.pi.discarded().len(), 1);
+    host.shutdown().await;
+}
+
+/// Its session is an open like a task's: neither starts while the other is under way.
+#[tokio::test]
+async fn an_agent_is_checked_again_between_tasks_and_none_starts_meanwhile() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_turns().unwrap();
+    let mut host = fixture.ready().await;
+    let (chat, _hook) = host.streaming(&FX.prompts.greeting).await;
+    pi.hold_sessions().unwrap();
+    host.send(Command::CheckPart(PI));
+    // The loop took that first, and showed what came of it before it answered the second of these.
+    for _ in 0..2 {
+        host.send(Command::CheckPart(PartId::Settings));
+        assert_eq!(host.part_checked().await.id, PartId::Settings);
+    }
+    assert_eq!(host.snap().blocked, None, "no session opens during a task");
+    host.stop(&chat).await;
+    host.wait_snap("Pi is checked", |s| waited_for(s) == [PI])
+        .await;
+    let why = host.refused(None, &FX.prompts.greeting).await;
+    assert!(why.contains("getting ready"), "{why}");
+    pi.release_sessions().unwrap();
+    let status = host.part_checked().await;
+    assert_eq!((status.id, status.health), (PI, PartHealth::Ready));
+    host.shutdown().await;
+}
+
+/// Its restarts are counted from the last check it passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_passed_its_check_may_stop_as_often_again() {
+    let backoff = &FX.restart_backoff;
+    let fixture = HostFixture::new();
+    let opts = backoff.opts(Duration::ZERO);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    for restarts in 1..=backoff.attempts + 1 {
+        host.prompt(None, &FAKE.keywords.crash).await;
+        host.wait_snap("restarted", |s| {
+            s.blocked.is_none() && s.runtime.restart_count as usize == restarts
+        })
+        .await;
+    }
+    host.shutdown().await;
+}
+
 /// Its restarts count until a check passes, so they end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_exits_in_each_check_is_not_restarted_for_ever() {
@@ -217,9 +279,23 @@ async fn the_agents_own_model_failing_fails_the_agent_only() {
     let fixture = HostFixture::new();
     let other = another_model(RuntimeKind::Pi);
     fixture.fakes.pi.name_model(other.clone());
-    let (script, mut asks) = Script::holding(&[Of::AgentsModel]);
+    let (script, mut asks) = Script::holding(&[Of::Server, Of::Model, Of::AgentsModel]);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
     let wrong = CheckFault::from(ModelFault::WrongAnswer);
+    // It is on the server EVY manages, so it waits for that one as EVY's own model does.
+    let server = asks.of(Of::Server).await;
+    host.wait_snap("Pi waits for the server", |s| {
+        let pi = s.parts.iter().find(|part| part.id == PI);
+        pi.is_some_and(|pi| pi.waits_for == Some(PartId::Ollama))
+    })
+    .await;
+    server.send(Ok(())).unwrap();
+    // A model answers one question at a time: the second is asked once the first has answered.
+    let evys = asks.of(Of::Model).await;
+    host.send(Command::CheckPart(PartId::Settings));
+    host.part_checked().await;
+    assert_eq!(script.checks(Of::AgentsModel), 0);
+    evys.send(Ok(())).unwrap();
     let verdict = asks.of(Of::AgentsModel).await;
     host.wait_snap("only Pi is checked", |s| waited_for(s) == [PI])
         .await;
@@ -250,6 +326,24 @@ async fn an_update_that_was_put_back_does_not_fail_the_part() {
     assert_eq!(part(&snap, PI).health, PartHealth::Ready);
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+}
+
+/// What the last look at a tool found counts for the part the tool belongs to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_that_cannot_be_looked_at_fails_its_part() {
+    let why = "its folder cannot be read";
+    for (tool, id) in [("ollama", PartId::Ollama), ("pi-acp", PI)] {
+        let computer = Computer::new();
+        let mut host = computer.start().await;
+        computer.tool(tool).fail_looks(Some(why));
+        host.send(Command::CheckTools);
+        let snap = host.wait_broken(&[id]).await;
+        assert_eq!(part(&snap, id).health, failed(why), "{tool}");
+        computer.tool(tool).fail_looks(None);
+        host.send(Command::CheckTools);
+        host.wait_ready(RuntimeKind::Pi).await;
+        host.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

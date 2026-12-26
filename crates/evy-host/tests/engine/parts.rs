@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use evy_contracts::MCP;
 use evy_contracts::parts::{PartHealth, PartStatus, SubCheck};
+use evy_contracts::runtime_names::mcp_tool_name;
 use evy_host::api::{ModelState, PromptRefusal};
 use evy_host::config::Settings;
 use evy_host::config::parts::{Limit, packaged};
@@ -219,6 +221,18 @@ impl Host {
         };
         status
     }
+
+    /// The run of `schedule` came due and was not tried: one that is refused fails in its chat.
+    async fn leaves_its_run_waiting(&mut self, schedule: &Schedule) {
+        // The scheduler is due to look now, and does before the second of these is taken.
+        (self.clock).advance(Settings::defaults().engine().scheduler.tick);
+        for _ in 0..2 {
+            self.refused(None, &FX.prompts.greeting).await;
+        }
+        assert!(self.snap().active_turn.is_none());
+        let tried = |e: &Event| is_turn_end(e, &schedule.conversation_id);
+        assert!(!self.seen.iter().any(tried), "the run was tried");
+    }
 }
 
 /// The session the fake Pi opened, by its file.
@@ -279,6 +293,10 @@ async fn a_failed_part_blocks_messages_schedules_and_tool_calls() {
     script.look_finds(Of::Model, Err(not_listed()));
     host.look();
     host.wait_broken(&[PartId::LocalModel]).await;
+    // EVY's own tools need neither the model nor the classifier.
+    let tool = mcp_tool_name(&MCP.server_name, &MCP.tools[0].name);
+    let own = json!({"tool": tool, "arguments": {}});
+    assert!(allowed(&hook.check("own", &own).await));
     let reply = hook.check("write", call("workspace_write")).await;
     assert!(denied(&reply, reason("unavailable")), "{reply}");
     let error = host.finish(&chat).await.error.unwrap();
@@ -289,10 +307,9 @@ async fn a_failed_part_blocks_messages_schedules_and_tool_calls() {
     assert_eq!(host.refusal(), PromptRefusal::RuntimeFailed);
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
-    schedule_for(&host, Frequency::Once, now, due);
+    let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
-    host.refused(None, &FX.prompts.greeting).await;
-    assert!(host.snap().active_turn.is_none());
+    host.leaves_its_run_waiting(&schedule).await;
 
     // The check waited for the task to end. Once it passes, the schedule goes out.
     script.look_finds(Of::Model, Ok(Vec::new()));
@@ -401,7 +418,8 @@ async fn the_loop_takes_commands_while_checks_run() {
 #[tokio::test]
 async fn a_check_that_runs_out_of_time_is_failed() {
     let late = CheckFault::from(ModelFault::Late).reason();
-    for (held, id) in [(Of::Server, PartId::Ollama), (Of::Agent, PI)] {
+    let model = (Of::Model, PartId::LocalModel);
+    for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
         let fixture = HostFixture::new();
         let (script, mut asks) = Script::holding(&[held]);
         let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
@@ -637,17 +655,22 @@ async fn a_server_that_does_not_answer_fails_ollama_and_the_model_waits() {
     let why = "Ollama did not start: port taken";
     model.say(|s| s.state = ModelState::Failed(why.to_owned()));
     let opts = Opts {
-        model,
+        model: model.clone(),
         ..checked_by(&script)
     };
     let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
     asks.of(Of::Server).await.send(Err(silent())).unwrap();
     let snap = host.wait_broken(&[PartId::Ollama]).await;
     assert_eq!(part(&snap, PartId::Ollama).health, failed(why));
-    let model = part(&snap, PartId::LocalModel);
-    assert_eq!(model.health, PartHealth::Checking);
-    assert_eq!(model.waits_for, Some(PartId::Ollama));
+    let waiting = part(&snap, PartId::LocalModel);
+    assert_eq!(waiting.health, PartHealth::Checking);
+    assert_eq!(waiting.waits_for, Some(PartId::Ollama));
     assert_eq!(script.checks(Of::Model), 0);
+
+    // The server its manager brings up after that is another one to check.
+    model.say(|s| s.state = ModelState::Ready);
+    asks.of(Of::Server).await.send(Ok(())).unwrap();
+    host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
 }
 

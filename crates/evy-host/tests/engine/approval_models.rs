@@ -270,7 +270,10 @@ impl Host {
             .operations_in(&FX.rollback.states.interrupted)
             .unwrap();
         assert_eq!(dispatched, Vec::<String>::new());
-        if matches!(self.snap().classifier, ClassifierStatus::Failed(_)) {
+        // Only a second failed try ends the classifier; after any other the next message runs.
+        if why == "score" {
+            let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
+            self.wait_snap("the classifier failed", failed).await;
             let snap = self.wait_line(&[&next]).await;
             assert!(matches!(snap.blocked, Some(Blocked::Failed { .. })));
             return;

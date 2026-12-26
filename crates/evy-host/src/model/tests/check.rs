@@ -8,6 +8,8 @@ use crate::model::check::{ModelChecks, ModelFault, ModelTarget};
 /// A server that has one model, and says what each test sets.
 struct Server {
     answer: Mutex<Value>,
+    /// What it says of the model it was told to load.
+    loaded: Mutex<Value>,
     /// The answer waits for this.
     gate: Option<Notify>,
     asked: Mutex<Vec<(String, Value)>>,
@@ -30,7 +32,7 @@ async fn respond(
     } else if path == paths.tags {
         Json(json!({ "models": [{ "name": HAS, "model": HAS }] })).into_response()
     } else if path == paths.generate {
-        Json(json!({ "done": true })).into_response()
+        Json(server.loaded.lock().unwrap().clone()).into_response()
     } else {
         if let Some(gate) = &server.gate {
             gate.notified().await;
@@ -48,6 +50,7 @@ async fn respond(
 async fn serve_model(answer: Value, gate: Option<Notify>) -> (Arc<Server>, ModelTarget) {
     let server = Arc::new(Server {
         answer: Mutex::new(answer),
+        loaded: Mutex::new(json!({ "done": true })),
         gate,
         asked: Mutex::default(),
     });
@@ -114,6 +117,14 @@ async fn a_model_that_answers_wrongly_or_not_at_all_is_broken() {
         refused,
         Err(ModelFault::Refused("not enough memory".to_owned()))
     );
+    // A model that is not loaded is not asked.
+    *server.loaded.lock().unwrap() = json!({ "done": false });
+    let asked_before = server.asked.lock().unwrap().len();
+    let unloaded = checks().answers(&target).await;
+    assert_eq!(unloaded, Err(ModelFault::WrongAnswer));
+    let asked = server.asked.lock().unwrap()[asked_before..].to_vec();
+    let paths: Vec<&str> = asked.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, [OLLAMA.paths.tags, OLLAMA.paths.generate]);
 
     // The port of a server that is gone.
     let listener = std::net::TcpListener::bind(&FX.fake_ollama.bind).unwrap();
@@ -121,6 +132,16 @@ async fn a_model_that_answers_wrongly_or_not_at_all_is_broken() {
     drop(listener);
     let silent = checks().server(&address).await;
     assert_eq!(silent, Err(ModelFault::Silent { address }));
+}
+
+/// It took the question, so it is there: that is another failure than a server nothing answers at.
+#[tokio::test]
+async fn a_server_that_sends_nothing_for_too_long_is_late() {
+    let (_server, target) = serve_model(Value::Null, Some(Notify::new())).await;
+    let stalls = FX.timing.poll_interval;
+    let settings = Settings::defaults_with(|o| o.timing.model.pull_idle_timeout = stalls).unwrap();
+    let late = ModelChecks::new(&settings).answers(&target).await;
+    assert_eq!(late, Err(ModelFault::Late));
 }
 
 #[tokio::test]
