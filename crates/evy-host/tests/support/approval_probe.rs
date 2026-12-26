@@ -88,6 +88,13 @@ pub(crate) enum Fault {
     BrokenHookFile,
 }
 
+impl Fault {
+    /// Whether the hook still attaches the sessions, so the runtime passes its check.
+    pub(crate) fn attaches(self) -> bool {
+        self == Fault::Proxied
+    }
+}
+
 /// The proxy of the launch that runs now, when the fault is [`Fault::Proxied`].
 pub(crate) type ProxySlot = Arc<Mutex<Option<Arc<RouteProxy>>>>;
 

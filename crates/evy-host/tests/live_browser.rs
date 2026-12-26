@@ -214,6 +214,7 @@ async fn run(
                         assert!(at.elapsed() < TIMING.timeout(), "Stop took {:?}", at.elapsed());
                         return None;
                     }
+                    Event::PromptRefused { reason, .. } => panic!("{name} was refused: {reason:?}"),
                     _ => {}
                 },
                 changed = host.snapshot.changed() => changed.unwrap(),
