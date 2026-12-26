@@ -13,8 +13,10 @@ use super::checks::{CheckFault, Checked, PartChecks};
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
+use super::parts::{LocalClients, MakeClients};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
+use crate::config::Settings;
 use crate::config::defaults::ClassifierSettings;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
@@ -39,6 +41,33 @@ pub type PageScript =
 /// The message that started the task and the new message in, a word of `config/contracts/steer.json`
 /// out (`None`: the reading fails).
 pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// The settings of a model in, what it answers out: asked each time EVY calls another model.
+#[derive(Clone)]
+pub struct ModelScripts(pub Arc<dyn Fn(&Settings) -> Scripts + Send + Sync>);
+
+/// What one model answers.
+pub type Scripts = (IntentScript, PageScript, SteerScript);
+
+impl std::fmt::Debug for ModelScripts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelScripts").finish_non_exhaustive()
+    }
+}
+
+impl ModelScripts {
+    pub(super) fn clients(&self) -> MakeClients {
+        let scripts = self.0.clone();
+        Arc::new(move |settings| {
+            let (intent, pages, steer) = scripts(settings);
+            LocalClients {
+                intent: Arc::new(Scripted(intent)),
+                pages: Arc::new(ScriptedPages(pages)),
+                steer: Arc::new(steer),
+            }
+        })
+    }
+}
 
 impl EngineParts {
     /// Every check of a part passes, for tests.

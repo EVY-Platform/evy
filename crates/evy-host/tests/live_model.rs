@@ -122,9 +122,9 @@ async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
 
-async fn ollama_ps() -> Option<serde_json::Value> {
+/// What Ollama says of `model` while it is loaded.
+async fn ollama_ps(model: &str) -> Option<serde_json::Value> {
     let settings = live_settings();
-    let model = settings.model().id();
     let body: serde_json::Value = reqwest::get(format!(
         "{}{}",
         settings.model().ollama().base(),
@@ -165,7 +165,7 @@ async fn chat_on_pi() {
     let turns = host.store.turns(&reply.conversation_id).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].model, live_settings().model().id());
+    assert_eq!(turns[0].model, host.snapshot.borrow().model.model);
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
         .wait_snap("counts refreshed", TIMING.short_timeout(), |s| {
@@ -207,7 +207,10 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
         let (c, runtime, start) = host.wait_started().await;
         assert_eq!(runtime, kind);
         host.wait_chunk(&c).await;
-        let ps = ollama_ps().await.expect("model loaded while answering");
+        // Each host makes a copy of its own, since a name without its record is not EVY's.
+        let copy = host.snapshot.borrow().model.model.clone();
+        assert!(copy.starts_with("evy-"), "{copy}");
+        let ps = (ollama_ps(&copy).await).expect("the copy is loaded while answering");
         eprintln!(
             "while {kind} answers: /api/ps model {} runner {} context_length {}",
             ps["name"], ps["runner"], ps["context_length"]

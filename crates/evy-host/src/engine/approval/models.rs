@@ -3,15 +3,17 @@
 //! the check that waits for it; [`Core::decide_if_ready`] then decides what waits for nothing
 //! more.
 
+use std::sync::Arc;
+
 use super::reading::{Intent, Reading};
 use super::unchecked::{CLASSIFIER, Unmade};
-use super::{Approvals, Classified, Naming, OpState, Score};
+use super::{Approvals, Classified, Naming, OpState, Score, Services};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::classifier::program::Unready;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
-use crate::engine::intent::{Failure, coverage};
+use crate::engine::intent::{Failure, IntentExtractor, PageNamer, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
 use crate::engine::recover_state::step_words;
@@ -21,6 +23,18 @@ use crate::engine::{Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
 use evy_contracts::parts::PartId;
 use tokio::time::Instant;
+
+impl Services {
+    /// Asks these from now on.
+    pub(in crate::engine) fn ask(
+        &mut self,
+        intent: Arc<dyn IntentExtractor>,
+        pages: Arc<dyn PageNamer>,
+    ) {
+        self.intent = intent;
+        self.page_namer = pages;
+    }
+}
 
 impl Approvals {
     /// When the first of the steps not decided yet runs out of time. `None`: no step waits.

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -23,10 +23,13 @@ use evy_test_support::waits;
 
 mod answers;
 mod check;
+mod copy;
+mod fake;
 mod installs;
 mod shutdown;
 mod updates;
 
+use fake::{Fake, loaded_ps, no_models, serve};
 use installs::manager;
 
 #[derive(Deserialize)]
@@ -230,8 +233,13 @@ fn defaults() -> Settings {
     Settings::defaults()
 }
 
-/// The packaged model (what the fake Ollama serves unless a test says otherwise).
+/// The packaged model (what the fake Ollama has unless a test says otherwise).
 fn model_name() -> String {
+    defaults().model().base().to_owned()
+}
+
+/// EVY's copy of it.
+fn copy_name() -> String {
     defaults().model().id().to_owned()
 }
 
@@ -267,135 +275,6 @@ fn where_ollama_is_looked_for_follows_the_environment() {
     let programs = settings.programs();
     assert_eq!(programs.named("EVY_OLLAMA"), Some(&*lookup.named));
     assert_eq!(programs.search_path, lookup.search_path);
-}
-
-#[derive(Default)]
-struct Fake {
-    /// Answer at all (every endpoint returns 503 otherwise).
-    up: AtomicBool,
-    /// Also answer once this file exists (set by a fake `ollama serve` script).
-    up_marker: Option<PathBuf>,
-    tags: Mutex<Vec<String>>,
-    ps: Mutex<Value>,
-    /// NDJSON lines `/api/pull` streams, one per `pull_line_interval`.
-    pull_lines: Vec<Value>,
-    /// Overrides the fixture's `pull_line_interval`.
-    pull_line_interval: Option<Duration>,
-    /// `/api/pull` goes silent after this many lines (0: before sending the headers).
-    pull_stall_after: Option<usize>,
-    pull_bodies: Mutex<Vec<Value>>,
-    ps_calls: AtomicUsize,
-    /// When each `/api/version` request arrived, answered or not.
-    version_calls: Mutex<Vec<Instant>>,
-}
-
-impl Fake {
-    fn is_up(&self) -> bool {
-        self.up.load(Ordering::SeqCst) || self.up_marker.as_ref().is_some_and(|p| p.exists())
-    }
-}
-
-fn loaded_ps(ctx: u64) -> Value {
-    let model = model_name();
-    let f = &FX.fake_ollama;
-    json!({"models":[{"name":model,"model":model,"size":f.size,"context_length":ctx,"runner":f.runner,
-                          "details":{"format":f.format,"quantization_level":f.quantization_level}}]})
-}
-
-fn no_models() -> Value {
-    FX.real.empty_ps.clone()
-}
-
-fn unavailable() -> Response {
-    StatusCode::SERVICE_UNAVAILABLE.into_response()
-}
-
-async fn version(State(f): State<Arc<Fake>>) -> Response {
-    f.version_calls.lock().unwrap().push(Instant::now());
-    if !f.is_up() {
-        return unavailable();
-    }
-    axum::Json(json!({"version": FX.fake_ollama.version})).into_response()
-}
-
-async fn tags(State(f): State<Arc<Fake>>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    let models: Vec<Value> = f
-            .tags
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|n| {
-                let o = &FX.fake_ollama;
-                json!({"name":n,"model":n,"size":o.size,"details":{"format":o.format,"runner":o.runner}})
-            })
-            .collect();
-    axum::Json(json!({ "models": models })).into_response()
-}
-
-async fn ps(State(f): State<Arc<Fake>>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    f.ps_calls.fetch_add(1, Ordering::SeqCst);
-    axum::Json(f.ps.lock().unwrap().clone()).into_response()
-}
-
-async fn pull(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    f.pull_bodies.lock().unwrap().push(body.clone());
-    let succeeds = f
-        .pull_lines
-        .iter()
-        .any(|l| l["status"] == OLLAMA.pull_success);
-    if succeeds {
-        f.tags
-            .lock()
-            .unwrap()
-            .push(body["model"].as_str().unwrap().to_string());
-    }
-    if f.pull_stall_after == Some(0) {
-        std::future::pending::<()>().await;
-    }
-    let lines = f.pull_lines.clone();
-    let interval = f
-        .pull_line_interval
-        .unwrap_or(FX.fake_ollama.pull_line_interval);
-    let pace = tokio::time::interval_at(Instant::now() + interval, interval);
-    let stream =
-        futures::stream::unfold((pace, lines.into_iter()), |(mut pace, mut lines)| async {
-            let line = lines.next()?;
-            pace.tick().await;
-            Some((Ok::<_, Infallible>(format!("{line}\n")), (pace, lines)))
-        });
-    let stream = match f.pull_stall_after {
-        Some(n) => stream.take(n).chain(futures::stream::pending()).boxed(),
-        None => stream.boxed(),
-    };
-    Response::builder()
-        .header("content-type", FX.fake_ollama.pull_content_type.as_str())
-        .body(Body::from_stream(stream))
-        .unwrap()
-}
-
-async fn serve(fake: Arc<Fake>) -> String {
-    let paths = &OLLAMA.paths;
-    let app = Router::new()
-        .route(paths.version, get(version))
-        .route(paths.tags, get(tags))
-        .route(paths.ps, get(ps))
-        .route(paths.pull, post(pull))
-        .with_state(fake);
-    let listener = tokio::net::TcpListener::bind(&FX.fake_ollama.bind)
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    endpoint_at(&FX.fake_ollama.endpoint, addr)
 }
 
 fn endpoint_at(template: &str, addr: std::net::SocketAddr) -> String {
@@ -500,7 +379,7 @@ async fn detects_a_running_ollama_and_polls_ps() {
     assert_eq!(s.version.as_deref(), Some(f.version.as_str()));
     assert!(!s.managed, "this host did not start Ollama");
     assert_eq!(s.endpoint, endpoint);
-    assert_eq!(s.model, model_name());
+    assert_eq!(s.model, copy_name());
     assert_eq!(
         s.runner.as_deref(),
         Some(f.runner.as_str()),
@@ -679,22 +558,24 @@ async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
         ..Fake::default()
     };
     fake.up.store(true, Ordering::SeqCst);
+    let copy = format!("evy-{other}");
     *fake.ps.lock().unwrap() = json!({"models": [
-        {"name": other, "model": other, "context_length": scenario.context_length, "runner": scenario.runner}
+        {"name": copy, "model": copy, "context_length": scenario.context_length, "runner": scenario.runner}
     ]});
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.model = other.to_owned();
+    config.called.clone_from(&copy);
     let m = manager(config, tmp.path(), None);
-    assert_eq!(m.status().borrow().model, other);
+    assert_eq!(m.status().borrow().model, copy);
     assert_eq!(m.status().borrow().endpoint, endpoint);
     m.start(LogSink::discard());
     let s = wait_for(&m, "loaded", |s| s.loaded).await;
     assert_eq!(s.state, ModelState::Ready);
     assert_eq!(s.context_length, Some(scenario.context_length));
     assert_eq!(*fake.pull_bodies.lock().unwrap(), vec![pull_body(other)]);
-    assert_eq!(*fake.tags.lock().unwrap(), vec![other.to_owned()]);
+    assert_eq!(*fake.tags.lock().unwrap(), [other, &*copy]);
     m.shutdown().await;
 }
 
@@ -753,7 +634,6 @@ fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
         &[
             ("tmp", &dir.join(&serve.spawned_tmp).display().to_string()),
             ("spawned", &dir.join(&serve.spawned).display().to_string()),
-            ("context_variable", model.model().context_variable()),
             ("host_variable", model.model().host_variable()),
             ("tail", tail),
         ],
@@ -765,7 +645,7 @@ fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn spawns_a_detached_serve_with_the_context_length() {
+async fn spawns_a_detached_serve_at_its_address() {
     let tmp = tempfile::tempdir().unwrap();
     fake_binary(tmp.path(), &FX.serve.tails.long);
     let fake = Fake {
@@ -792,10 +672,6 @@ async fn spawns_a_detached_serve_with_the_context_length() {
             .to_string()
     };
     assert_eq!(field("args"), FX.serve.args);
-    assert_eq!(
-        field("ctx"),
-        defaults().model().ollama_context().to_string()
-    );
     assert_eq!(Some(field("host")), origin(&endpoint).host_port());
     assert_eq!(field("pid"), field("pgid"), "own session and process group");
     let log = std::fs::read_to_string(DataLayout::new(tmp.path()).ollama_log()).unwrap();

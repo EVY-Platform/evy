@@ -157,7 +157,7 @@ fn miss_labels(
 }
 
 async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
-    let model = settings.model().id();
+    let model = settings.model().base();
     let probe = bench::probe(settings).await;
     if let Some(failure) = probe.failure {
         bail!("{model} cannot run here: {failure}");
@@ -317,12 +317,12 @@ async fn pages(settings: &Settings, split: Option<&str>) -> Result<()> {
         .collect();
     let probe = bench::probe(settings).await;
     if let Some(failure) = probe.failure {
-        bail!("{} cannot run here: {failure}", settings.model().id());
+        bail!("{} cannot run here: {failure}", settings.model().base());
     }
     let (prompt, schema) = bench::page_versions();
     println!(
         "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
-        settings.model().id(),
+        settings.model().base(),
         probe.version,
         split.unwrap_or("all")
     );
@@ -396,12 +396,12 @@ async fn steer(settings: &Settings, split: Option<&str>) -> Result<()> {
         .collect();
     let probe = bench::probe(settings).await;
     if let Some(failure) = probe.failure {
-        bail!("{} cannot run here: {failure}", settings.model().id());
+        bail!("{} cannot run here: {failure}", settings.model().base());
     }
     let (prompt, schema) = bench::steer_versions();
     println!(
         "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
-        settings.model().id(),
+        settings.model().base(),
         probe.version,
         split.unwrap_or("all")
     );

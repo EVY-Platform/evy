@@ -22,6 +22,12 @@ pub(super) struct VersionResponse {
     pub(super) version: String,
 }
 
+/// What Ollama says when it refuses.
+#[derive(Deserialize)]
+pub(super) struct Refusal {
+    pub(super) error: String,
+}
+
 /// `GET /api/tags`. Also read by local intent extraction to find its own model.
 #[derive(Deserialize, Default)]
 pub(crate) struct TagsResponse {
@@ -35,7 +41,6 @@ pub(crate) struct TagModel {
     name: String,
     #[serde(default)]
     model: String,
-    #[cfg(feature = "test-support")]
     #[serde(default)]
     pub(crate) digest: Option<String>,
     #[serde(default)]
@@ -91,6 +96,23 @@ impl PsResponse {
                 runner: m.runner.clone(),
                 context_length: m.context_length,
             })
+    }
+}
+
+/// `POST /api/show`: only what a model's own settings are, one `name value` a line.
+#[derive(Deserialize)]
+pub(super) struct ShowResponse {
+    #[serde(default)]
+    parameters: String,
+}
+
+impl ShowResponse {
+    /// The context the model is loaded with when a call asks for none.
+    pub(super) fn context(&self) -> Option<u64> {
+        self.parameters.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("num_ctx")).then(|| words.next()?.parse().ok())?
+        })
     }
 }
 

@@ -171,6 +171,10 @@ impl RuntimeAdapter for Hooked {
         self.inner.prepare(progress).await
     }
 
+    fn use_model(&self, model: &ModelSettings) {
+        self.inner.use_model(model);
+    }
+
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.inner.write_model(model)
     }

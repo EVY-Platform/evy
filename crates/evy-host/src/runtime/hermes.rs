@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -117,7 +117,7 @@ struct Gateway {
 )]
 pub struct HermesAdapter {
     layout: DataLayout,
-    model: ModelSettings,
+    model: RwLock<ModelSettings>,
     lifecycle: HermesLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
@@ -144,7 +144,7 @@ impl HermesAdapter {
             features: FoundFeatures::new(RuntimeKind::Hermes),
             native: NativeLaunch::new(RuntimeKind::Hermes, config, host),
             layout,
-            model: config.settings.model().clone(),
+            model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.hermes().clone(),
             timing: config.settings.tools(),
@@ -152,6 +152,13 @@ impl HermesAdapter {
             log: std::sync::Mutex::new(LogSink::discard()),
             profile: std::sync::Mutex::new(()),
         }
+    }
+
+    /// EVY's model, which a new profile names.
+    fn model(&self) -> ModelSettings {
+        (self.model.read())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn launch_from(
@@ -273,7 +280,7 @@ impl HermesAdapter {
     fn log(&self) -> LogSink {
         self.log
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
@@ -297,9 +304,9 @@ impl HermesAdapter {
         launch: &LaunchGroups,
         tools: Option<&ToolEndpoint>,
     ) -> Result<ModelBinding> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         self.create_folders()?;
-        let config = profiles::render_hermes(&self.model, tools, launch, &self.timing)?;
+        let config = profiles::render_hermes(&self.model(), tools, launch, &self.timing)?;
         let rules = &profiles::PROFILE_RULES.hermes;
         let env = ProfileFile {
             path: self.env_path(),
@@ -587,11 +594,11 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     fn context_window(&self) -> u64 {
-        self.model.ollama_context()
+        self.model().ollama_context()
     }
 
     fn check_settings(&self) -> Result<()> {
-        profiles::check_hermes_settings(&self.model, &self.timing)
+        profiles::check_hermes_settings(&self.model(), &self.timing)
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -621,8 +628,12 @@ impl RuntimeAdapter for HermesAdapter {
             .map(drop)
     }
 
+    fn use_model(&self, model: &ModelSettings) {
+        *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
+    }
+
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         if self.config_path().exists() {
             let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
             let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
@@ -645,10 +656,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log.clone();
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
@@ -704,10 +712,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log;
         self.stop_gateway().await
     }
 }

@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -89,7 +89,7 @@ static LAUNCH: LazyLock<PiLaunch> =
 )]
 pub struct PiAdapter {
     layout: DataLayout,
-    model: ModelSettings,
+    model: RwLock<ModelSettings>,
     lifecycle: PiLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
@@ -117,13 +117,20 @@ impl PiAdapter {
             features: FoundFeatures::new(RuntimeKind::Pi),
             native: NativeLaunch::new(RuntimeKind::Pi, config, host),
             layout,
-            model: config.settings.model().clone(),
+            model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
             profile: Mutex::new(None),
         }
+    }
+
+    /// EVY's model, which a new profile names.
+    fn model(&self) -> ModelSettings {
+        (self.model.read())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn launch_from(
@@ -281,7 +288,7 @@ impl PiAdapter {
     fn log(&self) -> LogSink {
         self.log
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
@@ -300,11 +307,11 @@ impl PiAdapter {
         tools: Option<&ToolEndpoint>,
         command_prefix: Option<&str>,
     ) -> Result<ModelBinding> {
-        let mut written = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut written = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let agent = self.agent_dir();
         create_folder(&self.workspace())?;
         let hook = native_tools::write_pi_hook(&self.layout)?;
-        let profile = profiles::render_pi(&self.model, tools, launch, &hook, command_prefix)?;
+        let profile = profiles::render_pi(&self.model(), tools, launch, &hook, command_prefix)?;
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let file = |name: &str, rules, evys| ProfileFile {
             path: agent.join(name),
@@ -338,7 +345,7 @@ impl PiAdapter {
         let group = self
             .group
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(group) = group
             && !process::stop_group(group, self.lifecycle.stop_wait, self.lifecycle.stop_poll).await
@@ -409,11 +416,11 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn context_window(&self) -> u64 {
-        self.model.pi_context()
+        self.model().pi_context()
     }
 
     fn check_settings(&self) -> Result<()> {
-        profiles::check_pi_settings(&self.model)
+        profiles::check_pi_settings(&self.model())
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -444,8 +451,12 @@ impl RuntimeAdapter for PiAdapter {
             .map(drop)
     }
 
+    fn use_model(&self, model: &ModelSettings) {
+        *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
+    }
+
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let [models, settings] = [&rules.models, &rules.settings].map(FileRules::of_a_model_change);
         let file = |name: &str, rules, evys: &Value| -> Result<_> {
@@ -482,10 +493,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log.clone();
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
         let programs = self.programs.for_start().await?;
@@ -500,10 +508,7 @@ impl RuntimeAdapter for PiAdapter {
         let agent = AcpConnection::launch(launch.spec.command(), log.clone(), &self.acp)
             .context("starting Pi")?;
         let group = agent.pid().context("pi-acp exited at once")?;
-        *self
-            .group
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(group);
+        *self.group.lock().unwrap_or_else(PoisonError::into_inner) = Some(group);
         let started = StartedGroup {
             kind: RuntimeKind::Pi,
             name: "pi-acp",
@@ -536,7 +541,7 @@ impl RuntimeAdapter for PiAdapter {
         );
         let path = self.import_path(session_id);
         let selected = (self.profile.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .context("no launch has read Pi's profile")?;
         let model = pi_session::SessionModel {
@@ -601,10 +606,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log;
         self.end_recorded().await
     }
 }

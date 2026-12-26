@@ -626,6 +626,8 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
+    fn use_model(&self, _model: &ModelSettings) {}
+
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.name_model(profiles::binding(self.kind, model));
         Ok(())

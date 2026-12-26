@@ -7,6 +7,8 @@
   "settings_keys": {
     "selected_runtime": "selected_runtime",
     "name": "name",
-    "reinstalled_prefix": "reinstalled."
+    "reinstalled_prefix": "reinstalled.",
+    "model_copies": "model_copies",
+    "model_downloads": "model_downloads"
   }
 }

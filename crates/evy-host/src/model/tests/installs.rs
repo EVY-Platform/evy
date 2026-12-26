@@ -18,7 +18,7 @@ use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 use crate::disk::write_atomic_executable;
 
-fn store(dir: &Path) -> Store {
+pub(super) fn store(dir: &Path) -> Store {
     Store::open(&DataLayout::new(dir).db(), &defaults().engine().store).unwrap()
 }
 

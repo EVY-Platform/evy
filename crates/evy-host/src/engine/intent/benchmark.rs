@@ -25,6 +25,12 @@ use crate::engine::intent::coverage::match_intent;
 use crate::engine::policy::table::{PERMISSIONS, Sensitivity};
 use crate::engine::policy::{Decision, Operation, assess, decide};
 
+/// Asks the model of the settings itself: only a running host makes the copy of it that EVY calls.
+fn client(settings: &Settings) -> OllamaExtractor {
+    let base = settings.model().clone().without_copy();
+    OllamaExtractor::new(&settings.clone().with_model(base))
+}
+
 pub fn versions() -> (String, String) {
     (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
 }
@@ -51,7 +57,7 @@ pub async fn name_page(settings: &Settings, address: &str, title: Option<&str>) 
         address,
         title: title.map(str::to_owned),
     };
-    let namer = OllamaExtractor::new(settings);
+    let namer = client(settings);
     let started = Instant::now();
     let subject = namer.name_page(&question).await;
     Ok(Naming {
@@ -77,7 +83,7 @@ pub struct SteerSample {
 /// Ask the host's steer reader once whether `message`, sent while EVY works on `task`, is about
 /// that task.
 pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> SteerSample {
-    let reader = OllamaExtractor::new(settings);
+    let reader = client(settings);
     let question = SteerQuestion {
         task: task.to_owned(),
         message: message.to_owned(),
@@ -100,7 +106,7 @@ pub fn asks_to_read(subject: &str) -> Option<bool> {
 }
 
 pub async fn probe(settings: &Settings) -> Probe {
-    OllamaExtractor::new(settings).probe().await
+    client(settings).probe().await
 }
 
 pub struct Extraction {
@@ -121,7 +127,7 @@ impl fmt::Debug for Extraction {
 
 /// Run the host's extractor once on `message`.
 pub async fn extract(settings: &Settings, message: &str) -> Extraction {
-    let extractor = OllamaExtractor::new(settings);
+    let extractor = client(settings);
     let started = Instant::now();
     let result = extractor.run(message).await;
     let elapsed = started.elapsed();

@@ -23,7 +23,7 @@ use super::intent::{IntentExtractor, PageNamer};
 use crate::api::PeerStatus;
 #[cfg(feature = "test-support")]
 use crate::api::StartFailure;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, Settings};
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::manager::ToolManager;
@@ -65,6 +65,28 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
+    /// Makes those three again for another model. `None`: they stay as they are.
+    clients: Option<MakeClients>,
+}
+
+/// What asks the local model for EVY: one client reads what I ask for, names web pages and reads the
+/// messages sent during a task.
+pub(super) struct LocalClients {
+    pub intent: Arc<dyn IntentExtractor>,
+    pub pages: Arc<dyn PageNamer>,
+    pub steer: Arc<dyn SteerReader>,
+}
+
+pub(super) type MakeClients = Arc<dyn Fn(&Settings) -> LocalClients + Send + Sync>;
+
+impl LocalClients {
+    fn of<M: IntentExtractor + PageNamer + SteerReader + 'static>(local: Arc<M>) -> LocalClients {
+        LocalClients {
+            intent: local.clone(),
+            pages: local.clone(),
+            steer: local,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -88,16 +110,15 @@ impl EngineParts {
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
     ) -> Self {
-        let local = Arc::new(super::scripts::Unanswered);
+        let local = LocalClients::of(Arc::new(super::scripts::Unanswered));
         Self::with_local_model(adapters, model, sync, local)
     }
 
-    /// `local` reads what I ask for, names web pages and reads the messages sent during a task.
-    fn with_local_model<M: IntentExtractor + PageNamer + SteerReader + 'static>(
+    fn with_local_model(
         adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
-        local: Arc<M>,
+        local: LocalClients,
     ) -> Self {
         EngineParts {
             adapters,
@@ -107,11 +128,21 @@ impl EngineParts {
             checks: Arc::new(NoChecks),
             hooks: EngineHooks::default(),
             clock: Clock::system(),
-            intent: local.clone(),
-            pages: local.clone(),
-            steer: local,
+            intent: local.intent,
+            pages: local.pages,
+            steer: local.steer,
             classifier: ClassifierSource::Packaged,
+            clients: None,
         }
+    }
+
+    /// What makes the clients of another model.
+    pub(super) fn make_clients(&self) -> Option<MakeClients> {
+        #[cfg(feature = "test-support")]
+        if let Some(scripted) = &self.hooks.models {
+            return Some(scripted.clients());
+        }
+        self.clients.clone()
     }
 
     /// The real parts, for the owner whose process this is.
@@ -148,8 +179,11 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; both once more after a failure. The steer reader runs
         // once per message sent during a task.
-        let local = Arc::new(OllamaExtractor::new(&config.settings));
+        let clients: MakeClients =
+            Arc::new(|settings| LocalClients::of(Arc::new(OllamaExtractor::new(settings))));
+        let local = clients(&config.settings);
         let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
+        parts.clients = Some(clients);
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
@@ -185,6 +219,9 @@ pub struct EngineHooks {
     pub fixes: Vec<(PartId, FixKind, FixHandler)>,
     /// What some tools need, and the fix that a call of one asks for.
     pub needs: Vec<Need>,
+    /// What each model answers that EVY calls after the first.
+    #[cfg(feature = "test-support")]
+    pub models: Option<super::scripts::ModelScripts>,
 }
 
 /// One operation whose classifier inputs the engine projected.

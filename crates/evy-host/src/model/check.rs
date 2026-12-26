@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::time::Instant;
 
-use super::answers::{TagsResponse, VersionResponse};
+use super::answers::{Refusal, TagsResponse, VersionResponse};
 use super::http_client;
 use crate::config::Settings;
 use crate::config::defaults::MODEL;
@@ -74,12 +74,6 @@ struct Said {
 #[derive(Deserialize)]
 struct Loaded {
     done: bool,
-}
-
-/// What Ollama says when it refuses.
-#[derive(Deserialize)]
-struct Refusal {
-    error: String,
 }
 
 impl ModelChecks {

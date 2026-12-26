@@ -186,6 +186,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// `model` is EVY's from now on: the next profile that is not there yet names it.
+    fn use_model(&self, model: &ModelSettings);
+
     /// Puts EVY's model `model` in the runtime's profile, once: its name, its address and its
     /// context, and nothing else. The next start reads it. A profile that is not there yet is left
     /// for the runtime's next `prepare`.

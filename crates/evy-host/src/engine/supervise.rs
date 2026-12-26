@@ -29,7 +29,7 @@ use super::texts::TEXT;
 use super::turn_state::{PauseCause, TurnEnd};
 use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::{OtherModel, RuntimeState, StoreName};
+use crate::api::{RuntimeState, StoreName};
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::deps::installs::MESSAGES;
@@ -532,11 +532,7 @@ impl Core {
                 self.store_failed(StoreName::Chat, &error);
             }
         }
-        let evys = profiles::binding(kind, self.config.settings.model());
-        self.snap.runtime.other_model = (evys != *agents).then(|| OtherModel {
-            agents: agents.clone(),
-            evys,
-        });
+        self.note_model(agents);
     }
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {

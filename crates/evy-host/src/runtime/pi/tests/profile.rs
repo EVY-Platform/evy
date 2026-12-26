@@ -46,7 +46,7 @@ fn push_value(list: &mut Value, entry: Value) {
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
     let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-    profiles::render_pi(&a.model, tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
+    profiles::render_pi(&a.model(), tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
 }
 
 #[test]
@@ -103,7 +103,7 @@ async fn my_model_edit_survives_a_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     edit(&a, &FX.layout.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);
@@ -151,7 +151,7 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     assert!(!path(&a, &l.models).exists(), "the next launch writes it");
 
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     edit(&a, &l.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);
@@ -205,7 +205,7 @@ fn a_model_change_refuses_providers_that_are_no_mapping() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     let files = || [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
     for (providers, at) in [
         (json!("mine"), "providers".to_owned()),

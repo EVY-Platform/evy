@@ -195,7 +195,7 @@
       "#!/bin/sh",
       "echo \"fake ollama $*\"",
       "pgid=$(ps -o pgid= -p $$ | tr -d ' ')",
-      "printf 'args=%s\\nctx=%s\\nhost=%s\\npid=%s\\npgid=%s\\n' \"$*\" \"${context_variable}\" \"${host_variable}\" $$ \"$pgid\" > '{tmp}'",
+      "printf 'args=%s\\nhost=%s\\npid=%s\\npgid=%s\\n' \"$*\" \"${host_variable}\" $$ \"$pgid\" > '{tmp}'",
       "mv '{tmp}' '{spawned}'",
       "{tail}",
       ""

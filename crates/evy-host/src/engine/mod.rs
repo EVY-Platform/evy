@@ -323,6 +323,8 @@ pub(crate) struct Core {
     turn: Option<Turn>,
     waiting: WaitingLine,
     steer_reader: Arc<dyn intent::steer::SteerReader>,
+    /// Makes what asks the local model again, for another model.
+    clients: Option<parts::MakeClients>,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
@@ -540,6 +542,7 @@ impl Core {
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {
                     self.snap.model = rx.borrow_and_update().clone();
+                    self.follow_copy();
                     self.check_model_context();
                 }
                 _ => self.model_rx = None,

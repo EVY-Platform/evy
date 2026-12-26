@@ -482,6 +482,8 @@ pub struct OllamaPaths {
     pub generate: &'static str,
     /// A model's details, including the least Ollama version it runs on.
     pub show: &'static str,
+    /// Makes a model from another, with settings of its own.
+    pub create: &'static str,
 }
 
 pub static OLLAMA: OllamaContract = OllamaContract {
@@ -493,6 +495,7 @@ pub static OLLAMA: OllamaContract = OllamaContract {
         chat: "/api/chat",
         generate: "/api/generate",
         show: "/api/show",
+        create: "/api/create",
     },
     pull_stream: true,
     pull_success: "success",
@@ -601,6 +604,10 @@ pub struct SettingsKeys {
     pub name: String,
     /// The runtime's name follows it.
     pub reinstalled_prefix: String,
+    /// The copies EVY made of a model, each with its digest.
+    pub model_copies: String,
+    /// The models EVY downloaded, each with its digest.
+    pub model_downloads: String,
 }
 
 #[derive(Debug)]

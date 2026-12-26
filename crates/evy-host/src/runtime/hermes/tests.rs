@@ -262,7 +262,7 @@ fn pm_calls(a: &HermesAdapter) -> Vec<String> {
 }
 
 fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
-    profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
+    profiles::render_hermes(&a.model(), tools, &a.launch_now(), &a.timing).unwrap()
 }
 
 #[test]

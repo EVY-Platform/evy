@@ -14,6 +14,7 @@ use crate::config::environment::name;
 use crate::config::timing::millis;
 use crate::engine::intent::steer::SteerAbout;
 use crate::engine::scripts::{SteerScript, Unanswered};
+use crate::runtime::profiles;
 
 /// `config/fixtures/host/intent.json`.
 #[derive(Deserialize)]
@@ -56,6 +57,8 @@ struct FakeSettings {
     newer_requires: String,
     digest: String,
     agent_model: String,
+    /// An address that is not this computer's.
+    elsewhere: String,
     /// A `/api/chat` reply whose `message.content` each test fills.
     envelope: Value,
     #[serde(rename = "timeout_ms", deserialize_with = "millis")]
@@ -152,7 +155,7 @@ async fn version(State(f): State<Arc<Fake>>) -> Response {
 
 async fn tags(State(f): State<Arc<Fake>>) -> Response {
     f.hits.fetch_add(1, Ordering::SeqCst);
-    let model = FX.fake.agent_model.clone();
+    let model = called();
     let models: Vec<Value> = (f.installed.then_some(model).into_iter())
         .map(|m| json!({ "name": m, "model": m, "digest": FX.fake.digest }))
         .collect();
@@ -186,6 +189,11 @@ async fn serve(fake: Arc<Fake>) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
+}
+
+/// EVY's copy of the model of the settings.
+fn called() -> String {
+    format!("evy-{}", FX.fake.agent_model)
 }
 
 fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
@@ -241,7 +249,7 @@ async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
         panic!("one call: {chats:?}");
     };
     let contract = &*PAGE_SUBJECT;
-    assert_eq!(body["model"], FX.fake.agent_model.as_str());
+    assert_eq!(body["model"], called());
     assert_eq!(body["format"], contract.schema);
     assert_eq!(body["stream"], json!(false));
     assert!(body.get("tools").is_none());
@@ -323,7 +331,7 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     let [body] = chats.as_slice() else {
         panic!("one call: {chats:?}");
     };
-    assert_eq!(settings.model().id(), FX.fake.agent_model);
+    assert_eq!(settings.model().id(), called());
     assert_eq!(body["model"], json!(settings.model().id()));
     assert_eq!(body["stream"], json!(false));
     assert_eq!(body["think"], json!(INTENT.think));
@@ -372,6 +380,26 @@ async fn every_call_asks_for_the_configured_context() {
         .map(|body| body["options"]["num_ctx"].clone())
         .collect();
     assert_eq!(asked, vec![json!(settings.model().ollama_context()); 3]);
+}
+
+#[tokio::test]
+async fn evys_calls_and_a_new_profile_name_the_copy() {
+    let fake = Fake::new(says_now());
+    let settings = settings(&serve(fake.clone()).await, None);
+    let read = OllamaExtractor::new(&settings).read(steer_question()).await;
+    assert_eq!(read, Ok(SteerAbout::Now).into());
+    assert_eq!(fake.chats.lock().unwrap()[0]["model"], called());
+    let pi = profiles::pi_settings(settings.model());
+    assert_eq!(pi["defaultModel"], called());
+    let hermes = profiles::hermes_config(settings.model());
+    assert_eq!(hermes["model"]["default"], called());
+
+    // Nothing is made on another computer: the name there is called as it is.
+    let env = Environment::empty()
+        .with(name(EnvTarget::OllamaUrl), &FX.fake.elsewhere)
+        .with(name(EnvTarget::Model), &FX.fake.agent_model);
+    let elsewhere = Settings::resolve(&env).unwrap();
+    assert_eq!(elsewhere.model().id(), FX.fake.agent_model);
 }
 
 #[tokio::test]
@@ -615,7 +643,7 @@ async fn steer_reading_is_one_fresh_tool_free_call_with_both_messages() {
         let [body] = chats.as_slice() else {
             panic!("one call: {chats:?}");
         };
-        assert_eq!(body["model"], FX.fake.agent_model.as_str());
+        assert_eq!(body["model"], called());
         assert_eq!(body["format"], STEER.schema);
         assert_eq!(body["stream"], json!(false));
         assert_eq!(body["think"], json!(STEER.think));

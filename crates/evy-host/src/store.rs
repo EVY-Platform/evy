@@ -68,6 +68,14 @@ pub mod settings_keys {
         let prefix = &STORAGE.settings_keys.reinstalled_prefix;
         format!("{prefix}{}", kind.as_str())
     }
+
+    pub(crate) fn model_copies() -> &'static str {
+        &STORAGE.settings_keys.model_copies
+    }
+
+    pub(crate) fn model_downloads() -> &'static str {
+        &STORAGE.settings_keys.model_downloads
+    }
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.

@@ -6,8 +6,8 @@ How EVY works under the hood, and how its checks run. [README](../../README.md) 
 
 EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program on your `PATH` and in the usual places, and starts the first one it finds. If you set `EVY_OLLAMA`, EVY uses that program and no other, and says so when it is not there. Only when there is none does EVY install it, the way Ollama's makers do:
 
-- **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size and address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
-- **Linux:** EVY runs [one script](../config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size and address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
+- **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
+- **Linux:** EVY runs [one script](../config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
 
 EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY says so in a chat and asks again only when you press **Ask again**, also after you quit it. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
 
@@ -55,7 +55,11 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 
 ## Ollama on Linux
 
-The Ollama EVY installs runs as the system service `ollama`, with the context length in `/etc/systemd/system/ollama.service.d/evy.conf`. A service that was there before keeps its own: set `OLLAMA_CONTEXT_LENGTH=65536` for it, or stop it and let EVY start Ollama.
+The Ollama EVY installs runs as the system service `ollama`, with its address in `/etc/systemd/system/ollama.service.d/evy.conf`.
+
+## EVY's copy of the model
+
+EVY and new agent profiles call EVY's own copy of the model, `evy-qwen3.5:9b-mlx`, which has the context size in it: Pi cannot ask for one. EVY makes it with `POST /api/create` from the model it downloaded or found, on any Ollama of this computer, and it takes no extra disk space. EVY sets no context on Ollama itself. The settings `model_copies` and `model_downloads` in `evy.db` hold the name and digest of each model EVY made or downloaded. A model without a matching record is yours: EVY never makes or downloads one over it, and takes the next name (`evy-2-…`) when one of yours has the name of the copy.
 
 ## The parts EVY needs
 

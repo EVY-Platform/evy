@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
-use endpoints::OllamaOrigin;
+use endpoints::{OllamaManagement, OllamaOrigin};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_contracts::wire_name;
@@ -203,7 +203,9 @@ impl HostSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSettings {
-    id: String,
+    base: String,
+    /// EVY's own copy of `base`. `None` on another computer, where EVY makes none.
+    copy: Option<String>,
     reasoning_effort: String,
     ollama: OllamaOrigin,
     runtime_base: Url,
@@ -212,20 +214,47 @@ pub struct ModelSettings {
     hermes_minimum: u64,
     timing: ModelTiming,
     serve_args: Vec<String>,
-    context_variable: String,
     host_variable: String,
     use_proxy: bool,
 }
 
 impl ModelSettings {
+    /// The model that EVY and its agents call.
     pub fn id(&self) -> &str {
-        &self.id
+        self.copy.as_deref().unwrap_or(&self.base)
+    }
+
+    /// The model of the settings, which EVY's copy is made from.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// `base` as EVY's copy of it is named when nothing else has the name.
+    fn copy_of(base: &str) -> String {
+        format!("{}{base}", MODEL.model.copy_prefix)
+    }
+
+    /// The same settings, whose copy has this name. Without a copy they stay as they are.
+    #[must_use]
+    pub(crate) fn with_copy(mut self, name: &str) -> ModelSettings {
+        if let Some(copy) = &mut self.copy {
+            name.clone_into(copy);
+        }
+        self
+    }
+
+    /// The same settings, which call the model they name.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub(crate) fn without_copy(mut self) -> ModelSettings {
+        self.copy = None;
+        self
     }
 
     /// Display name: the model id, so a profile never shows one model under another's name.
     /// Presentation only: identities and history hashes never include it.
     pub fn label(&self) -> &str {
-        &self.id
+        self.id()
     }
 
     pub(crate) fn reasoning_effort(&self) -> &str {
@@ -241,7 +270,7 @@ impl ModelSettings {
         &self.runtime_base
     }
 
-    /// Context a managed Ollama serves and Hermes is configured with.
+    /// Context of every call: EVY's copy has it, and Hermes is configured with it.
     pub fn ollama_context(&self) -> u64 {
         self.ollama_context
     }
@@ -261,11 +290,6 @@ impl ModelSettings {
 
     pub(crate) fn serve_args(&self) -> &[String] {
         &self.serve_args
-    }
-
-    /// Child variable carrying [`ModelSettings::ollama_context`] to a spawned `ollama serve`.
-    pub(crate) fn context_variable(&self) -> &str {
-        &self.context_variable
     }
 
     /// Child variable carrying the listen address to a spawned `ollama serve`.
@@ -334,14 +358,16 @@ impl Settings {
             }
         };
         let runtime_base = endpoints::runtime_base(&ollama, &MODEL.runtime_api_path);
-        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
+        let base = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
+        let copied = ollama.management() == OllamaManagement::Local;
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = operational.timing.model;
         let model = ModelSettings {
-            id,
+            copy: copied.then(|| ModelSettings::copy_of(&base)),
+            base,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
             ollama,
             runtime_base,
@@ -350,7 +376,6 @@ impl Settings {
             hermes_minimum: MODEL.context.hermes_minimum_tokens,
             timing,
             serve_args: MODEL.binary.serve_args.clone(),
-            context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
         };
@@ -391,6 +416,13 @@ impl Settings {
 
     pub fn model(&self) -> &ModelSettings {
         &self.model
+    }
+
+    /// The same settings with another model to call.
+    #[must_use]
+    pub(crate) fn with_model(mut self, model: ModelSettings) -> Settings {
+        self.model = model;
+        self
     }
 
     pub(crate) fn programs(&self) -> &ProgramSettings {
@@ -469,7 +501,7 @@ impl Settings {
     pub(crate) fn example_default(&self, target: EnvTarget) -> Option<String> {
         match target {
             EnvTarget::OllamaUrl => Some(self.model.ollama.base()),
-            EnvTarget::Model => Some(self.model.id.clone()),
+            EnvTarget::Model => Some(self.model.base.clone()),
             EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
             EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),

@@ -401,7 +401,7 @@ async fn the_session_identity_follows_the_profiles_model() {
     assert!(!host.row(&conv, kind).dirty);
     let other = OtherModel {
         agents: packaged_model(kind),
-        evys: another_model(kind),
+        evys: profiles::binding(kind, other_settings().model()),
     };
     assert_eq!(host.snap().runtime.other_model, Some(other));
     host.shutdown().await;

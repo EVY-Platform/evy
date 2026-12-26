@@ -75,13 +75,18 @@ impl ServerTool {
     pub(super) fn remember(&self, program: Resolved) -> Result<(), String> {
         let saved = self.store.remember_program(program);
         saved.map(drop).map_err(|e| {
-            if database_failed(&e)
-                && let Some(failures) = self.failures.get()
-            {
-                let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), &e);
-                channel::tell(failures, failure);
-            }
+            self.store_failed(&e);
             format!("{e:#}")
         })
+    }
+
+    /// Tells the engine about `error` of the store, when the database itself failed.
+    pub(super) fn store_failed(&self, error: &anyhow::Error) {
+        if database_failed(error)
+            && let Some(failures) = self.failures.get()
+        {
+            let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), error);
+            channel::tell(failures, failure);
+        }
     }
 }

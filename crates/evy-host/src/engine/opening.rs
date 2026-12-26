@@ -38,11 +38,12 @@ use crate::api::{
     StoreName,
 };
 use crate::channel;
-use crate::config::{HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
+use crate::config::{HostConfig, InUse, NoHomeFolder, Settings, host_id as host_id_of};
 use crate::deps;
 use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::LogSink;
+use crate::model::copy;
 #[cfg(feature = "test-support")]
 use crate::runtime::RuntimeAdapter;
 use crate::store::{Store, settings_keys};
@@ -501,7 +502,7 @@ fn check_adapters(parts: &EngineParts) -> Result<()> {
 /// Opens the stores of `folder`, builds the parts and spawns the engine. The rest of the start is
 /// [`Core::startup`], on the engine's task.
 fn open<T>(
-    config: HostConfig,
+    mut config: HostConfig,
     folder: Arc<Folder>,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
 ) -> Result<Opened<T>, StartFailure> {
@@ -512,7 +513,7 @@ fn open<T>(
     let layout = config.layout();
     let (db, permissions_db) = (layout.db(), layout.permissions_db());
     let chats = failed_at(StartPart::ChatStore, &db);
-    let settings = config.settings.engine();
+    let settings = config.settings.engine().clone();
     let store = folder.open_store(
         StoreName::Chat,
         &db,
@@ -520,6 +521,7 @@ fn open<T>(
         |path| Store::open_existing(path, &settings.store),
     )?;
     let store = Arc::new(store);
+    config.settings = with_saved_copy(&config.settings, &store).map_err(&chats)?;
     let permissions = folder.open_store(
         StoreName::Permissions,
         &permissions_db,
@@ -546,6 +548,7 @@ fn open<T>(
     let clock = parts.clock.clone();
     tool_server.keep_time(move || clock.now());
     check_adapters(&parts).map_err(&host)?;
+    let clients = parts.make_clients();
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
@@ -580,8 +583,7 @@ fn open<T>(
         log.clone(),
     );
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
-    let first_check = config.settings.engine().tool_updates.first_check_after;
-    let first_check = parts.clock.now() + first_check;
+    let first_check = parts.clock.now() + config.settings.engine().tool_updates.first_check_after;
     let first_look = parts.clock.now() + config.settings.model().timing().poll_interval;
     let mut tasks = JoinSet::new();
     let core = Core {
@@ -619,6 +621,7 @@ fn open<T>(
         turn: None,
         waiting,
         steer_reader: parts.steer,
+        clients,
         switch: None,
         restart_failures: 0,
         closing: None,
@@ -657,6 +660,16 @@ fn open<T>(
             failures: failures_tx,
         },
     })
+}
+
+/// `settings` that call EVY's copy of the model by the name it has on this computer.
+fn with_saved_copy(settings: &Arc<Settings>, store: &Store) -> Result<Arc<Settings>> {
+    let model = settings.model();
+    let Some(name) = copy::last_name(store, model.base())? else {
+        return Ok(settings.clone());
+    };
+    let model = model.clone().with_copy(&name);
+    Ok(Arc::new(Settings::clone(settings).with_model(model)))
 }
 
 fn open_host_log(path: &Path) -> Result<File, StartFailure> {
