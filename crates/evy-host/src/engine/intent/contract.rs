@@ -90,12 +90,11 @@ pub(super) fn spoken(text: &str) -> String {
     words.join(" ")
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// The context a question asks for is not in here: it is that of the model settings, for all of them.
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IntentOptions {
     pub temperature: f64,
-    /// Context the model is loaded with: a request that could exceed it is never sent.
-    pub num_ctx: u64,
     /// Most tokens of one reply.
     pub num_predict: u64,
 }
@@ -145,10 +144,7 @@ impl Chat<'_> {
             self.options.temperature == 0.0,
             "{task} must run at temperature zero"
         );
-        ensure!(
-            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
-            "a reply must fit the context"
-        );
+        ensure!(self.options.num_predict > 0, "a reply needs room");
         ensure!(!self.system.is_empty(), "no system prompt");
         Ok(())
     }
@@ -221,31 +217,11 @@ pub(crate) struct PageSubjectContract {
     pub schema_version: String,
     pub stream: bool,
     pub think: bool,
-    /// The context is intent extraction's, so this never reloads the shared model.
-    #[serde(deserialize_with = "options_in_shared_context")]
     pub options: IntentOptions,
     pub roles: IntentRoles,
     pub system: Vec<String>,
     pub user: PageSubjectUser,
     pub schema: serde_json::Value,
-}
-
-/// A contract's own options in the context intent extraction loads the model with.
-pub(super) fn options_in_shared_context<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<IntentOptions, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Own {
-        temperature: f64,
-        num_predict: u64,
-    }
-    let own = Own::deserialize(d)?;
-    Ok(IntentOptions {
-        temperature: own.temperature,
-        num_ctx: INTENT.options.num_ctx,
-        num_predict: own.num_predict,
-    })
 }
 
 /// How the user turn is laid out: the address line, then the title line.

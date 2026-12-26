@@ -27,9 +27,7 @@ use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
-use crate::engine::intent::contract::{
-    Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
-};
+use crate::engine::intent::contract::{Chat, INTENT, PAGE_SUBJECT, PageSubjectReply};
 use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
@@ -51,6 +49,8 @@ pub struct Probe {
 pub(crate) struct OllamaExtractor {
     origin: OllamaOrigin,
     model: String,
+    /// In tokens. A request that could exceed it is never sent.
+    context: u64,
     timeout: Duration,
     #[cfg(feature = "test-support")]
     probe_timeout: Duration,
@@ -67,7 +67,16 @@ struct ChatRequest<'a> {
     stream: bool,
     think: bool,
     format: &'a serde_json::Value,
-    options: &'a IntentOptions,
+    options: ChatOptions,
+}
+
+#[derive(Serialize)]
+struct ChatOptions {
+    temperature: f64,
+    /// Every question of EVY's asks for the same: a model that is loaded with another is loaded again, or
+    /// keeps it.
+    num_ctx: u64,
+    num_predict: u64,
 }
 
 #[derive(Serialize)]
@@ -123,7 +132,7 @@ impl OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
             model.ollama().clone(),
-            model.id(),
+            (model.id(), model.ollama_context()),
             settings.engine(),
             model.timing(),
         )
@@ -133,7 +142,7 @@ impl OllamaExtractor {
     /// and nothing else.
     fn with(
         origin: OllamaOrigin,
-        model: &str,
+        (model, context): (&str, u64),
         engine: &EngineSettings,
         timing: ModelTiming,
     ) -> OllamaExtractor {
@@ -146,6 +155,7 @@ impl OllamaExtractor {
         OllamaExtractor {
             origin,
             model: model.to_owned(),
+            context,
             timeout: engine.intent.timeout,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
@@ -242,7 +252,7 @@ impl OllamaExtractor {
         let reply = self
             .chat(&request, self.timeout, self.limits.max_response_bytes)
             .await?;
-        if reply.used() >= chat.options.num_ctx {
+        if reply.used() >= self.context {
             return Err(Failure::Truncated);
         }
         let candidates =
@@ -279,7 +289,7 @@ impl OllamaExtractor {
         let (max_request, max_response) = max_bytes;
         let request = self.request(chat, user, max_request)?;
         let reply = self.chat(&request, timeout, max_response).await?;
-        if reply.used() >= chat.options.num_ctx {
+        if reply.used() >= self.context {
             return Err(Failure::Truncated);
         }
         serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
@@ -313,11 +323,15 @@ impl OllamaExtractor {
             stream: chat.stream,
             think: chat.think,
             format: chat.schema,
-            options: chat.options,
+            options: ChatOptions {
+                temperature: chat.options.temperature,
+                num_ctx: self.context,
+                num_predict: chat.options.num_predict,
+            },
         };
         // The exact bytes `json` sends.
         let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
-        let context = (chat.options.num_ctx).saturating_sub(chat.options.num_predict);
+        let context = (self.context).saturating_sub(chat.options.num_predict);
         let fits = bytes <= max_bytes && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
         fits.then_some(request).ok_or(Failure::OversizedRequest)
     }

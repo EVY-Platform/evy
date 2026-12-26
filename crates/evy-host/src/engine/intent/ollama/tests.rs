@@ -245,7 +245,10 @@ async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
     assert_eq!(body["format"], contract.schema);
     assert_eq!(body["stream"], json!(false));
     assert!(body.get("tools").is_none());
-    assert_eq!(body["options"], json!(contract.options));
+    assert_eq!(
+        body["options"]["num_predict"],
+        json!(contract.options.num_predict)
+    );
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["content"], contract.system.join("\n"));
@@ -298,7 +301,7 @@ async fn page_subject_a_remote_origin_receives_nothing() {
     let settings = settings(&endpoint, None);
     let extractor = OllamaExtractor::with(
         remote,
-        settings.model().id(),
+        (settings.model().id(), settings.model().ollama_context()),
         settings.engine(),
         settings.model().timing(),
     );
@@ -326,7 +329,6 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     assert_eq!(body["think"], json!(INTENT.think));
     assert_eq!(body["format"], INTENT.schema);
     assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
-    assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
     for absent in ["tools", "keep_alive", "context"] {
         assert!(body.get(absent).is_none(), "{absent}");
     }
@@ -353,6 +355,23 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     );
     assert!(!sections[1].contains(&FX.input.text));
     assert_eq!(sections[2], INTENT.user.no_selections);
+}
+
+/// Whatever loads the model first loads it at the size the agents plan for.
+#[tokio::test]
+async fn every_call_asks_for_the_configured_context() {
+    let fake = Fake::new(says_now());
+    let settings = settings(&serve(fake.clone()).await, None);
+    let extractor = OllamaExtractor::new(&settings);
+    // The scripted word answers only the last of them. Each was sent all the same.
+    assert!(extractor.run(&FX.input.text).await.is_err());
+    assert!(extractor.name_page(&page()).await.is_err());
+    let read = extractor.read(steer_question()).await;
+    assert_eq!(read, Ok(SteerAbout::Now).into());
+    let asked: Vec<Value> = (fake.chats.lock().unwrap().iter())
+        .map(|body| body["options"]["num_ctx"].clone())
+        .collect();
+    assert_eq!(asked, vec![json!(settings.model().ollama_context()); 3]);
 }
 
 #[tokio::test]
@@ -412,7 +431,7 @@ async fn intent_http_errors_give_nothing() {
 #[tokio::test]
 async fn intent_a_reply_that_filled_the_context_gives_nothing() {
     let mut body = envelope(&FX.replies.valid.to_string());
-    body["prompt_eval_count"] = json!(INTENT.options.num_ctx);
+    body["prompt_eval_count"] = json!(Settings::defaults().model().ollama_context());
     let (result, _) = extract_with(Reply::Body(body)).await;
     assert_eq!(result, Err(Failure::Truncated));
 }
@@ -601,7 +620,6 @@ async fn steer_reading_is_one_fresh_tool_free_call_with_both_messages() {
         assert_eq!(body["stream"], json!(false));
         assert_eq!(body["think"], json!(STEER.think));
         assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
-        assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
         for absent in ["tools", "keep_alive", "context"] {
             assert!(body.get(absent).is_none(), "{absent}");
         }
@@ -627,7 +645,7 @@ async fn steer_an_invalid_reply_or_a_failed_call_is_unsure() {
     let (reading, _) = steer_with(Reply::Status(StatusCode::NOT_FOUND), &question, None).await;
     assert_eq!(reading, unsure(Failure::MissingWeights));
     let mut body = envelope(&STEER_FX.replies.valid[&SteerAbout::Now]);
-    body["prompt_eval_count"] = json!(STEER.options.num_ctx);
+    body["prompt_eval_count"] = json!(Settings::defaults().model().ollama_context());
     let (reading, _) = steer_with(Reply::Body(body), &question, None).await;
     assert_eq!(reading, unsure(Failure::Truncated));
 }
@@ -681,7 +699,7 @@ async fn steer_a_remote_origin_receives_nothing() {
     let settings = settings(&endpoint, None);
     let extractor = OllamaExtractor::with(
         OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap()),
-        settings.model().id(),
+        (settings.model().id(), settings.model().ollama_context()),
         settings.engine(),
         settings.model().timing(),
     );
