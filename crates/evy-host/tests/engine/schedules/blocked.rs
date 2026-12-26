@@ -323,6 +323,73 @@ async fn a_run_a_peer_made_while_this_host_was_blocked_is_not_offered() {
     pair.b.shutdown().await;
 }
 
+/// The grace is for a computer that is not there: it never passes in a test that uses this.
+fn long_grace(o: &mut Operational) {
+    o.timing.scheduler.peer_startup_grace = an_hour();
+}
+
+/// The other computer is connected, and blocked so that this one is elected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missed_run_is_asked_about_at_once_when_every_computer_is_connected() {
+    let mut pair = pair_with(long_grace).await;
+    pair.b.blocked_by(&pair.model_b).await;
+    pair.a.blocked_by(&pair.model_a).await;
+    let schedule = pair.comes_due().await;
+    pair.a.fixed_by(&pair.model_a).await;
+    let question = asked(&mut pair.a).await;
+    assert_eq!(question.subject, schedule.version);
+    let none_ran = &REPAIR_TEXT.missed_run.none_ran.one;
+    assert!(question.text.ends_with(none_ran), "{}", question.text);
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_due_after_the_fix_starts_at_once_when_every_computer_is_connected() {
+    let mut pair = pair_with(long_grace).await;
+    pair.b.blocked_by(&pair.model_b).await;
+    pair.a.blocked_by(&pair.model_a).await;
+    pair.a.fixed_by(&pair.model_a).await;
+    let chat = pair.comes_due().await.conversation_id;
+    wait_until("A ran it", || pair.a.turn_ids(&chat).len() == 1).await;
+    assert!(!pair.a.asked_about_a_run());
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_absent_computer_has_the_grace_to_connect_after_a_block() {
+    let mut pair = pair_with(|o| {
+        long_grace(o);
+        // The test passes the grace in one step, which is no time offline.
+        o.timing.scheduler.offline_gap = 3 * an_hour();
+    })
+    .await;
+    pair.lose_b().await;
+    pair.a.blocked_by(&pair.model_a).await;
+    let (now, due_in) = (now_ms(), FX.scheduling.missed.extra_ms);
+    let missed = schedule_for(&pair.a, Frequency::Once, now, now + due_in);
+    let live = schedule_for(&pair.a, Frequency::Once, now, now + 2 * due_in);
+    pair.a.pass_ms(due_in + 1);
+    pair.a.fixed_by(&pair.model_a).await;
+    pair.a.pass_ms(due_in);
+    pair.a
+        .wait_snap("A waits for B", |s| {
+            s.schedule_rank == ScheduleRank::WaitingForPeers
+        })
+        .await;
+    pair.a.clock.advance(an_hour());
+
+    let question = asked(&mut pair.a).await;
+    assert_eq!(question.subject, missed.version);
+    assert!(question.text.contains(&FX.hosts.b), "{}", question.text);
+    let chat = &live.conversation_id;
+    wait_until("A ran the other", || pair.a.turn_ids(chat).len() == 1).await;
+    let ran = pair.a.store.turn_rows(chat).unwrap()[0].turn.started_at_ms;
+    let grace_over = now + FX.scheduling.missed.hour_ms;
+    assert!(question.created_at_ms >= grace_over, "asked too early");
+    assert!(ran >= grace_over, "ran too early");
+    pair.a.shutdown().await;
+}
+
 /// The other computer was able at the due time, and busy: it can still run it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recovering_host_that_wins_the_election_does_not_start_a_run_an_able_peer_left() {

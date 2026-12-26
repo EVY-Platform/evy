@@ -40,8 +40,8 @@ pub(super) struct DueTurn {
 pub(super) struct Election {
     /// Every peer acknowledged this host as the one that dispatches.
     elected: bool,
-    /// This host is able, my other computers had the time to connect, and each connected one has
-    /// answered since: what it ran is in the store.
+    /// This host is able, my other computers are connected or had the time to connect, and each
+    /// connected one has answered since: what it ran is in the store.
     pub(super) answered: bool,
     /// The names of my computers that had no part in it: none of them is connected.
     pub(super) unreached: Vec<String>,
@@ -53,7 +53,7 @@ pub(super) struct Scheduler {
     /// Since when this host could run schedules. `None`: it is blocked. What came due before is
     /// missed, and starts only when I say so.
     able_since_ms: Option<i64>,
-    /// When it became able: my other computers have the grace from then on to connect.
+    /// When it became able: a computer that is not connected has the grace from then on to connect.
     able_at: Instant,
     /// The generations of the offers made since it became able, from the oldest one that a
     /// connected peer still echoes.
@@ -237,8 +237,9 @@ impl Core {
             offers_since.drain(..oldest);
         }
         let able_for = (self.clock.now()).saturating_duration_since(self.scheduler.able_at);
+        let unreached = unreached(&self.snap.peers, &peers);
         let grace_elapsed =
-            self.snap.peers.is_empty() || able_for >= self.scheduler.settings.peer_startup_grace;
+            unreached.is_empty() || able_for >= self.scheduler.settings.peer_startup_grace;
         let answered = able_since.is_some() && grace_elapsed && echoed.is_some();
         self.snap.schedule_rank = if answered || rank.is_none() {
             standing
@@ -254,7 +255,7 @@ impl Core {
         Election {
             elected,
             answered,
-            unreached: unreached(&self.snap.peers, &peers),
+            unreached,
         }
     }
 
