@@ -1,11 +1,14 @@
 name: Rust setup
-description: Linux build packages, the pinned toolchain, the build cache, the classifier library and cargo tools
+description: The desktop's Linux build packages, the pinned toolchain, the build cache, the classifier library and cargo tools
 inputs:
   shared-key:
     description: Name of the build cache. dev saves a name once, and the first job to end does it, so each job that saves has its own
     required: true
   save:
     description: "`false` for a job that builds part of what another job with the same shared-key builds, and leaves the saving to it"
+    default: "true"
+  desktop:
+    description: "`false` for a job that builds only the host: the runner image has all that takes"
     default: "true"
   tools:
     description: Cargo tools to install, separated by spaces, at the versions in scripts/versions.env
@@ -14,6 +17,7 @@ runs:
   using: composite
   steps:
     - name: Install Linux packages
+      if: inputs.desktop == 'true'
       shell: bash
       run: |
         sudo apt-get update
