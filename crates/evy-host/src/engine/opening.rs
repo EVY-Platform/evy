@@ -637,6 +637,7 @@ fn open<T>(
         approvals: approval::Services::new(permissions, parts.intent, parts.pages),
         checker,
         launched: None,
+        trial: None,
         history,
     };
     rt.spawn(core.run(secret_key, parts.sync, done_tx, ended_tx));

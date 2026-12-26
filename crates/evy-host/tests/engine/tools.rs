@@ -4,7 +4,7 @@
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
 use evy_host::api::ModelState;
 use evy_host::config::Settings;
-use evy_host::deps::fake::{FakeFailure, FakeTool};
+use evy_host::deps::fake::{FakeFailure, FakeSettled, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
@@ -73,6 +73,8 @@ impl Computer {
     /// [`Self::start_with`], where a part does not work.
     pub(super) async fn start_broken(&self, opts: Opts) -> Host {
         let dir = self.host.dir.parent().unwrap();
+        self.host.fakes.pi.run_tools(&self.tools[1..4]);
+        self.host.fakes.hermes.run_tools(&self.tools[4..5]);
         let opts = Opts {
             model: self.model.clone(),
             tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
@@ -197,7 +199,6 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
         let (stops, pi) = (stops.clone(), fakes.pi.clone());
         adapter.on_update(move || {
             *stops.lock().unwrap() = Some((pi.stops(), pi.starts()));
-            pi.run_version(NEW);
         });
     }
     let gate = adapter.hold_updates();
@@ -373,7 +374,7 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
 async fn what_a_tool_needs_is_updated_before_it() {
     let computer = Computer::new();
     let order = Arc::new(Mutex::new(Vec::new()));
-    for name in ["pi-acp", "pi", "hermes", "node"] {
+    for name in ["pi-acp", "pi", "node"] {
         let tool = computer.tool(name);
         tool.publish(NEW);
         let order = order.clone();
@@ -383,8 +384,8 @@ async fn what_a_tool_needs_is_updated_before_it() {
     host.first_check();
     host.updated("pi-acp").await;
     host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(*order.lock().unwrap(), ["node", "hermes", "pi", "pi-acp"]);
-    // Pi runs on while Hermes is updated.
+    assert_eq!(*order.lock().unwrap(), ["node", "pi", "pi-acp"]);
+    // As EVY started, and once after each: the next waits until the last one is judged.
     assert_eq!(computer.host.fakes.pi.starts(), 4);
     host.shutdown().await;
 }
@@ -547,3 +548,6 @@ async fn what_the_preparation_of_a_switch_installs_is_shown() {
         host.shutdown().await;
     }
 }
+
+#[path = "tools/pending.rs"]
+mod pending;

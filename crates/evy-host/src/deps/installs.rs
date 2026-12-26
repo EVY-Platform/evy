@@ -65,7 +65,7 @@ pub(crate) struct Messages {
     pub(super) going_back: String,
     pub(super) not_updated: NotUpdated,
     /// Why no update begins on a tool whose last one is pending.
-    pub(super) unjudged: String,
+    pub(crate) unjudged: String,
     /// `{tool}` was put back from the version `{new}` to `{old}`.
     went_back: String,
     /// `{tool}` was not, for `{reason}`.

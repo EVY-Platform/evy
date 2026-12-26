@@ -12,6 +12,7 @@ use super::facts;
 use super::facts::contract::ToolRule;
 use super::grants::NewGrant;
 use crate::config::limits::ToolLimits;
+use crate::deps::provider::Resolved;
 use crate::runtime::browser::FirstStep;
 
 /// The launch whose runtime is running or starting, as its hook sees it.
@@ -33,6 +34,8 @@ pub(super) struct Launched {
     /// `tools.max_unreported_calls`.
     pub calls: Vec<Call>,
     pub limits: ToolLimits,
+    /// What its runtime runs from, once the launch is up.
+    pub programs: Vec<Resolved>,
     /// What the owner does once so this launch's browser server can attach; `None` until the
     /// launch is up.
     pub first_step: Option<FirstStep>,

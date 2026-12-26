@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, ModelSettings, Settings};
 use crate::deps::InstallHolds;
+use crate::deps::fake::FakeTool;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
@@ -154,6 +155,8 @@ struct Knobs {
     model: Option<ModelBinding>,
     /// The program its agent is, when it is not the one of [`FAKE`].
     program: Option<Resolved>,
+    /// What it runs from, its agent's own program included, when a test has them.
+    tools: Vec<Arc<FakeTool>>,
     /// The version an install brings, when it is not that of [`FAKE`].
     release: Option<String>,
     fail_condemn: usize,
@@ -272,13 +275,26 @@ impl FakeAdapter {
     /// The agent on this computer.
     fn agent(&self) -> Resolved {
         let defaults = &FAKE.adapter;
-        let found = self.knobs().program.clone();
+        let found = self.agent_tool().and_then(|tool| tool.program());
+        let found = found.or_else(|| self.knobs().program.clone());
         found.unwrap_or_else(|| Resolved {
             tool: self.kind.features_program().to_owned(),
             program: defaults.programs[&self.kind].clone(),
             version: Some(defaults.releases[&self.kind].clone()),
             source: Source::InstalledByEvy,
         })
+    }
+
+    /// It runs from `tools`, as they are at each moment.
+    pub fn run_tools(&self, tools: &[Arc<FakeTool>]) {
+        self.knobs().tools = tools.to_vec();
+    }
+
+    /// The tool that is its agent, when a test has it.
+    fn agent_tool(&self) -> Option<Arc<FakeTool>> {
+        let name = self.kind.features_program();
+        let tools = &self.knobs().tools;
+        tools.iter().find(|tool| tool.name() == name).cloned()
     }
 
     /// The agent is `program` from the next `prepare` on.
@@ -308,7 +324,11 @@ impl FakeAdapter {
 
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
-        self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
+        let release = release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone());
+        match self.agent_tool() {
+            Some(tool) => tool.put(&release, Source::InstalledByEvy),
+            None => self.run_version(&release),
+        }
         self.condemned.store(false, Ordering::SeqCst);
     }
 
@@ -608,7 +628,10 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted prepare failure");
         }
-        if self.condemned.load(Ordering::SeqCst) {
+        let missing = self
+            .agent_tool()
+            .is_some_and(|tool| tool.program().is_none());
+        if missing || self.condemned.load(Ordering::SeqCst) {
             let program = self.kind.features_program();
             if self.holds.reason(program).is_some() {
                 bail!("the install of {program} is held");
@@ -639,7 +662,10 @@ impl RuntimeAdapter for FakeAdapter {
         if self.condemned.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        vec![self.agent()]
+        let tools = self.knobs().tools.clone();
+        let its = tools.iter().filter_map(|tool| tool.program());
+        let others = its.filter(|program| program.tool != self.kind.features_program());
+        others.chain([self.agent()]).collect()
     }
 
     async fn condemn_install(&self) -> Result<()> {

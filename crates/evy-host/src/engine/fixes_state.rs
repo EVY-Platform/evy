@@ -30,6 +30,8 @@ pub enum FixHandler {
     TellMe,
     /// Installs the agent in use again, whose install does not fit.
     Reinstall,
+    /// Puts back what the agent in use ran from before an update that is not judged yet.
+    PutBack,
     /// Has the dependency manager install this tool of `config/dependencies.json`, in its queue.
     Tool(String),
     Work(Arc<dyn FixWork>),
@@ -109,6 +111,7 @@ impl Handlers {
         for kind in RuntimeKind::ALL {
             let part = PartId::agent(kind);
             handlers.register(part, FixKind::Reinstall, FixHandler::Reinstall);
+            handlers.register(part, FixKind::PutBack, FixHandler::PutBack);
         }
         handlers
     }
@@ -292,7 +295,7 @@ pub(super) struct Hand {
 pub(super) enum By {
     /// [`FixWork::run`], as the operation `op`.
     Work { op: u64, work: Arc<dyn FixWork> },
-    /// The dependency manager, which installs this tool.
+    /// The dependency manager, which installs this tool or puts it back.
     Tool(String),
     /// The launch of the runtime.
     Launch,
@@ -355,6 +358,8 @@ pub(super) struct Mend {
     pub(super) no_network: bool,
     /// It broke again too soon after EVY fixed it, so nothing was tried.
     pub(super) repeated: bool,
+    /// What I read when the version put back works.
+    pub(super) did: Option<String>,
     pub(super) state: State,
 }
 
@@ -484,6 +489,14 @@ impl Fixes {
         due.min()
     }
 
+    /// `told` is what the fix that put `tool` back did.
+    pub(super) fn note_did(&mut self, tool: &str, told: String) {
+        let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
+        if let Some(mend) = self.find(|mend| mend.works_by(its)) {
+            mend.did = Some(told);
+        }
+    }
+
     /// A fix made `part` work.
     pub(super) fn note_mended(&mut self, part: PartId) {
         if !self.mended.iter().any(|(of, _)| *of == part) {
@@ -512,6 +525,7 @@ impl Mend {
             tried: Vec::new(),
             no_network: false,
             repeated: false,
+            did: None,
             state: State::Waiting,
         }
     }
@@ -628,6 +642,7 @@ impl Mend {
         let texts = &REPAIR_TEXT.fix;
         match end {
             End::Ready(None) => capitalized(&self.named(&texts.works_again)),
+            End::Ready(Some(FixKind::PutBack)) if let Some(did) = &self.did => did.clone(),
             End::Ready(Some(kind)) => {
                 let did = self.named(&self.words(Some(*kind)).did);
                 let name = capitalized(&self.name);
@@ -800,6 +815,7 @@ impl Fix {
                 tried: saved.tried,
                 no_network: saved.no_network,
                 repeated: saved.repeated,
+                did: None,
                 state: saved.end.map_or(State::Waiting, State::Ended),
             };
             if let Some(kind) = saved.in_hand {

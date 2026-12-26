@@ -15,7 +15,7 @@ use super::fixes_state::Stopper;
 use crate::deps::Purpose;
 use crate::deps::installs::MESSAGES;
 use crate::deps::manager::{Changed, FailedChange, Looked, ManagedTool, ToolManager, ToolUpdate};
-use crate::deps::provider::{Resolved, UpdateWay};
+use crate::deps::provider::{Pending, Resolved, UpdateWay, WentBack};
 
 pub(super) struct Tools {
     /// `None`: this host manages no tools.
@@ -45,6 +45,8 @@ pub(super) struct Entry {
     /// What to tell me of anything that failed but an update, which `known` has, or a check.
     pub failure: Option<String>,
     pub check_failure: Option<String>,
+    /// The pending update that was judged last, or whose agent was tried for it.
+    judged: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,12 @@ pub(super) enum Job {
     /// Also the latest versions.
     Check,
     Do(Change),
+    /// Settles the update of this tool that was judged last: it works.
+    Accept(usize),
+    /// It does not, so the version before it is put back, for this one.
+    PutBack(usize, ChangeBy),
+    /// Tries this agent, which is not in use, beside the one that is.
+    Try(RuntimeKind),
 }
 
 /// Something to do with one tool.
@@ -122,15 +130,34 @@ pub(super) enum ToolMsg {
         op: u64,
         changed: Changed,
     },
+    /// The update of a tool is accepted (`None`) or its earlier version is back.
+    Settled {
+        op: u64,
+        changed: Changed<Option<WentBack>>,
+    },
+    /// The programs the agent that was tried ran from, or why it does not work.
+    Tried {
+        op: u64,
+        ran: Result<Vec<Resolved>, String>,
+    },
+}
+
+impl ToolMsg {
+    pub(super) fn op(&self) -> u64 {
+        match self {
+            ToolMsg::Step { op, .. }
+            | ToolMsg::Looked { op, .. }
+            | ToolMsg::Changed { op, .. }
+            | ToolMsg::Settled { op, .. }
+            | ToolMsg::Tried { op, .. } => *op,
+        }
+    }
 }
 
 impl Running {
-    /// The tool it installs for a fix.
+    /// The tool it changes for a fix.
     pub(super) fn fixes(&self) -> Option<usize> {
-        match self.job {
-            Job::Do(change) if change.by == ChangeBy::Fix => Some(change.tool),
-            _ => None,
-        }
+        self.job.fixes()
     }
 
     /// EVY takes no message while it runs.
@@ -158,6 +185,7 @@ impl Tools {
                     }),
                 failure: None,
                 check_failure: None,
+                judged: None,
             })
             .collect();
         let any = !entries.is_empty();
@@ -231,8 +259,10 @@ impl Tools {
     pub(super) fn holding(&self) -> Option<&str> {
         let running = self.running.as_ref().filter(|r| r.holds_prompts())?;
         match running.job {
-            Job::Do(change) => Some(self.label(change.tool)),
-            Job::Look | Job::Check => None,
+            Job::Do(Change { tool, .. }) | Job::Accept(tool) | Job::PutBack(tool, _) => {
+                Some(self.label(tool))
+            }
+            Job::Look | Job::Check | Job::Try(_) => None,
         }
     }
 
@@ -275,19 +305,42 @@ impl Tools {
         true
     }
 
-    /// Ends the install of the tool named `name` for a fix, for `why`. The one that waits is off the
+    /// Ends the change of the tool named `name` for a fix, for `why`. The one that waits is off the
     /// queue at once: then there is nothing that ends later, and it returns `None`.
     pub(super) fn end_for_fix(&mut self, name: &str, why: String) -> Option<Stopper> {
         let tool = self.all().iter().position(|t| t.name == name);
-        let is_it = |job: Job| {
-            matches!(job, Job::Do(change)
-                if Some(change.tool) == tool && change.by == ChangeBy::Fix)
-        };
+        let is_it = |job: Job| job.fixes().is_some_and(|its| Some(its) == tool);
         self.shown = None;
         self.queue.retain(|job| !is_it(*job));
         let running = self.running.as_ref().filter(|r| is_it(r.job))?;
         running.stopper.stop(why);
         Some(running.stopper.clone())
+    }
+
+    /// The pending update of `tool` is judged: it is accepted (`None`), or put back for this one.
+    pub(super) fn settle(&mut self, tool: usize, put_back_by: Option<ChangeBy>) {
+        self.judge(tool);
+        self.queue(put_back_by.map_or(Job::Accept(tool), |by| Job::PutBack(tool, by)));
+    }
+
+    fn judge(&mut self, tool: usize) {
+        let entry = &mut self.entries[tool];
+        entry.judged = entry.pending().map(|pending| pending.id.clone());
+    }
+
+    /// The agent `kind` is tried for the pending updates of `tools`.
+    pub(super) fn ask_try(&mut self, kind: RuntimeKind, tools: &[usize]) {
+        for tool in tools {
+            self.judge(*tool);
+        }
+        self.queue(Job::Try(kind));
+    }
+
+    /// A pending update that could not be settled can be judged again.
+    pub(super) fn judge_again(&mut self) {
+        for entry in &mut self.entries {
+            entry.judged = None;
+        }
     }
 
     pub(super) fn check_when_due(&mut self, now: Instant, every: Duration) {
@@ -304,7 +357,9 @@ impl Tools {
         let running = self.running.iter_mut().map(|running| &mut running.job);
         let mut all = running.chain(&mut self.queue);
         match all.find(|other| other.same(job)) {
-            Some(Job::Do(change)) => change.by = change.by.max(job.asked_by()),
+            Some(Job::Do(Change { by, .. }) | Job::PutBack(_, by)) => {
+                *by = (*by).max(job.asked_by());
+            }
             Some(_) => {}
             None => self.queue.push_back(job),
         }
@@ -327,12 +382,16 @@ impl Tools {
             return None;
         }
         let looked = self.looked();
+        // Whatever it updates, the next one waits until this one is judged.
+        let unjudged = self.entries.iter().any(|entry| entry.pending().is_some());
         let can_begin = |job: &Job| match job {
             Job::Look | Job::Check => settled,
+            Job::Accept(_) | Job::PutBack(_, ChangeBy::Fix) => looked,
+            Job::PutBack(..) | Job::Try(_) => settled && looked && idle && quiet,
             // The manager makes it wait for an installer that runs.
             Job::Do(change) if change.by == ChangeBy::Fix => looked,
             Job::Do(change) if change.action != ToolAction::Update => settled && looked,
-            Job::Do(change) => settled && looked && idle && (quiet || change.asked()),
+            Job::Do(change) => settled && looked && idle && !unjudged && (quiet || change.asked()),
         };
         let at = self.queue.iter().position(can_begin)?;
         self.shown = None;
@@ -409,11 +468,15 @@ impl Tools {
         let of_it = |job: Job| match job {
             Job::Look | Job::Check => true,
             Job::Do(change) => change.tool == tool,
+            Job::PutBack(of, _) => of == tool,
+            // Its version stays as it is.
+            Job::Accept(_) | Job::Try(_) => false,
         };
         if let Some(running) = self.running.as_ref().filter(|r| of_it(r.job)) {
             let step = running.step.clone();
             return match running.job {
-                Job::Look | Job::Check => ToolActivity::Checking,
+                Job::Look | Job::Check | Job::Accept(_) | Job::Try(_) => ToolActivity::Checking,
+                Job::PutBack(..) => ToolActivity::GoingBack { step },
                 Job::Do(change) => match change.action {
                     ToolAction::Install => ToolActivity::Installing { step },
                     ToolAction::Update if running.going_back => ToolActivity::GoingBack { step },
@@ -423,7 +486,7 @@ impl Tools {
             };
         }
         match self.queue.iter().find(|job| of_it(**job)) {
-            Some(Job::Do(_)) => ToolActivity::Waiting,
+            Some(Job::Do(_) | Job::PutBack(..)) => ToolActivity::Waiting,
             Some(Job::Look | Job::Check) if !looked => ToolActivity::Checking,
             _ => ToolActivity::Idle,
         }
@@ -466,6 +529,21 @@ impl Entry {
         self.looked.as_ref()?.way.as_ref()
     }
 
+    /// Its update that is not judged yet.
+    pub(super) fn pending(&self) -> Option<&Pending> {
+        self.looked.as_ref()?.pending.as_ref()
+    }
+
+    /// Its pending update, when nothing was done about that one yet.
+    pub(super) fn unjudged(&self) -> Option<&Pending> {
+        (self.pending()).filter(|pending| self.judged.as_ref() != Some(&pending.id))
+    }
+
+    /// The pending update that is judged, until its settling is over.
+    pub(super) fn judged(&self) -> Option<&str> {
+        self.judged.as_deref()
+    }
+
     /// The latest version is known, and its update did not fail.
     pub(super) fn is_untried(&self) -> bool {
         self.known.latest.is_some() && self.known.failed_version != self.known.latest
@@ -505,6 +583,12 @@ impl Entry {
         }
     }
 
+    /// EVY went back from the version `new`, for which `told` is what I read.
+    pub(super) fn went_back(&mut self, new: String, told: String) {
+        self.known.failed_version = Some(new);
+        self.known.failure = Some(told);
+    }
+
     pub(super) fn updated(&mut self) {
         self.known.failed_version = None;
         self.known.failure = None;
@@ -516,6 +600,7 @@ impl Job {
     fn same(self, other: Job) -> bool {
         match (self, other) {
             (Job::Do(one), Job::Do(other)) => one.action == other.action && one.tool == other.tool,
+            (Job::PutBack(one, _), Job::PutBack(other, _)) => one == other,
             _ => self == other,
         }
     }
@@ -523,7 +608,18 @@ impl Job {
     fn asked_by(self) -> ChangeBy {
         match self {
             Job::Do(change) => change.by,
-            Job::Look | Job::Check => ChangeBy::Evy,
+            Job::PutBack(_, by) => by,
+            Job::Look | Job::Check | Job::Accept(_) | Job::Try(_) => ChangeBy::Evy,
+        }
+    }
+
+    /// The tool it changes for a fix.
+    fn fixes(self) -> Option<usize> {
+        match self {
+            Job::Do(Change { tool, .. }) | Job::PutBack(tool, _) => {
+                (self.asked_by() == ChangeBy::Fix).then_some(tool)
+            }
+            Job::Look | Job::Check | Job::Accept(_) | Job::Try(_) => None,
         }
     }
 }

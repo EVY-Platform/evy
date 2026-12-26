@@ -222,6 +222,8 @@ impl Core {
             .info(Component::Engine, format!("switched from {from} to {to}"));
         self.context_warned = None;
         self.check_model_context();
+        // Its own updates waited until it is in use.
+        self.queue_updates();
     }
 
     /// `RollBack`: stops the target and starts the previous runtime, which stays selected.

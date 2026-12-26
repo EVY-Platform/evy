@@ -306,11 +306,15 @@ impl Registry {
         Ok(())
     }
 
+    /// The tools the agent `kind` itself runs from: its own, after what that needs.
+    pub(crate) fn agent_tools(&self, kind: RuntimeKind) -> Result<Vec<&str>> {
+        self.needed_first(self.runtimes.get(&kind).context("none runs as it")?)
+    }
+
     /// Every tool that runs while the runtime `kind` does: its own, the browser server's, and what they
     /// need.
     pub(crate) fn run_by(&self, kind: RuntimeKind) -> Result<Vec<&str>> {
-        let own = self.runtimes.get(&kind).context("none runs as it")?;
-        let mut tools = self.needed_first(own)?;
+        let mut tools = self.agent_tools(kind)?;
         if let Some(browser) = self.chosen(Purpose::BrowserTools) {
             tools.extend(self.needed_first(browser)?);
         }

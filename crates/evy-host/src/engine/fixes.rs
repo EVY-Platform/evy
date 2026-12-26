@@ -21,7 +21,7 @@ use super::fixes_state::{
 };
 use super::parts::EngineHooks;
 use super::supervise::StartReason;
-use super::tools_state::Running;
+use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
 use crate::acp::UnfitInstall;
@@ -275,6 +275,7 @@ impl Core {
         self.fixes.mend(target)?.passed_over().find(|kind| {
             match self.fixes.handlers.of(target, *kind) {
                 Some(FixHandler::Reinstall) => self.may_reinstall().is_ok(),
+                Some(FixHandler::PutBack) => self.to_put_back().is_some(),
                 Some(FixHandler::Work(work)) => matches!(work.applies(), Applies::Yes),
                 Some(FixHandler::Tool(_) | FixHandler::TellMe) | None => false,
             }
@@ -344,7 +345,9 @@ impl Core {
         let applies = match &handler {
             Some(FixHandler::Work(work)) => work.applies(),
             Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
-            Some(FixHandler::TellMe | FixHandler::Reinstall) | None => Applies::Yes,
+            Some(FixHandler::TellMe | FixHandler::Reinstall | FixHandler::PutBack) | None => {
+                Applies::Yes
+            }
         };
         match applies {
             Applies::Yes => {}
@@ -369,6 +372,13 @@ impl Core {
                     Ok(By::Launch)
                 }
                 Err(reason) => Err(How::Skipped(reason)),
+            },
+            Some(FixHandler::PutBack) => match self.to_put_back() {
+                Some(tool) => {
+                    self.tools.settle(tool, Some(ChangeBy::Fix));
+                    Ok(By::Tool(self.tools.all()[tool].name.clone()))
+                }
+                None => Err(How::Skipped(REPAIR_TEXT.fix.record.no_update.clone())),
             },
             Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
             Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
@@ -435,6 +445,10 @@ impl Core {
     /// The agent in use when its reinstall can help, with the start that found it. The error says why
     /// not.
     fn may_reinstall(&self) -> Result<(UnfitInstall, StartReason), String> {
+        // The same release again proves nothing.
+        if self.to_put_back().is_some() {
+            return Err(MESSAGES.unjudged.clone());
+        }
         let Runtime::Failed {
             unfit: Some((unfit, why)),
             ..
@@ -829,7 +843,7 @@ impl Core {
         self.heard(its, Some(step));
     }
 
-    /// The manager installed `tool` for a fix, or did not.
+    /// The manager installed `tool` for a fix or put it back, or did not.
     pub(super) fn on_tool_installed(&mut self, tool: &str, result: Result<(), FailedChange>) {
         let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
         let mend = self.fixes.find(|mend| mend.works_by(its));

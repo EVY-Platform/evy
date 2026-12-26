@@ -38,6 +38,8 @@ pub struct ManagedTool {
     pub purposes: Vec<Purpose>,
     /// The runtimes that run from it.
     pub runtimes: Vec<RuntimeKind>,
+    /// Those of them whose full check judges its updates: their agent itself runs from it.
+    pub judges: Vec<RuntimeKind>,
     /// The model server runs from it.
     pub serves_model: bool,
     needs: Vec<String>,
@@ -137,9 +139,10 @@ impl ToolManager {
         lock: InstallLock,
         provider: impl Fn(&str) -> Result<Option<Arc<dyn Maintained>>>,
     ) -> Result<ToolManager> {
-        let mut runs = Vec::new();
+        let (mut runs, mut agents) = (Vec::new(), Vec::new());
         for kind in RuntimeKind::ALL {
             runs.push((kind, registry.run_by(kind)?));
+            agents.push((kind, registry.agent_tools(kind)?));
         }
         let server = registry.chosen(Purpose::ModelServer);
         let server = server.map(|server| registry.needed_first(server));
@@ -150,13 +153,17 @@ impl ToolManager {
                 continue;
             };
             let for_it = |purpose: &Purpose| registry.options(*purpose).iter().any(|o| o == name);
-            let from_it = runs.iter().filter(|(_, tools)| tools.contains(&name));
+            let from_it = |of: &[(RuntimeKind, Vec<&str>)]| -> Vec<RuntimeKind> {
+                let of = of.iter().filter(|(_, tools)| tools.contains(&name));
+                of.map(|(kind, _)| *kind).collect()
+            };
             let chain = registry.needed_first(name)?;
             tools.push(ManagedTool {
                 name: name.to_owned(),
                 label: registry.label(name)?.to_owned(),
                 purposes: Purpose::ALL.into_iter().filter(for_it).collect(),
-                runtimes: from_it.map(|(kind, _)| *kind).collect(),
+                runtimes: from_it(&runs),
+                judges: from_it(&agents),
                 serves_model: server.contains(&name),
                 needs: registry.tool(name)?.needs.clone(),
                 chain: chain.into_iter().map(str::to_owned).collect(),

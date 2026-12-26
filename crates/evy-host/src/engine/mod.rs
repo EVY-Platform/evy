@@ -63,6 +63,8 @@ mod tools;
 mod tools_state;
 mod turn;
 mod turn_state;
+mod updates;
+mod updates_state;
 mod waiting;
 mod waiting_state;
 
@@ -347,6 +349,8 @@ pub(crate) struct Core {
     checker: step_checker_state::StepChecker,
     /// The hook of the launch that is running or starting.
     launched: Option<launched::Launched>,
+    /// The agent that is tried beside the one in use.
+    trial: Option<updates_state::Trial>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }

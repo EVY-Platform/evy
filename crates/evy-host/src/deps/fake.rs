@@ -58,6 +58,8 @@ struct State {
     installs: usize,
     hold_install: Option<Arc<Notify>>,
     fail_install: Option<String>,
+    /// This version does not run.
+    broken: Option<String>,
     /// Why no look finds anything out.
     unreadable: Option<String>,
     /// The looks that may change something.
@@ -115,6 +117,7 @@ impl FakeTool {
                 installs: 0,
                 hold_install: None,
                 fail_install: None,
+                broken: None,
                 unreadable: None,
                 locates: 0,
             }),
@@ -132,6 +135,10 @@ impl FakeTool {
             let tool: Arc<dyn Maintained> = tool.clone();
             Ok(Some(tool))
         })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -252,6 +259,11 @@ impl FakeTool {
         self.state().fail_install = Some(why.to_owned());
     }
 
+    /// `version` does not run, wherever it is put.
+    pub fn breaks_at(&self, version: &str) {
+        self.state().broken = Some(version.to_owned());
+    }
+
     pub fn program(&self) -> Option<Resolved> {
         self.state().found.clone()
     }
@@ -279,7 +291,8 @@ impl Provider for FakeTool {
         if let Some(why) = &state.unreadable {
             bail!("{why}");
         }
-        Ok(state.found.clone().map(|found| Resolved {
+        let runs = |found: &Resolved| state.broken.is_none() || found.version != state.broken;
+        Ok(state.found.clone().filter(runs).map(|found| Resolved {
             version: found.version.filter(|_| !state.is_server),
             ..found
         }))

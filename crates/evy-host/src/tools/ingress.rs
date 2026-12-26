@@ -37,6 +37,8 @@ pub(super) struct Ingress {
     /// The credentials of the launch that runs now. `None`: neither route opens.
     pub tokens: Option<Tokens>,
     pub stamp: Stamp,
+    /// The launch of an agent that is tried beside the one that runs, with its credentials.
+    pub trial: Option<(u64, Tokens)>,
     /// The reasons the permission route logged a refusal for since that launch started.
     pub refused: HashSet<&'static str>,
 }
@@ -63,6 +65,7 @@ impl Default for Ingress {
             now: Box::new(Instant::now),
             tokens: None,
             stamp: Stamp::default(),
+            trial: None,
             refused: HashSet::new(),
         }
     }
@@ -100,13 +103,24 @@ fn caller(
     })?;
     let candidate = bearer(headers, scheme);
     let ingress = ingress.lock().expect("ingress lock");
-    match (candidate, ingress.tokens.as_ref().map(token)) {
-        (Some(candidate), Some(token)) if same_secret(candidate, token) => Ok(ingress.stamp),
-        _ => Err(Refused {
+    let presents = |tokens: &Tokens| candidate.is_some_and(|c| same_secret(c, token(tokens)));
+    if ingress.tokens.as_ref().is_some_and(presents) {
+        return Ok(ingress.stamp);
+    }
+    // It has no turn, and its number is no running launch's: all it can do is attach.
+    let trial = (ingress.trial.as_ref()).filter(|(_, tokens)| presents(tokens));
+    trial.map_or(
+        Err(Refused {
             status: StatusCode::UNAUTHORIZED,
             why: "wrong_token",
         }),
-    }
+        |(launch, _)| {
+            Ok(Stamp {
+                launch: *launch,
+                ..Stamp::default()
+            })
+        },
+    )
 }
 
 /// Only native clients can call either route: a request from a browser page is refused before
