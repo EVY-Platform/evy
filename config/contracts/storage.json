@@ -8,6 +8,7 @@
     "selected_runtime": "selected_runtime",
     "name": "name",
     "reinstalled_prefix": "reinstalled.",
+    "model_pair": "model_pair",
     "model_copies": "model_copies",
     "model_downloads": "model_downloads"
   }

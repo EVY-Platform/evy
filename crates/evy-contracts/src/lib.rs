@@ -605,6 +605,8 @@ pub struct SettingsKeys {
     pub name: String,
     /// The runtime's name follows it.
     pub reinstalled_prefix: String,
+    /// The address and the model I chose, as they were checked together.
+    pub model_pair: String,
     /// The copies EVY made of a model, each with its digest.
     pub model_copies: String,
     /// The models EVY downloaded, each with its digest.

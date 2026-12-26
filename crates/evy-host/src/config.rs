@@ -26,6 +26,7 @@ use endpoints::{OllamaManagement, OllamaOrigin};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_contracts::wire_name;
+use serde::Serialize;
 use url::Url;
 
 pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key};
@@ -216,6 +217,14 @@ pub struct ModelSettings {
     serve_args: Vec<String>,
     host_variable: String,
     use_proxy: bool,
+    set_by: SetBy,
+}
+
+/// The variables that name the address and the model. What a variable names, only it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
+pub struct SetBy {
+    pub address: Option<&'static str>,
+    pub model: Option<&'static str>,
 }
 
 impl ModelSettings {
@@ -241,6 +250,21 @@ impl ModelSettings {
             name.clone_into(copy);
         }
         self
+    }
+
+    /// The same settings with the model `base` of the server at `ollama`.
+    #[must_use]
+    pub(crate) fn with_pair(mut self, ollama: OllamaOrigin, base: String) -> ModelSettings {
+        let copied = ollama.management() == OllamaManagement::Local;
+        self.copy = copied.then(|| ModelSettings::copy_of(&base));
+        self.runtime_base = endpoints::runtime_base(&ollama, &MODEL.runtime_api_path);
+        self.ollama = ollama;
+        self.base = base;
+        self
+    }
+
+    pub fn set_by(&self) -> SetBy {
+        self.set_by
     }
 
     /// The same settings, which call the model they name.
@@ -351,14 +375,20 @@ impl Settings {
             tool_bind,
         };
 
-        let ollama = match env.text(EnvTarget::OllamaUrl)? {
-            Some((n, v)) => endpoints::parse_ollama_origin(n, &v)?,
+        let address = env.text(EnvTarget::OllamaUrl)?;
+        let ollama = match &address {
+            Some((n, v)) => endpoints::parse_ollama_origin(n, v)?,
             None => {
                 endpoints::parse_ollama_origin("config/model.json ollama_url", &MODEL.ollama_url)?
             }
         };
         let runtime_base = endpoints::runtime_base(&ollama, &MODEL.runtime_api_path);
-        let base = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
+        let named = model(env, EnvTarget::Model)?;
+        let set_by = SetBy {
+            address: address.map(|(variable, _)| variable),
+            model: (named.is_some()).then(|| environment::name(EnvTarget::Model)),
+        };
+        let base = named.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
         let copied = ollama.management() == OllamaManagement::Local;
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
@@ -378,6 +408,7 @@ impl Settings {
             serve_args: MODEL.binary.serve_args.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
+            set_by,
         };
 
         let tools = tool_settings(&operational);

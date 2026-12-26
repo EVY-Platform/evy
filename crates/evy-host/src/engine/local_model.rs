@@ -2,12 +2,47 @@
 
 use std::sync::Arc;
 
+use anyhow::{Context as _, Result};
 use evy_contracts::runtime_names::ModelBinding;
 
 use super::Core;
 use crate::api::OtherModel;
+use crate::api::model::ModelPair;
+use crate::config::endpoints::parse_ollama_origin;
 use crate::config::{ModelSettings, Settings};
+use crate::model::copy;
 use crate::runtime::profiles;
+use crate::store::{Store, settings_keys};
+
+/// `settings` with the pair I saved, where no variable names either, and with EVY's copy by the name
+/// it has on this computer.
+pub(super) fn with_saved_pair(settings: &Arc<Settings>, store: &Store) -> Result<Arc<Settings>> {
+    let mut model = settings.model().clone();
+    let set_by = model.set_by();
+    if let Some(saved) = saved_pair(store)? {
+        let ollama = match set_by.address {
+            Some(_) => model.ollama().clone(),
+            None => parse_ollama_origin("the saved address", &saved.address)?,
+        };
+        let base = match set_by.model {
+            Some(_) => model.base().to_owned(),
+            None => saved.model,
+        };
+        model = model.with_pair(ollama, base);
+    }
+    if let Some(name) = copy::last_name(store, model.base())? {
+        model = model.with_copy(&name);
+    }
+    Ok(Arc::new(Settings::clone(settings).with_model(model)))
+}
+
+fn saved_pair(store: &Store) -> Result<Option<ModelPair>> {
+    let key = settings_keys::model_pair();
+    let Some(text) = store.get_setting(key)? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text).with_context(|| format!("reading the setting {key}"))
+}
 
 impl Core {
     /// Another model has the name EVY's copy was to have, so the copy has another: EVY's calls and
@@ -27,6 +62,7 @@ impl Core {
         }
         let settings = Settings::clone(&self.config.settings).with_model(model);
         self.config.settings = Arc::new(settings);
+        self.snap.model_use.show(self.config.settings.model());
         if let Some(make) = &self.clients {
             let clients = make(&self.config.settings);
             self.approvals.ask(clients.intent, clients.pages);

@@ -14,6 +14,8 @@ use super::*;
 
 #[path = "tools/model.rs"]
 mod model;
+#[path = "tools/pair.rs"]
+mod pair;
 
 const OLD: &str = "1.0.0";
 pub(super) const NEW: &str = "2.0.0";

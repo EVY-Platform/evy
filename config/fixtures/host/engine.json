@@ -4,7 +4,8 @@
     "model": "evy-test/other:1b",
     "address_variable": "EVY_OLLAMA_URL",
     "here": "http://{addr}",
-    "remote": "https://ollama.example.test"
+    "remote": "https://ollama.example.test",
+    "other_remote": "https://other.example.test"
   },
   "diagnostic_events": 30,
   "chunk_delays": {

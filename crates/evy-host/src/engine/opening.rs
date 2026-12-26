@@ -23,6 +23,7 @@ use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
 use super::history::HistoryWorker;
+use super::local_model::with_saved_pair;
 use super::model_fixes;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
@@ -39,12 +40,11 @@ use crate::api::{
     StoreName,
 };
 use crate::channel;
-use crate::config::{HostConfig, InUse, NoHomeFolder, Settings, host_id as host_id_of};
+use crate::config::{HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
 use crate::deps;
 use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::LogSink;
-use crate::model::copy;
 #[cfg(feature = "test-support")]
 use crate::runtime::RuntimeAdapter;
 use crate::store::{Store, settings_keys};
@@ -522,7 +522,7 @@ fn open<T>(
         |path| Store::open_existing(path, &settings.store),
     )?;
     let store = Arc::new(store);
-    config.settings = with_saved_copy(&config.settings, &store).map_err(&chats)?;
+    config.settings = with_saved_pair(&config.settings, &store).map_err(&chats)?;
     let permissions = folder.open_store(
         StoreName::Permissions,
         &permissions_db,
@@ -663,16 +663,6 @@ fn open<T>(
     })
 }
 
-/// `settings` that call EVY's copy of the model by the name it has on this computer.
-fn with_saved_copy(settings: &Arc<Settings>, store: &Store) -> Result<Arc<Settings>> {
-    let model = settings.model();
-    let Some(name) = copy::last_name(store, model.base())? else {
-        return Ok(settings.clone());
-    };
-    let model = model.clone().with_copy(&name);
-    Ok(Arc::new(Settings::clone(settings).with_model(model)))
-}
-
 fn open_host_log(path: &Path) -> Result<File, StartFailure> {
     (OpenOptions::new().create(true).append(true).open(path))
         .with_context(|| format!("opening {}", path.display()))
@@ -689,6 +679,7 @@ fn first_snapshot(
 ) -> Result<HostSnapshot> {
     let mut snap = HostSnapshot::new(host_id_of(key), &config.name, &config.data_dir, selected);
     snap.model = ModelStatus::for_settings(&config.settings);
+    snap.model_use.show(config.settings.model());
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;

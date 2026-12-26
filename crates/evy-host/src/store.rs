@@ -69,6 +69,10 @@ pub mod settings_keys {
         format!("{prefix}{}", kind.as_str())
     }
 
+    pub fn model_pair() -> &'static str {
+        &STORAGE.settings_keys.model_pair
+    }
+
     pub(crate) fn model_copies() -> &'static str {
         &STORAGE.settings_keys.model_copies
     }

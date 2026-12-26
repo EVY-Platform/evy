@@ -37,6 +37,8 @@ pub(super) struct ModelChange {
     pub(super) here: String,
     /// The address of another computer. Nothing is asked there.
     pub(super) remote: String,
+    /// The address of a third.
+    pub(super) other_remote: String,
 }
 
 /// The settings for the test that moves the clock past the limit of the full check of `part`. That
