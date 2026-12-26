@@ -63,8 +63,6 @@ pub(crate) struct IntentContract {
     /// The system prompt, one line per entry.
     pub system: Vec<String>,
     pub user: IntentUser,
-    /// The unresolved choice reported when the owner's message does not fit the budget.
-    pub over_budget: String,
     pub matching: IntentMatching,
     /// The JSON schema of a reply, sent as Ollama's `format`.
     pub schema: serde_json::Value,
@@ -183,7 +181,6 @@ impl IntentContract {
     fn validate(&self) -> Result<()> {
         let chat = self.chat();
         chat.validate("extraction", [&self.prompt_version, &self.schema_version])?;
-        ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
         let phrases = &self.matching.forbidding_phrases;
         ensure!(
             !phrases.is_empty() && phrases.iter().all(|p| !p.is_empty() && spoken(p) == *p),

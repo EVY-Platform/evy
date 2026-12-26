@@ -439,20 +439,6 @@ async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
     );
 }
 
-#[tokio::test]
-async fn intent_a_message_over_budget_is_a_failure_and_never_sent() {
-    let fake = Fake::new(Reply::Content(FX.replies.valid.to_string()));
-    let endpoint = serve(fake.clone()).await;
-    let settings = settings(&endpoint, None);
-    let limit = settings.engine().intent.limits.max_request_bytes;
-    let filler = &FX.fake.filler;
-    // The decisive request comes last, after the budget.
-    let message = format!("{}{}", filler.repeat(limit / filler.len()), FX.input.text);
-    let result = OllamaExtractor::new(&settings).run(&message).await;
-    assert_eq!(result, Err(Failure::OversizedRequest));
-    assert_eq!(fake.hits(), 0);
-}
-
 /// My text is counted as I wrote it, and the request with its prompt, schema and escapes. The same
 /// length is sent whole when it is plain and fails when each character takes six.
 #[tokio::test]
