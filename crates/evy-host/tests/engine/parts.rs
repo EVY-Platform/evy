@@ -138,6 +138,10 @@ impl PartChecks for Script {
         self.asks.send((what, verdict)).unwrap();
         answer.await.unwrap()
     }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
+    }
 }
 
 struct Asks(mpsc::UnboundedReceiver<(Of, Verdict)>);

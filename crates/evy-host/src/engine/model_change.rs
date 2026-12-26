@@ -15,29 +15,29 @@ use crate::config::{Component, ModelSettings};
 use crate::runtime::{PutBack, profiles};
 
 impl Core {
-    /// Which agents name another model than EVY's, from their profiles as they are now.
+    /// What the profile of each agent names now, and which of them is another model than EVY's.
     pub(super) fn read_profiles(&mut self) {
-        let mut others = BTreeMap::new();
+        let mut profiles = BTreeMap::new();
         for kind in RuntimeKind::ALL {
             match self.adapter(kind).named_model() {
-                Ok(Some(named))
-                    if named != profiles::binding(kind, self.config.settings.model()) =>
-                {
-                    others.insert(kind, named);
-                }
-                Ok(_) => {}
+                Ok(Some(named)) => drop(profiles.insert(kind, named)),
+                Ok(None) => {}
                 // The agent does not start on such a profile, and says why.
                 Err(e) => self
                     .log
                     .warn(kind.as_str(), format!("its model is not known: {e:#}")),
             }
         }
+        let evys = |kind| profiles::binding(kind, self.config.settings.model());
+        let mut others = profiles.clone();
+        others.retain(|kind, named| *named != evys(*kind));
         self.snap.model_use.others = others;
+        self.snap.model_use.profiles = profiles;
     }
 
-    /// Why the model of the agents cannot be changed now, in the words I read. A paused task is no
-    /// reason: it goes on with the new model.
-    pub(super) fn no_model_change(&self) -> Option<String> {
+    /// Why no agent can be started again now, in the words I read. A paused task is no reason: it goes on
+    /// with the new model.
+    pub(super) fn agents_are_busy(&self) -> Option<String> {
         let texts = &REPAIR_TEXT.model.no_change;
         if self.closing.is_some() {
             return Some(texts.closing.clone());
@@ -47,6 +47,7 @@ impl Core {
                 return Some(fill(&texts.switching, &[("agent", s.to.display_name())]));
             }
             Some(Held::Update(tool)) => return Some(fill(&texts.updating, &[("tool", tool)])),
+            Some(Held::Model) => return Some(texts.changing.clone()),
             None => {}
         }
         if self.turn.as_ref().is_some_and(|turn| !turn.paused()) {
@@ -54,10 +55,15 @@ impl Core {
         }
         let agent = Target::Part(PartId::agent(self.kind));
         let fixed = (self.fixes.mend(&agent)).is_some_and(Mend::goes_on);
-        if fixed || matches!(self.runtime, Runtime::Starting { .. }) {
-            return Some(texts.getting_ready.clone());
-        }
-        (self.snap.model.state != ModelState::Ready).then(|| texts.not_working.clone())
+        (fixed || matches!(self.runtime, Runtime::Starting { .. }))
+            .then(|| texts.getting_ready.clone())
+    }
+
+    /// Why the agents cannot be given EVY's model now, in the words I read.
+    pub(super) fn no_model_change(&self) -> Option<String> {
+        let works = self.snap.model.state == ModelState::Ready;
+        let not_working = || REPAIR_TEXT.model.no_change.not_working.clone();
+        (self.agents_are_busy()).or_else(|| (!works).then(not_working))
     }
 
     /// I press the button that gives the agents EVY's model.
@@ -68,41 +74,68 @@ impl Core {
             return;
         }
         let model = self.config.settings.model().clone();
-        self.snap.model_use.failed = self.write_profiles(&model).err();
+        let written = self.write_profiles(&model);
         self.read_profiles();
-        if self.snap.model_use.failed.is_none() {
-            self.log.info(
-                Component::Engine,
-                format!("the profiles of the agents name {} now", model.id()),
-            );
-            self.restart_by_me();
+        self.snap.model_use.failed = match written {
+            Ok(written) => {
+                self.log.info(
+                    Component::Engine,
+                    format!("the profiles of the agents name {} now", model.id()),
+                );
+                self.begin_on(&written);
+                None
+            }
+            Err(why) => Some(why),
+        };
+    }
+
+    /// The running agent starts again on the profile that was `written`.
+    pub(super) fn begin_on(&mut self, written: &Written) {
+        if written.changed_agent {
+            self.leave_own_chat();
         }
+        self.restart_by_me();
     }
 
     /// Writes `model` in both profiles. When one fails, the one before it is put back, and why is
     /// returned in the words I read.
-    fn write_profiles(&self, model: &ModelSettings) -> Result<(), String> {
-        let texts = &REPAIR_TEXT.model;
-        let mut written: Vec<(RuntimeKind, PutBack)> = Vec::new();
+    pub(super) fn write_profiles(&self, model: &ModelSettings) -> Result<Written, String> {
+        let before = self.adapter(self.kind).named_model().ok().flatten();
+        let mut written = Written {
+            profiles: Vec::new(),
+            changed_agent: before != Some(profiles::binding(self.kind, model)),
+        };
         for kind in RuntimeKind::ALL {
             match self.adapter(kind).write_model(model) {
-                Ok(put_back) => written.push((kind, put_back)),
+                Ok(put_back) => written.profiles.push((kind, put_back)),
                 Err(e) => {
-                    let mut told = vec![of_profile(&texts.not_written, kind, &e)];
-                    for (kind, put_back) in written {
-                        told.extend(
-                            put_back()
-                                .err()
-                                .map(|e| of_profile(&texts.not_put_back, kind, &e)),
-                        );
-                    }
+                    let mut told = vec![of_profile(&REPAIR_TEXT.model.not_written, kind, &e)];
+                    told.extend(written.put_back());
                     let why = told.join(" ");
                     self.log.error(Component::Engine, why.clone());
                     return Err(why);
                 }
             }
         }
-        Ok(())
+        Ok(written)
+    }
+}
+
+/// Both profiles as they were written.
+pub(super) struct Written {
+    profiles: Vec<(RuntimeKind, PutBack)>,
+    /// The agent in use had another model until then.
+    changed_agent: bool,
+}
+
+impl Written {
+    /// Undoes it, and says which profile could not be put back.
+    pub(super) fn put_back(self) -> Vec<String> {
+        let failed = |(kind, put_back): (RuntimeKind, PutBack)| {
+            let e = put_back().err()?;
+            Some(of_profile(&REPAIR_TEXT.model.not_put_back, kind, &e))
+        };
+        self.profiles.into_iter().filter_map(failed).collect()
     }
 }
 

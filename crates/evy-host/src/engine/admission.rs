@@ -128,7 +128,8 @@ impl Core {
 
     pub(super) fn held_by(&self) -> Option<Held<'_>> {
         let switch = self.switch.as_ref().map(Held::Switch);
-        switch.or_else(|| self.tools.holding().map(Held::Update))
+        let model = self.choosing.change.as_ref().map(|_| Held::Model);
+        (switch.or_else(|| self.tools.holding().map(Held::Update))).or(model)
     }
 
     /// EVY does not take `prompt`, which it has not saved: it goes back to the app whole. `why` is

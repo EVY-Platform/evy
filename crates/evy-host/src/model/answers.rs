@@ -5,7 +5,7 @@ use evy_contracts::OLLAMA;
 use serde::Deserialize;
 
 /// `qwen3.5` and `qwen3.5:latest` name the same model; tags compare exactly otherwise.
-pub(super) fn same_model(a: &str, b: &str) -> bool {
+pub(crate) fn same_model(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> String {
         let last = s.rsplit('/').next().unwrap_or(s);
         if last.contains(':') {
@@ -54,6 +54,10 @@ pub(super) struct TagDetails {
 }
 
 impl TagsResponse {
+    pub(super) fn names(self) -> Vec<String> {
+        self.models.into_iter().map(|model| model.name).collect()
+    }
+
     pub(crate) fn find(&self, model: &str) -> Option<&TagModel> {
         self.models
             .iter()

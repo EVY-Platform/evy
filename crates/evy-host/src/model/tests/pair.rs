@@ -1,6 +1,7 @@
 //! A change of the server and the model that are managed, and how a model is called before it.
 
 use super::*;
+use crate::model::check::{ModelChecks, ModelTarget};
 
 const OTHER: &str = "other:1b";
 
@@ -116,4 +117,31 @@ async fn a_model_of_this_computer_is_checked_as_the_copy_it_will_be_called_by() 
     assert_eq!(failed, Err(ModelFailure::silent(&silent)));
     assert_eq!(count(&here.pull_bodies), 0);
     m.shutdown().await;
+}
+
+/// The address I name is the only one that is asked: a server cannot send EVY, or what EVY asks, to
+/// another.
+#[tokio::test]
+async fn no_redirect_leaves_the_address() {
+    let (there, elsewhere) = with_both().await;
+    let away = Router::new().fallback(move |uri: axum::http::Uri| {
+        let to = format!("{elsewhere}{}", uri.path());
+        async move { axum::response::Redirect::temporary(&to) }
+    });
+    let listener = tokio::net::TcpListener::bind(&FX.fake_ollama.bind)
+        .await
+        .unwrap();
+    let address = endpoint_at(&FX.fake_ollama.endpoint, listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, away).await.unwrap() });
+    let checks = ModelChecks::new(&defaults());
+    checks.models(&address).await.unwrap_err();
+    checks.server(&address).await.unwrap_err();
+    let target = ModelTarget {
+        address,
+        model: OTHER.to_owned(),
+        context: defaults().model().ollama_context(),
+    };
+    checks.answers(&target).await.unwrap_err();
+    assert!(there.version_calls.lock().unwrap().is_empty());
+    assert_eq!(there.ps_calls.load(Ordering::SeqCst), 0);
 }

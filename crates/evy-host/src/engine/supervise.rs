@@ -666,6 +666,7 @@ impl Core {
         let held = self.held_by().map(|held| match held {
             Held::Switch(_) => "a runtime switch is running".to_owned(),
             Held::Update(tool) => format!("EVY is updating {tool}"),
+            Held::Model => "another model is checked".to_owned(),
         });
         if let Some(why) = held {
             let line = format!("restart refused: {why}");

@@ -34,6 +34,13 @@ impl Services {
         self.intent = intent;
         self.page_namer = pages;
     }
+
+    /// Another model names the pages from now on. What the one before it named is forgotten, and an answer
+    /// it still gives is to a question that nobody asks any more.
+    pub(in crate::engine) fn forget_pages(&mut self) {
+        self.page_subjects.clear();
+        self.naming.clear();
+    }
 }
 
 impl Approvals {

@@ -92,7 +92,7 @@ impl Core {
             | ModelState::Updating { .. }
             | ModelState::Starting => self.model_rx.is_none(),
         };
-        runtime && model
+        runtime && model && self.choosing.change.is_none()
     }
 
     fn tool_uses(&self) -> Uses {

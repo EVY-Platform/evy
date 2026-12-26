@@ -78,7 +78,7 @@ fn started(host: &Host) -> Vec<String> {
     ids.collect()
 }
 
-fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
+pub(super) fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
     let turn = snap.active_turn.as_ref();
     turn.filter(|turn| turn.conversation_id == chat)
         .map(|turn| turn.stage)

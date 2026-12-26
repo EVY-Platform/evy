@@ -109,6 +109,10 @@ impl PartChecks for Checks {
         }
         result
     }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
+    }
 }
 
 /// One fix that EVY makes, which ends as the test says.

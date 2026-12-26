@@ -40,6 +40,8 @@ mod model_change;
 mod model_fixes;
 mod opening;
 pub(crate) mod operations;
+mod pair;
+mod pair_state;
 mod parts;
 mod pause;
 mod peers;
@@ -179,6 +181,7 @@ enum TaskMsg {
     Tools(ToolMsg),
     Health(health_state::HealthMsg),
     Fix(fixes_state::FixMsg),
+    Pair(pair_state::PairMsg),
     /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
     Programs,
     Started {
@@ -327,8 +330,8 @@ pub(crate) struct Core {
     turn: Option<Turn>,
     waiting: WaitingLine,
     steer_reader: Arc<dyn intent::steer::SteerReader>,
-    /// Makes what asks the local model again, for another model.
-    clients: Option<parts::MakeClients>,
+    makers: parts::Makers,
+    choosing: pair_state::Choosing,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
@@ -384,6 +387,7 @@ impl Core {
             if self.stop.get().is_none() {
                 self.pause_for_parts();
                 self.start_fixes();
+                self.use_checked_pair();
                 self.resume_turn();
                 self.continue_switch();
                 self.steer_next();
@@ -563,6 +567,8 @@ impl Core {
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_by_me(),
             Command::UseEvysModel => self.use_evys_model(),
+            Command::ListModels { address } => self.list_models(&address),
+            Command::ChangeModel(pair) => self.change_pair(pair),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
             Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
@@ -600,6 +606,7 @@ impl Core {
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Health(msg) => self.on_health(msg),
             TaskMsg::Fix(msg) => self.on_fix(msg),
+            TaskMsg::Pair(msg) => self.on_pair(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
@@ -770,6 +777,7 @@ impl Core {
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.snap.model_use.no_change = self.no_model_change();
+        self.snap.model_use.no_pair_change = self.no_pair_change();
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

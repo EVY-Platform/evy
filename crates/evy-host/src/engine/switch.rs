@@ -74,6 +74,7 @@ impl Core {
         }
         match blocked {
             Some(Blocked::Updating { tool }) => Some(fill(&texts.updating, &[("tool", tool)])),
+            Some(Blocked::ChangingModel) => Some(texts.changing_model.clone()),
             Some(Blocked::GettingReady { .. }) => Some(texts.getting_ready.clone()),
             // Next to another part that failed, the agent can still be starting.
             _ => matches!(self.runtime, Runtime::Starting { .. })

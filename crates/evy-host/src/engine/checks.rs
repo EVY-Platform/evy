@@ -55,6 +55,9 @@ pub trait PartChecks: Send + Sync {
 
     /// Proves that the part works.
     async fn check(&self, of: &Checked) -> Result<(), CheckFault>;
+
+    /// The names of the models on the server at `address`. Only reads.
+    async fn models(&self, address: &str) -> Result<Vec<String>, CheckFault>;
 }
 
 /// The checks of this computer's parts.
@@ -148,6 +151,10 @@ impl PartChecks for HostChecks {
         }
         Ok(())
     }
+
+    async fn models(&self, address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(self.model.models(address).await?)
+    }
 }
 
 /// What [`EngineParts::new`](super::EngineParts::new) starts with, so that an engine nobody gave its
@@ -163,6 +170,10 @@ impl PartChecks for NoChecks {
     }
 
     async fn check(&self, _of: &Checked) -> Result<(), CheckFault> {
+        Err(CheckFault::Broke(NO_CHECKS.to_owned()))
+    }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
         Err(CheckFault::Broke(NO_CHECKS.to_owned()))
     }
 }

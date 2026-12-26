@@ -55,7 +55,7 @@ impl Core {
         }
     }
 
-    fn use_model(&mut self, model: ModelSettings) {
+    pub(super) fn use_model(&mut self, model: ModelSettings) {
         let was = profiles::binding(self.kind, self.config.settings.model());
         for adapter in self.adapters.values() {
             adapter.use_model(&model);
@@ -63,7 +63,7 @@ impl Core {
         let settings = Settings::clone(&self.config.settings).with_model(model);
         self.config.settings = Arc::new(settings);
         self.snap.model_use.show(self.config.settings.model());
-        if let Some(make) = &self.clients {
+        if let Some(make) = &self.makers.clients {
             let clients = make(&self.config.settings);
             self.approvals.ask(clients.intent, clients.pages);
             self.steer_reader = clients.steer;

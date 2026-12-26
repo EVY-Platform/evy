@@ -60,6 +60,12 @@ pub(crate) fn last_name(store: &Store, base: &str) -> Result<Option<String>> {
     Ok(last.map(|made| made.copy.name))
 }
 
+/// The names of the copies EVY made.
+pub(crate) fn names(store: &Store) -> Result<Vec<String>> {
+    let copies: Vec<Copied> = saved(store, settings_keys::model_copies())?;
+    Ok(copies.into_iter().map(|made| made.copy.name).collect())
+}
+
 /// The first name for a copy of `base` that no model on the server has.
 fn vacant_name(base: &str, tags: &TagsResponse) -> String {
     let prefix = &MODEL.model.copy_prefix;

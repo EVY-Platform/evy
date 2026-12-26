@@ -21,6 +21,8 @@ pub struct ModelUse {
     /// What EVY uses.
     pub pair: ModelPair,
     pub set_by: SetBy,
+    /// What the profile of each agent names, as last read. An agent without one is not here.
+    pub profiles: BTreeMap<RuntimeKind, ModelBinding>,
     /// The agents whose profile names another model than EVY's, each with what it names.
     pub others: BTreeMap<RuntimeKind, ModelBinding>,
     /// Why [`Command::UseEvysModel`](super::Command::UseEvysModel) is refused now, in the words I
@@ -28,15 +30,57 @@ pub struct ModelUse {
     pub no_change: Option<String>,
     /// Why the last change was not made.
     pub failed: Option<String>,
+    /// The models at the address I named last.
+    pub listed: Option<ListedModels>,
+    /// The pair I chose, until it is used.
+    pub change: Option<PairChange>,
+    /// Why [`Command::ChangeModel`](super::Command::ChangeModel) is refused now, in the words I read.
+    pub no_pair_change: Option<String>,
+}
+
+/// The models of the server at `address`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListedModels {
+    pub address: String,
+    pub found: Found,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    Asking,
+    Models {
+        models: Vec<String>,
+        /// The ones that are EVY's default on this or another computer.
+        defaults: Vec<String>,
+        /// The one to choose, unless I say otherwise.
+        proposed: Option<String>,
+    },
+    /// Why there is no list.
+    Failed(String),
+}
+
+/// A change to `pair`. EVY checks it while `failed` is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PairChange {
+    pub pair: ModelPair,
+    /// Why it is not used.
+    pub failed: Option<String>,
+}
+
+impl ModelPair {
+    pub(crate) fn of(model: &ModelSettings) -> ModelPair {
+        ModelPair {
+            address: model.ollama().base(),
+            model: model.base().to_owned(),
+        }
+    }
 }
 
 impl ModelUse {
     /// EVY uses the pair of `model` from now on.
     pub(crate) fn show(&mut self, model: &ModelSettings) {
-        self.pair = ModelPair {
-            address: model.ollama().base(),
-            model: model.base().to_owned(),
-        };
+        self.pair = ModelPair::of(model);
         self.set_by = model.set_by();
     }
 }

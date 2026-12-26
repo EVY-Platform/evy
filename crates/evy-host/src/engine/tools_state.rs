@@ -171,6 +171,25 @@ impl Tools {
         }
     }
 
+    /// One of them is changed now, or is about to be for a fix.
+    pub(super) fn changes_one(&self) -> bool {
+        let running = self.running.as_ref().map(|running| running.job);
+        let for_a_fix = |job: &&Job| matches!(job, Job::Do(change) if change.by == ChangeBy::Fix);
+        matches!(running, Some(Job::Do(_))) || self.queue.iter().any(|job| for_a_fix(&job))
+    }
+
+    /// `next` in place of these. What I asked for and is still to be done, `next` does.
+    pub(super) fn follow(&mut self, mut next: Tools) {
+        for job in &self.queue {
+            if let Job::Do(change) = job
+                && change.by == ChangeBy::Me
+            {
+                next.ask(&self.all()[change.tool].name, change.action);
+            }
+        }
+        *self = next;
+    }
+
     pub(super) fn all(&self) -> &[ManagedTool] {
         (self.manager.as_deref()).map_or_default(ToolManager::tools)
     }

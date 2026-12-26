@@ -16,8 +16,9 @@ use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestio
 use super::parts::{LocalClients, MakeClients};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
-use crate::config::Settings;
 use crate::config::defaults::ClassifierSettings;
+use crate::config::{HostConfig, Settings};
+use crate::deps::manager::ToolManager;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
 /// `oversized_request`: its request cannot be built).
@@ -52,6 +53,19 @@ pub type Scripts = (IntentScript, PageScript, SteerScript);
 impl std::fmt::Debug for ModelScripts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelScripts").finish_non_exhaustive()
+    }
+}
+
+/// The configuration of a host in, its tools out.
+pub type HostTools = Arc<dyn Fn(&HostConfig) -> anyhow::Result<ToolManager> + Send + Sync>;
+
+/// What makes the tools for each pair I choose.
+#[derive(Clone)]
+pub struct ToolScript(pub HostTools);
+
+impl std::fmt::Debug for ToolScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolScript").finish_non_exhaustive()
     }
 }
 
@@ -163,6 +177,10 @@ impl PartChecks for Working {
 
     async fn check(&self, _of: &Checked) -> Result<(), CheckFault> {
         Ok(())
+    }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
     }
 }
 

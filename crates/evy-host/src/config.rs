@@ -227,6 +227,13 @@ pub struct SetBy {
     pub model: Option<&'static str>,
 }
 
+/// EVY's default model: the one for this computer, then those for others.
+pub(crate) fn default_models() -> impl Iterator<Item = &'static str> {
+    let here = Os::current().ok();
+    let others = Os::ALL.into_iter().filter(move |os| Some(*os) != here);
+    (here.into_iter().chain(others)).map(|os| MODEL.model.ids.get(os).as_str())
+}
+
 impl ModelSettings {
     /// The model that EVY and its agents call.
     pub fn id(&self) -> &str {

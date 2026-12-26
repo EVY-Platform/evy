@@ -54,6 +54,10 @@ impl Computer {
     }
 
     pub(super) fn tool(&self, name: &str) -> &FakeTool {
+        self.shared(name)
+    }
+
+    fn shared(&self, name: &str) -> &Arc<FakeTool> {
         let at = |tool: &&Arc<FakeTool>| tool.program().is_some_and(|p| p.tool == name);
         self.tools.iter().find(at).unwrap()
     }

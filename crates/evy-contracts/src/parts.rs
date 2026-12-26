@@ -280,6 +280,7 @@ pub struct WaitingTexts {
     pub closing: String,
     /// `{name}`: the first part that does not work.
     pub failed: String,
+    pub changing_model: String,
 }
 
 /// Why I cannot switch to the other agent now.
@@ -295,6 +296,7 @@ pub struct NoSwitch {
     /// `{agent}`
     pub switching_back: String,
     pub closing: String,
+    pub changing_model: String,
 }
 
 /// What EVY says of a change of the model.
@@ -302,6 +304,8 @@ pub struct NoSwitch {
 #[serde(deny_unknown_fields)]
 pub struct ModelTexts {
     pub no_change: NoModelChange,
+    /// What the address I type is called when it cannot be one.
+    pub address: String,
     /// `{agent}` and `{reason}`
     pub not_written: String,
     /// `{agent}` and `{reason}`
@@ -320,6 +324,9 @@ pub struct NoModelChange {
     pub switching: String,
     pub not_working: String,
     pub closing: String,
+    pub changing: String,
+    /// `{address}` and `{model}`: the variables that name them.
+    pub set_by: String,
 }
 
 /// Why EVY did not take a message, which I have back.
@@ -645,6 +652,8 @@ pub enum Blocked {
         /// The name messages use.
         tool: String,
     },
+    /// The model I chose is checked, to be used from then on.
+    ChangingModel,
     /// Required parts that failed.
     Failed {
         parts: Vec<PartStatus>,
@@ -665,6 +674,7 @@ impl Blocked {
             Blocked::SwitchingBack { to } => agent(&texts.switching_back, *to),
             Blocked::Switching { to } => agent(&texts.switching, *to),
             Blocked::Updating { tool } => fill(&texts.updating, &[("tool", tool)]),
+            Blocked::ChangingModel => texts.changing_model.clone(),
             Blocked::Failed { parts } => {
                 let name = parts.first().map_or("EVY", |part| part.name.as_str());
                 fill(&texts.failed, &[("name", name)])

@@ -113,6 +113,12 @@ impl Handlers {
         handlers
     }
 
+    /// Nothing but telling me is done for `parts` any more.
+    pub(super) fn forget(&mut self, parts: &[PartId]) {
+        self.of_parts
+            .retain(|(of, does, _)| !parts.contains(of) || *does == FixKind::TellMe);
+    }
+
     /// `handler` makes the fixes of `kind` for `part` from now on.
     pub(super) fn register(&mut self, part: PartId, kind: FixKind, handler: FixHandler) {
         self.of_parts

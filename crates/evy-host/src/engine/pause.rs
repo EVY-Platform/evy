@@ -208,8 +208,8 @@ impl Core {
             }
         }
         // A switch that lets the task finish does not hold it up.
-        if self.blocked_by_parts().is_some() || self.tools.holding().is_some() || self.ask_unsure()
-        {
+        let changing = self.tools.holding().is_some() || self.choosing.change.is_some();
+        if changing || self.blocked_by_parts().is_some() || self.ask_unsure() {
             return;
         }
         if self.stop.get().is_none() {
@@ -279,6 +279,17 @@ impl Core {
                 self.open_chat(None);
             }
             Resume::Continue { session_id } => self.open_chat(Some(session_id)),
+            Resume::Again => self.start_again(&anyhow::anyhow!("the agent has another model")),
+        }
+    }
+
+    /// The agent has another model from its next start on: a paused task does not go on in its chat.
+    pub(super) fn leave_own_chat(&mut self) {
+        if let Some(turn) = self.turn.as_mut()
+            && let TurnPhase::Paused { resume, .. } = &mut turn.phase
+            && matches!(resume, Resume::Continue { .. })
+        {
+            *resume = Resume::Again;
         }
     }
 

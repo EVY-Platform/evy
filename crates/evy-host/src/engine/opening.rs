@@ -16,6 +16,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
@@ -25,6 +26,7 @@ use super::health_state::Health;
 use super::history::HistoryWorker;
 use super::local_model::with_saved_pair;
 use super::model_fixes;
+use super::pair_state::Choosing;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
 use super::parts::Observed;
@@ -34,7 +36,7 @@ use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
-use super::{Core, Engine, EngineHandle, approval, panic_message};
+use super::{Clock, Core, Engine, EngineHandle, approval, panic_message};
 use crate::api::{
     Commands, Draft, HostSnapshot, ModelStatus, StartCause, StartFailure, StartPart, StartRequest,
     StoreName,
@@ -549,7 +551,7 @@ fn open<T>(
     let clock = parts.clock.clone();
     tool_server.keep_time(move || clock.now());
     check_adapters(&parts).map_err(&host)?;
-    let clients = parts.make_clients();
+    let makers = parts.makers();
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
@@ -585,9 +587,9 @@ fn open<T>(
     );
     let scheduler = Scheduler::new(&settings.scheduler, &parts.clock);
     let first_check = parts.clock.now() + settings.tool_updates.first_check_after;
-    let first_look = parts.clock.now() + config.settings.model().timing().poll_interval;
     let mut tasks = JoinSet::new();
     let core = Core {
+        health: Health::new(parts.checks.clone(), first_look(&config, &parts.clock)),
         host_rank: watch_rank(&config, &parts, &mut tasks),
         peers,
         host_id: snap.host_id.clone(),
@@ -623,7 +625,8 @@ fn open<T>(
         turn: None,
         waiting,
         steer_reader: parts.steer,
-        clients,
+        makers,
+        choosing: Choosing::default(),
         switch: None,
         restart_failures: 0,
         closing: None,
@@ -633,7 +636,6 @@ fn open<T>(
         store_changed: false,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
-        health: Health::new(parts.checks, first_look),
         fixes,
         tool_server,
         tool_requests,
@@ -667,6 +669,11 @@ fn open_host_log(path: &Path) -> Result<File, StartFailure> {
     (OpenOptions::new().create(true).append(true).open(path))
         .with_context(|| format!("opening {}", path.display()))
         .map_err(failed_at(StartPart::DataFolder, path))
+}
+
+/// When the parts are looked at for the first time after their full check.
+fn first_look(config: &HostConfig, clock: &Clock) -> Instant {
+    clock.now() + config.settings.model().timing().poll_interval
 }
 
 /// What the app shows before the engine's first step.

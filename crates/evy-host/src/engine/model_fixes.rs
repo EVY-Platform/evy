@@ -25,16 +25,17 @@ pub(super) fn open(
     settings: &ModelSettings,
 ) -> (Failure, Vec<(PartId, FixKind, FixHandler)>) {
     let failure = Failure::new(None);
-    let is_here = settings.ollama().management() == OllamaManagement::Local;
-    let fixes = fixes(manager, &failure, is_here);
+    let fixes = fixes(manager, &failure, settings);
     (failure, fixes)
 }
 
-fn fixes(
+/// [`open`], for a failure that is followed already.
+pub(super) fn fixes(
     manager: &Arc<dyn ModelManager>,
     failure: &Failure,
-    is_here: bool,
+    settings: &ModelSettings,
 ) -> Vec<(PartId, FixKind, FixHandler)> {
+    let is_here = settings.ollama().management() == OllamaManagement::Local;
     let model = |kind, does| {
         let failure = failure.subscribe();
         let work: Arc<dyn FixWork> = Arc::new(ModelFix {

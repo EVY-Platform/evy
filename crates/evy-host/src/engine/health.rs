@@ -21,9 +21,9 @@ use super::texts::TEXT;
 use super::turn_state::AbortOnDrop;
 use super::{AfterStop, Core, Runtime, TaskMsg};
 use crate::api::{ClassifierStatus, Event, ModelState, SwitchStep};
-use crate::config::Component;
 use crate::config::defaults::MODEL;
 use crate::config::parts::{self, Check, Limit, Part, Required};
+use crate::config::{Component, ModelSettings};
 use crate::model::check::ModelTarget;
 
 /// The health of a part, with what is done for it now.
@@ -300,12 +300,7 @@ impl Core {
     }
 
     fn evys_target(&self) -> ModelTarget {
-        let model = self.config.settings.model();
-        ModelTarget {
-            address: model.ollama().base(),
-            model: model.id().to_owned(),
-            context: model.ollama_context(),
-        }
+        target_of(self.config.settings.model())
     }
 
     fn is_on_evys_server(&self, target: &ModelTarget) -> bool {
@@ -412,7 +407,9 @@ impl Core {
                 Subject::Server { .. } => true,
                 Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    !self.agent_answers() && !self.health.asks_a_model()
+                    !self.agent_answers()
+                        && !self.health.asks_a_model()
+                        && self.choosing.change.is_none()
                 }
             }
     }
@@ -695,6 +692,7 @@ impl Core {
                 let tool = tool.to_owned();
                 return Some(Blocked::Updating { tool });
             }
+            Some(Held::Model) => return Some(Blocked::ChangingModel),
             Some(Held::Switch(_)) | None => {}
         }
         self.blocked_by_parts()
@@ -750,6 +748,15 @@ impl Core {
             _ => checked(),
         };
         self.model_failure.send_replace(failure);
+    }
+}
+
+/// `model` as EVY calls it.
+pub(super) fn target_of(model: &ModelSettings) -> ModelTarget {
+    ModelTarget {
+        address: model.ollama().base(),
+        model: model.id().to_owned(),
+        context: model.ollama_context(),
     }
 }
 

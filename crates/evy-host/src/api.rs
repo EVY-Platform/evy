@@ -29,7 +29,7 @@ use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
-use model::ModelUse;
+use model::{ModelPair, ModelUse};
 
 /// Where the app sends its [`Command`]s. The engine runs while a clone is left.
 #[derive(Clone, Debug)]
@@ -70,6 +70,13 @@ pub enum Command {
     /// Put EVY's model in the profiles of both agents, and start the running one again on it. Refused
     /// for the reason in [`ModelUse::no_change`].
     UseEvysModel,
+    /// List the models of the server at `address`: [`ModelUse::listed`].
+    ListModels {
+        address: String,
+    },
+    /// Check a pair, and use it in EVY and both agents when it works: [`ModelUse::change`]. Refused for
+    /// the reason in [`ModelUse::no_pair_change`].
+    ChangeModel(ModelPair),
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,

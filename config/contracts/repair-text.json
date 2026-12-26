@@ -134,7 +134,8 @@
     "switching": "Waiting for the switch to {agent}",
     "switching_back": "Waiting until EVY is back on {agent}",
     "closing": "Waiting until EVY is opened again",
-    "failed": "Waiting until {name} works again"
+    "failed": "Waiting until {name} works again",
+    "changing_model": "Waiting until the model I chose is checked"
   },
   "no_switch": {
     "getting_ready": "EVY is getting ready. I can switch once it is ready.",
@@ -142,7 +143,8 @@
     "updating": "EVY is updating {tool}. I can switch once that is done.",
     "switching": "EVY is switching to {agent}.",
     "switching_back": "EVY is going back to {agent}.",
-    "closing": "EVY is closing."
+    "closing": "EVY is closing.",
+    "changing_model": "EVY is checking the model I chose. I can switch once that is done."
   },
   "model": {
     "no_change": {
@@ -151,8 +153,11 @@
       "updating": "EVY is updating {tool}. I can change the model once that is done.",
       "switching": "EVY is switching to {agent}. I can change the model once that is done.",
       "not_working": "EVY’s model does not work now. I can change the model of the agents once it does.",
-      "closing": "EVY is closing."
+      "closing": "EVY is closing.",
+      "changing": "EVY is checking the model I chose.",
+      "set_by": "{address} and {model} name the address and the model. I can change them there."
     },
+    "address": "The address",
     "not_written": "EVY changed nothing, because it could not write the profile of {agent}: {reason}",
     "not_put_back": "EVY could not put back the profile of {agent}, which names the new model now: {reason}"
   },

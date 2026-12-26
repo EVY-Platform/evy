@@ -50,6 +50,8 @@ pub(super) enum Resume {
     Send,
     /// The agent got it. `session_id` holds what it did so far.
     Continue { session_id: String },
+    /// The agent has another model since, which knows nothing of its chat: the task starts again.
+    Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -99,6 +99,13 @@ impl ModelChecks {
         })
     }
 
+    /// Every model of the server at `address`. Loads nothing.
+    pub async fn models(&self, address: &str) -> Result<Vec<String>, ModelFailure> {
+        let tags: Result<TagsResponse, _> = self.get(address, OLLAMA.paths.tags).await;
+        tags.map(TagsResponse::names)
+            .map_err(|e| e.of_server(address))
+    }
+
     /// The model is loaded with its context, and answers a plain question in time. The caller bounds the
     /// whole check.
     pub async fn answers(&self, target: &ModelTarget) -> Result<(), ModelFailure> {

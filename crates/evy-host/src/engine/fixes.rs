@@ -64,6 +64,20 @@ impl Fixes {
         }
         Ok(fixes)
     }
+
+    /// `own` are all the fixes of `parts` from now on, but for those `hooks` has.
+    pub(super) fn replace(
+        &mut self,
+        parts: &[PartId],
+        own: Vec<(PartId, FixKind, FixHandler)>,
+        hooks: &EngineHooks,
+    ) {
+        self.handlers.forget(parts);
+        let scripted = hooks.fixes.iter().filter(|(part, ..)| parts.contains(part));
+        for (part, kind, handler) in own.into_iter().chain(scripted.cloned()) {
+            self.handlers.register(part, kind, handler);
+        }
+    }
 }
 
 fn name_of(part: PartId) -> String {
@@ -77,6 +91,7 @@ impl Core {
         let asks = |m: &EvyMessage| m.kind == MessageKind::UnsureAction;
         self.turn.is_none()
             && self.switch.is_none()
+            && self.choosing.change.is_none()
             && !self.fixes.in_hand()
             && !self.snap.messages.iter().any(asks)
     }
