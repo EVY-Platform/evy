@@ -726,9 +726,19 @@ async fn acp_starts_once_while_the_gateway_becomes_ready() {
 
 /// Puts a Hermes of `version` whose gateway takes clients in the home of `a`.
 fn put_running(a: &HermesAdapter, version: &str) {
+    put_running_with(a, version, "");
+}
+
+/// The same, which does `first` before anything else.
+fn put_running_with(a: &HermesAdapter, version: &str, first: &str) {
     let bin = &FX.fake_bin;
     let ready = [("ticket", bin.ticket.as_str()), ("ready", &bin.acp_started)];
-    let runs = format!("{}{}{}", bin.gateway, fill(&bin.attach, &ready), bin.acp);
+    let runs = format!(
+        "{first}{}{}{}",
+        bin.gateway,
+        fill(&bin.attach, &ready),
+        bin.acp
+    );
     seeded(a, "", "");
     fake_home::put_hermes(a.programs.home(), version, &HOME.hermes_commits, &runs);
 }

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{embedded, wire_enum};
 use serde::Deserialize;
 
@@ -26,8 +27,6 @@ pub(crate) static CLAUDE: LazyLock<ClaudeResource> =
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClaudeResource {
     model: String,
-    /// What Pi and Hermes both call Anthropic.
-    pub provider: String,
     pub pi: PiClaude,
     pub hermes: HermesClaude,
     pub code: ClaudeCode,
@@ -36,21 +35,47 @@ pub(crate) struct ClaudeResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PiClaude {
+    pub provider: String,
     /// The protocol Pi writes in its session files.
     pub api: String,
-    /// The owner's variables that can hold a login in place of Pi's own.
+    /// The owner's variables Claude Code needs to find its login, below Pi.
     pub pass: Vec<String>,
-    /// Pi's arguments that say, by their exit code, whether it is signed in to `{provider}`.
-    pub signed_in: Vec<String>,
-    /// What the owner runs to sign the `{pi}` whose folder is `{agent}` in.
-    pub sign_in: String,
+    pub bridge: PiBridge,
+}
+
+/// The Pi extension that is this provider: it hands the chat to Claude Code, which it brings with it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PiBridge {
+    /// In `runtimes/pi/`: where it is installed.
+    pub folder: String,
+    /// Below it: what Pi loads.
+    pub extension: String,
+    /// Its settings file in Pi's agent folder.
+    pub settings: String,
+    /// Installs exactly what the lock file in the folder names, with the npm in `{node_bin}`.
+    pub install: Vec<String>,
+    /// Keeps the owner's own npm setup out: `{folder}` and `{cache}`.
+    pub env: BTreeMap<String, String>,
+    /// In the folder, while it installs.
+    pub cache: String,
+    /// In the folder: the digest of the lock file that is installed.
+    pub record: String,
+    /// What the status line says meanwhile.
+    pub step: String,
+    /// What I am told when it fails.
+    pub failure: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HermesClaude {
-    /// The owner's variables Hermes needs to find the login of Claude Code.
-    pub pass: Vec<String>,
+    pub provider: String,
+    /// Prints `signed_in` when the `{profile}` has a login of its own for `{provider}`.
+    pub status: Vec<String>,
+    pub signed_in: String,
+    /// What the owner runs to sign the `{hermes}` whose `HERMES_HOME` is `{data}` in.
+    pub sign_in: String,
 }
 
 /// Claude Code, which answers the host's own questions.
@@ -173,9 +198,10 @@ impl LayerModels {
         self.claude.contains(&layer)
     }
 
-    /// Whether one of the host's own questions goes to Claude Code.
-    pub(crate) fn host_asks_claude(&self) -> bool {
-        self.claude.iter().any(|layer| *layer != Layer::Chat)
+    /// Whether Claude Code answers one of the host's own questions, or the chat of `agent`: Hermes
+    /// reaches Claude by itself.
+    pub(crate) fn use_claude_code(&self, agent: RuntimeKind) -> bool {
+        (self.claude.iter()).any(|layer| *layer != Layer::Chat || agent == RuntimeKind::Pi)
     }
 
     /// The choice for the chat in one word, which changes with it.
@@ -232,7 +258,7 @@ mod tests {
         for allowed in [true, false] {
             let models = resolve(&[], None, allowed).unwrap();
             assert_eq!(models.claude, []);
-            assert!(!models.host_asks_claude());
+            assert!(!models.use_claude_code(RuntimeKind::Pi));
         }
     }
 
@@ -253,10 +279,13 @@ mod tests {
         let expected = [Layer::Requests, Layer::Pages, Layer::Steering];
         assert_eq!(models.claude, expected);
         assert_eq!(models.claude_model(), "claude-set");
-        assert!(models.host_asks_claude());
+        assert!(models.use_claude_code(RuntimeKind::Hermes));
 
         let only_chat = resolve(&[("EVY_CHAT_MODEL", "claude")], None, true).unwrap();
-        assert!(only_chat.is_claude(Layer::Chat) && !only_chat.host_asks_claude());
+        assert!(only_chat.is_claude(Layer::Chat));
+        let agents = [RuntimeKind::Pi, RuntimeKind::Hermes];
+        let through_claude_code = agents.map(|agent| only_chat.use_claude_code(agent));
+        assert_eq!(through_claude_code, [true, false]);
     }
 
     #[test]

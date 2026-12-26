@@ -1,0 +1,8 @@
+{
+	"name": "evy-claude-bridge",
+	"private": true,
+	"description": "What Pi chats with Claude through, in a development build. EVY installs it as the lock file has it.",
+	"dependencies": {
+		"pi-claude-bridge": "0.13.4"
+	}
+}

@@ -97,7 +97,9 @@ impl Core {
             Required::Always => true,
             Required::AgentInUse => part.id == PartId::agent(self.kind),
             Required::ModelOnThisComputer => self.snap.model.local,
-            Required::HostAsksClaude => self.config.settings.model().layers().host_asks_claude(),
+            Required::ClaudeCodeInUse => {
+                (self.config.settings.model().layers()).use_claude_code(self.kind)
+            }
         }
     }
 

@@ -47,8 +47,8 @@ wire_enum! {
         AgentInUse => "agent_in_use",
         /// While the model's address is this computer.
         ModelOnThisComputer => "model_on_this_computer",
-        /// While Claude answers one of the host's own questions.
-        HostAsksClaude => "host_asks_claude",
+        /// While Claude Code answers one of the host's own questions, or Pi chats through it.
+        ClaudeCodeInUse => "claude_code_in_use",
     }
 }
 

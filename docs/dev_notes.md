@@ -71,7 +71,7 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 | --- | --- | --- |
 | Ollama answers | 3.5 ms | 1 s |
 | The model loads, then answers a plain question | 2.95 s from cold, 0.14 s loaded | 20 s: 15 s to load, and the 5 s a page's naming gets |
-| Claude Code starts and answers a plain question, when a layer asks it | 2.9 s | 30 s, the time a reading of your request gets |
+| Claude Code starts and answers a plain question, when a layer or Pi's chat uses it | 2.9 s | 30 s, the time a reading of your request gets |
 | A session opens on Pi and its hook attaches | 0.56 s | 10 s |
 | A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
 
@@ -83,7 +83,7 @@ EVY asks the local model everywhere. In a development build on your own computer
 
 | Layer | Variable | In `models.json` | What Claude gets | How it is reached |
 |---|---|---|---|---|
-| The chat, in Pi and Hermes | `EVY_CHAT_MODEL` | `chat` | The whole chat, with what the agent's tools return | The agent's own Claude login |
+| The chat, in Pi and Hermes | `EVY_CHAT_MODEL` | `chat` | The whole chat, with what the agent's tools return | Pi through Claude Code, Hermes by itself |
 | Reading what you asked for (permissions) | `EVY_REQUESTS_MODEL` | `requests` | Your messages | `claude -p` |
 | Naming a website (permissions) | `EVY_PAGES_MODEL` | `pages` | The site's address and title | `claude -p` |
 | Reading a message sent during a task (steering) | `EVY_STEERING_MODEL` | `steering` | The task and the message | `claude -p` |
@@ -99,10 +99,12 @@ A variable wins over the file for one run: `EVY_CHAT_MODEL=local cargo run -p ev
 **Sign in.** EVY never reads, copies or stores a login.
 
 - **`claude -p`** uses the Claude Code on your `PATH`, or the one `EVY_CLAUDE` names, as you are signed in to it.
-- **Hermes** uses the login of Claude Code by itself.
-- **Pi** has a login of its own in EVY's data directory, so you sign in once per data directory. When it is missing, EVY's status line gives the command to run: `PI_CODING_AGENT_DIR=<data directory>/runtimes/pi/home/agent pi auth login anthropic`. The live tests use a new data directory each time: for them, run `claude setup-token` and export its token as `ANTHROPIC_OAUTH_TOKEN`. The commands Pi runs can then read that token too.
+- **Pi** uses that same login. It reaches Claude through [`pi-claude-bridge`](https://www.npmjs.com/package/pi-claude-bridge), a Pi extension that brings its own Claude Code. EVY passes on `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN` when you set them, so the commands Pi runs can read that token too.
+- **Hermes** has a login of its own in EVY's data directory, so you sign in once per data directory. EVY turns off that Hermes borrows the login of Claude Code, which it would refresh and so could sign you out there. When its own is missing, the status line gives the command to run: `HERMES_HOME=<data directory>/runtimes/hermes/data hermes -p evy auth add anthropic --type oauth`.
 
-**What it costs.** `claude -p` counts towards your plan's limits. Pi and Hermes both say that Anthropic bills a chat through them as extra usage, per token, and not to your plan: Hermes needs a Max plan with extra usage credits. Look at your usage page after the first chat.
+**The Pi extension.** EVY installs it the first time Pi chats with Claude, in `runtimes/pi/claude-bridge` of the data directory: 99 npm packages and about 350 MB, at the versions in [`package-lock.json`](../runtimes/pi/claude-bridge/package-lock.json) and without their install scripts. It runs with your Claude login. Pi stays the agent: it runs every tool, and EVY's hook checks each call first. EVY turns your Claude Code settings and hooks off for these chats. Claude Code saves a transcript of each chat in its own folder, under `projects/`, and EVY does not delete it.
+
+**What it costs.** `claude -p` and Pi's chats count towards your plan's limits, the same ones Claude Code uses. Hermes says that a chat through it needs a Max plan with extra usage credits, billed per token. Look at your usage page after the first chat.
 
 **What stays the same.** Ollama and the local model are still required, and CatBoost still scores every step. When Claude does not work, EVY says so and pauses the work that needs it until it works again: the local model never stands in. After you sign in, press **Try again**. When your choice for the chat changes, EVY writes the model to an agent's profile once, the next time that agent starts. A model you set in a profile yourself then stays.
 

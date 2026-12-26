@@ -1,5 +1,6 @@
 {
   "hook": "/evy-fixture/hooks/evy-hook.ts",
+  "bridge": "/evy-fixture/runtimes/pi/claude-bridge/node_modules/pi-claude-bridge",
   "overridden": {
     "env": {
       "EVY_OLLAMA_URL": "http://127.0.0.1:21434",

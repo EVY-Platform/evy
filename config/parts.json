@@ -111,8 +111,8 @@
   },
   {
     "id": "claude",
-    "name": "Claude, which I chose for some of EVY's questions",
-    "required": "host_asks_claude",
+    "name": "Claude, which I chose in place of the local model",
+    "required": "claude_code_in_use",
     "needs": [],
     "quick": {
       "limit": [

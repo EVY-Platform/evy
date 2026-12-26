@@ -30,6 +30,8 @@ async fn the_choice_for_the_chat_reaches_each_agent_once() {
         if to != RuntimeKind::Pi {
             host.send(Command::SwitchRuntime(to));
             host.wait_ready(to).await;
+            let needed = ids(&host.snap().parts).contains(&PartId::Claude);
+            assert!(!needed, "Hermes reaches Claude by itself");
             host.send(Command::SwitchRuntime(RuntimeKind::Pi));
             host.wait_ready(RuntimeKind::Pi).await;
         }
@@ -39,24 +41,26 @@ async fn the_choice_for_the_chat_reaches_each_agent_once() {
         lock_released(&fixture.dir, "the run released the lock").await;
         snap
     };
-    let evys = |layers: &[&str]| profiles::binding(RuntimeKind::Pi, chosen(layers).model());
+    let evys_for = |kind, layers: &[&str]| profiles::binding(kind, chosen(layers).model());
+    let evys = |layers: &[&str]| evys_for(RuntimeKind::Pi, layers);
     let mine = evy_contracts::runtime_names::ModelBinding {
         model: "mine".to_owned(),
         ..evys(&[])
     };
 
-    let claude = evys(&["CHAT"]);
     let snap = start(&["CHAT"], RuntimeKind::Pi).await;
-    assert_eq!(snap.runtime.model, Some(claude.clone()));
+    assert_eq!(snap.runtime.model, Some(evys(&["CHAT"])));
     assert_eq!(snap.runtime.other_model, None);
-    let asks = ids(&snap.parts).contains(&PartId::Claude);
-    assert!(!asks, "the host itself asks Claude nothing");
-    assert_ne!(fakes.hermes.model(), claude, "Hermes did not start");
+    let needed = ids(&snap.parts).contains(&PartId::Claude);
+    assert!(needed, "Pi reaches Claude through Claude Code");
+    let claude_in_hermes = evys_for(RuntimeKind::Hermes, &["CHAT"]);
+    let named = fakes.hermes.model();
+    assert_ne!(named, claude_in_hermes, "Hermes did not start");
 
     fakes.pi.name_model(mine.clone());
     let snap = start(&["CHAT"], RuntimeKind::Hermes).await;
     assert_eq!(snap.runtime.other_model.unwrap().agents, mine);
-    assert_eq!(fakes.hermes.model(), claude);
+    assert_eq!(fakes.hermes.model(), claude_in_hermes);
 
     let snap = start(&[], RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.model, Some(evys(&[])));

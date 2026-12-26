@@ -71,7 +71,7 @@ impl Cli<'_> {
     }
 
     /// What `args` prints, once it ended well.
-    async fn printed(&self, args: &[String]) -> Result<String> {
+    pub(super) async fn printed(&self, args: &[String]) -> Result<String> {
         let argv = self.argv(args)?;
         let limit = self.settings.check_timeout;
         let ended = command::output(self.settings, &argv, &self.cwd, &self.env, limit).await?;

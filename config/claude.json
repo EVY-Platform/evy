@@ -1,14 +1,31 @@
 {
   "model": "claude-sonnet-5-6",
-  "provider": "anthropic",
   "pi": {
-    "api": "anthropic-messages",
-    "pass": ["ANTHROPIC_OAUTH_TOKEN"],
-    "signed_in": ["auth", "check", "--provider", "{provider}"],
-    "sign_in": "PI_CODING_AGENT_DIR={agent} {pi} auth login {provider}"
+    "provider": "claude-bridge",
+    "api": "claude-bridge",
+    "pass": ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
+    "bridge": {
+      "folder": "claude-bridge",
+      "extension": "node_modules/pi-claude-bridge",
+      "settings": "claude-bridge.json",
+      "install": ["{node_bin}/npm", "ci", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"],
+      "env": {
+        "npm_config_cache": "{cache}",
+        "npm_config_userconfig": "{folder}/npmrc",
+        "npm_config_globalconfig": "{folder}/npmrc-global",
+        "npm_config_update_notifier": "false"
+      },
+      "cache": "npm-cache",
+      "record": "installed.sha256",
+      "step": "installing what Pi reaches Claude through…",
+      "failure": "pi-claude-bridge, through which Pi reaches Claude, could not be installed"
+    }
   },
   "hermes": {
-    "pass": ["CLAUDE_CONFIG_DIR"]
+    "provider": "anthropic",
+    "status": ["-p", "{profile}", "auth", "status", "{provider}"],
+    "signed_in": "{provider}: logged in",
+    "sign_in": "HERMES_HOME={data} {hermes} -p {profile} auth add {provider} --type oauth"
   },
   "code": {
     "program": "claude",

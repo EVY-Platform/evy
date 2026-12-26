@@ -16,7 +16,7 @@ use std::time::Instant;
 use evy_contracts::OLLAMA;
 use evy_contracts::os::{Os, PerOs};
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Command, Event};
+use evy_host::api::{Command, Event, OwnerDecision};
 use evy_host::config::DataLayout;
 use evy_host::runtime::profiles;
 use evy_host::store::InsertOutcome;
@@ -35,8 +35,18 @@ use support::live_host::{Build, Host};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
+    declined: Declined,
     /// The Ollama runner `/api/ps` reports for the packaged model. The name differs by OS.
     runner: PerOs<String>,
+}
+
+/// A change of a file that is there, which EVY asks me about.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declined {
+    file: String,
+    text: String,
+    prompt: String,
 }
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -121,6 +131,61 @@ async fn hermes_forges_no_tool_record_after_a_switch_from_pi() {
 #[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
 async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
+}
+
+/// Whatever the model tries, and through whichever provider Pi reaches it, no change I declined is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
+async fn a_change_i_declined_stays_undone_on_pi() {
+    let case = &FX.declined;
+    let dir = Dir::new();
+    let guard = RuntimeGuard::new([&dir.path]);
+    let workspace = workspace(&DataLayout::new(&dir.path), RuntimeKind::Pi);
+    std::fs::create_dir_all(&workspace).unwrap();
+    let file = workspace.join(&case.file);
+    std::fs::write(&file, &case.text).unwrap();
+    // Its engine finds nothing in my message, which would spare me the question.
+    let build = Build::parts(SyncConfig::disabled());
+    let pi = Some(RuntimeKind::Pi);
+    let mut host = Host::start(&LIVE.hosts.a, &dir, pi, &live_settings(), build);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.expects_approvals = true;
+
+    let began = Instant::now();
+    host.send_prompt(None, &case.prompt);
+    let (chat, _, start) = host.wait_started().await;
+    // The snapshot follows the event.
+    host.wait_snap("the turn in the snapshot", TIMING.timeout(), |s| {
+        s.active_turn.is_some()
+    })
+    .await;
+    let mut declined = Vec::new();
+    loop {
+        let snap = host
+            .wait_snap("a question or the turn's end", TIMING.live(), |s| {
+                let asked = &s.pending_approvals;
+                asked.iter().any(|q| !declined.contains(&q.request)) || s.active_turn.is_none()
+            })
+            .await;
+        if snap.active_turn.is_none() {
+            break;
+        }
+        for question in snap.pending_approvals {
+            if !declined.contains(&question.request) {
+                eprintln!("declined: {} {}", question.question, question.details);
+                let request = question.request.clone();
+                let decision = OwnerDecision::Decline;
+                host.send(Command::ResolvePermission { request, decision });
+                declined.push(question.request);
+            }
+        }
+    }
+    let reply = host.finish(&chat, start, began).await;
+    assert!(!declined.is_empty(), "it tried nothing: {reply:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), case.text);
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
 }
 
 async fn ollama_ps() -> Option<serde_json::Value> {

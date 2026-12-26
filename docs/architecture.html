@@ -421,6 +421,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/runtime/marks.rs"><code>runtime/marks.rs</code></a></td><td>Marks the processes a runtime's commands start, so a stop can end what they leave running.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Checks the settings each runtime depends on, renders a new agent profile and reads from an existing one which model the agent runs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/pi.rs"><code>runtime/pi.rs</code></a></td><td>Pi process, agent files and session management.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/pi/bridge.rs"><code>runtime/pi/bridge.rs</code></a></td><td>Installs the extension through which Pi chats with Claude, in a development build.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/pi_session.rs"><code>runtime/pi_session.rs</code></a></td><td>Pi session history in JSON Lines format.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td><td>Hermes gateway and ACP process.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/hermes/import.rs"><code>runtime/hermes/import.rs</code></a></td><td>One history import: the staged chat and the run of Hermes' Python over it.</td></tr>
@@ -465,6 +466,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../runtimes/hermes/import_session.py"><code>runtimes/hermes/import_session.py</code></a></td><td>Imports a chat into Hermes' session store with Hermes' own Python.</td></tr>
         <tr><td><a href="../runtimes/pi/evy-hook.ts"><code>runtimes/pi/evy-hook.ts</code></a></td><td>Pi's hook: an extension that sends <code>attach</code>, <code>check</code> and <code>report</code> and obeys the answer.</td></tr>
         <tr><td><a href="../runtimes/pi/start-pi.sh"><code>runtimes/pi/start-pi.sh</code></a></td><td>What pi-acp runs as Pi: gives Pi the owner's <code>HOME</code> and <code>PATH</code> and starts it on the Node.js EVY checked (<a href="../runtimes/pi/node-for-pi.sh"><code>node-for-pi.sh</code></a>, <a href="upstream/pi-launcher-prefers-its-own-node.md">why</a>).</td></tr>
+        <tr><td><a href="../runtimes/pi/claude-bridge/package-lock.json"><code>runtimes/pi/claude-bridge/</code></a></td><td>The packages of <code>pi-claude-bridge</code>, the extension through which Pi chats with <a href="dev_notes.md#using-claude-while-you-develop">Claude</a>, each at its version.</td></tr>
         <tr><td><a href="../runtimes/hermes/evy/__init__.py"><code>runtimes/hermes/evy/</code></a></td><td>Hermes' hook: a plugin that does the same from <code>on_session_open</code>, <code>pre_tool_call</code> and <code>post_tool_call</code>.</td></tr>
         <tr><td><a href="../scripts/dev-two-hosts.sh"><code>scripts/dev-two-hosts.sh</code></a></td><td>Launches two hosts with separate data folders and mutual peer addresses.</td></tr>
       </tbody>
@@ -553,6 +555,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     ├── pi/home/               pi-acp's HOME; Pi's settings and sessions in agent/
     ├── pi/workspace/          pi-acp's working folder and every session's cwd
     ├── pi/start-pi.sh         starts Pi for pi-acp with the owner's HOME and PATH
+    ├── pi/claude-bridge/      the extension through which Pi chats with Claude (development builds)
     ├── pi/node-for-pi/        the Node.js that Pi's own launcher finds: runs the one EVY checked
     ├── pi/process.json        the running pi-acp, for cleanup after a crash
     ├── hermes/data/           HERMES_HOME, profile at profiles/evy/ with EVY's hook in plugins/evy/
