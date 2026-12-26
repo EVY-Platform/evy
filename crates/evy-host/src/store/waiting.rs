@@ -47,9 +47,16 @@ impl Store {
 
     /// Every saved message with the turn it is part of, the next one to run first. For the start of the
     /// host, when no turn runs: a message with a turn was in one that the last run neither saved nor
-    /// ended. That task starts again before anything else, so its rows stay as they are.
+    /// ended. That task starts again before anything else, so its rows stay as they are. A scheduled run that
+    /// was cut never starts again, and what it asked to do goes here.
     pub(crate) fn restore_waiting(&self) -> Result<Vec<(WaitingPrompt, Option<String>)>> {
         let conn = self.lock();
+        conn.execute(
+            "DELETE FROM task_operations WHERE turn_id NOT IN
+             (SELECT turn_id FROM waiting_prompts WHERE turn_id IS NOT NULL)",
+            [],
+        )
+        .context("removing the steps of runs that were cut")?;
         let mut query = conn.prepare(
             "SELECT id, conversation_id, text, turn_id
              FROM waiting_prompts ORDER BY turn_id IS NULL, position",

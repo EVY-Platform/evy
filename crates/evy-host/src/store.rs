@@ -39,18 +39,16 @@ mod columns;
 mod log;
 mod message_rows;
 mod messages;
-mod operations;
+pub(crate) mod operations;
 mod programs;
 pub(crate) mod projection;
-mod schedules;
+pub(crate) mod schedules;
 mod tool_updates;
 mod waiting;
 
 use columns::{stored, unreadable};
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 use message_rows::{message_only_in, messages_in};
-pub(crate) use operations::{Link, TaskStep};
-pub(crate) use schedules::ScheduleWrites;
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {

@@ -41,6 +41,7 @@ pub(crate) mod policy;
 #[cfg(feature = "test-support")]
 mod records;
 mod recover;
+mod recover_state;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;

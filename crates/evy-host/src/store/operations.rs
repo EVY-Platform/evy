@@ -119,6 +119,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::WaitingPrompt;
     use crate::config::Settings;
 
     fn open(dir: &tempfile::TempDir) -> Store {
@@ -163,6 +164,19 @@ mod tests {
         assert_eq!(rows(&store), [row("a", 1), row("c", 2), row("b", 1)]);
         store.settle_waiting("t1").unwrap();
         assert_eq!(rows(&store), [row("b", 1)]);
+    }
+
+    #[test]
+    fn a_start_keeps_only_the_steps_of_the_tasks_that_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let mine = WaitingPrompt::new(None, "push it".to_owned());
+        store.add_waiting(&mine).unwrap();
+        store.hand_waiting(&mine.message_id, "mine").unwrap();
+        link(&store, "a", "mine");
+        link(&store, "b", "scheduled");
+        store.restore_waiting().unwrap();
+        assert_eq!(rows(&store), [("a".to_owned(), 1, false)]);
     }
 
     #[test]
