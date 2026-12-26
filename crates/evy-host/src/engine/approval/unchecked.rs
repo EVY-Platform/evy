@@ -35,6 +35,7 @@ impl Unmade {
             Unmade::PageInTime => &texts.page_in_time,
             Unmade::Request => match cause {
                 Cause::Prerequisite(_) => &texts.request_unanswered,
+                Cause::Elsewhere => &texts.request_not_asked,
                 Cause::Unusable => &texts.request,
             },
         }
@@ -54,6 +55,8 @@ pub(super) enum Part {
 pub(super) enum Cause {
     /// The part itself did not answer.
     Prerequisite(Part),
+    /// The model's address is not this computer's, so it was not asked.
+    Elsewhere,
     /// Nothing is wrong with the part: what it was asked or what it answered cannot be used.
     Unusable,
 }
@@ -63,8 +66,8 @@ pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(Part::Classifier);
 impl From<Failure> for Cause {
     fn from(failure: Failure) -> Cause {
         match failure {
-            Failure::NotLoopback
-            | Failure::Unreachable
+            Failure::NotLoopback => Cause::Elsewhere,
+            Failure::Unreachable
             | Failure::MissingWeights
             | Failure::Unsupported
             | Failure::Timeout => Cause::Prerequisite(Part::Model),
@@ -83,6 +86,7 @@ impl Cause {
         match self {
             Cause::Prerequisite(Part::Classifier) => "the classifier did not answer",
             Cause::Prerequisite(Part::Model) => "the model did not answer",
+            Cause::Elsewhere => "the model's address is not this computer's",
             Cause::Unusable => "what the check needs cannot be used",
         }
     }

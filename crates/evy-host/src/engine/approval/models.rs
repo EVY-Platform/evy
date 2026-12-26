@@ -121,7 +121,8 @@ impl Core {
     /// The local model answered what the owner asked for. An answer for another turn or an earlier
     /// reading is dropped. After a failure the message is read once more, if that can end before the
     /// deadline of every step that waits; otherwise no step runs unread ([`Core::refuse_unchecked`]). A
-    /// request that cannot be built would fail again, so it is not tried again.
+    /// request that cannot be built, or whose model is not on this computer, would fail again, so it is
+    /// not tried again.
     pub(in crate::engine) fn on_intent(&mut self, answer: Reading) {
         let retry_ends = self.clock.now() + self.config.settings.engine().intent.timeout;
         let Some(turn) = self.turn_of(answer.generation, answer.conn_id) else {
@@ -154,7 +155,8 @@ impl Core {
         let Some(deadline) = held_until else {
             return;
         };
-        if attempt > 1 || failure == Failure::OversizedRequest || retry_ends > deadline {
+        let unsent = matches!(failure, Failure::OversizedRequest | Failure::NotLoopback);
+        if attempt > 1 || unsent || retry_ends > deadline {
             return self.refuse_unchecked(Unmade::Request, failure.into());
         }
         self.start_reading(text, attempt + 1);

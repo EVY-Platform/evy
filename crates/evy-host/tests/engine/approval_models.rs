@@ -50,30 +50,43 @@ impl Host {
     }
 }
 
-/// How a reading of my request fails, and the sentence the chat then says.
-fn failed_readings() -> [(&'static str, IntentScript, &'static str); 4] {
+/// How a reading of my request fails, the sentence the chat then says, and how often it was read.
+fn failed_readings() -> [(&'static str, IntentScript, &'static str, usize); 5] {
     let answers = |json: Option<String>| -> IntentScript {
         Arc::new(move |_text| Box::pin(std::future::ready(json.clone())))
     };
     // Another request's candidates: their evidence is not in this message.
     let foreign = FX.approvals.intents["bank"].candidates.to_string();
     [
-        ("unreachable", answers(None), "request_unanswered"),
+        ("unreachable", answers(None), "request_unanswered", 2),
         (
             "timeout",
             Arc::new(|_text| Box::pin(std::future::pending())),
             "request_unanswered",
+            2,
         ),
-        ("invalid_reply", answers(Some("{}".to_owned())), "request"),
-        ("invalid_evidence", answers(Some(foreign)), "request"),
+        // Its model's address is not this computer's, which a second try does not change.
+        (
+            "not_loopback",
+            answers(Some("not_loopback".to_owned())),
+            "request_not_asked",
+            1,
+        ),
+        (
+            "invalid_reply",
+            answers(Some("{}".to_owned())),
+            "request",
+            2,
+        ),
+        ("invalid_evidence", answers(Some(foreign)), "request", 2),
     ]
 }
 
 /// The prohibition in the message is lost with its reading, so no step may run without one.
 #[tokio::test]
-async fn an_unread_request_is_retried_then_stops_the_task_and_returns_my_text() {
+async fn an_unread_request_stops_the_task_and_returns_my_text() {
     let case = &FX.approvals.intents["prohibited_taxes"];
-    for (how, answer, says) in failed_readings() {
+    for (how, answer, says, times) in failed_readings() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&calls);
         let intent: IntentScript = Arc::new(move |text| {
@@ -90,7 +103,7 @@ async fn an_unread_request_is_retried_then_stops_the_task_and_returns_my_text() 
         let held = hook.ask("open", call("taxly_page"));
         host.ended_unchecked(&fixture, &chat, says, vec![held], next)
             .await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "{how}");
+        assert_eq!(calls.load(Ordering::SeqCst), times, "{how}");
         assert_eq!(host.returned(), Some(case.text.as_str()), "{how}");
         host.shutdown().await;
     }
@@ -143,7 +156,7 @@ async fn a_reading_that_contradicts_itself_covers_nothing() {
 
 #[tokio::test]
 async fn an_unreachable_model_and_an_invalid_reading_give_different_causes() {
-    for (how, intent, says) in failed_readings() {
+    for (how, intent, says, _) in failed_readings() {
         let opts = Opts {
             intent,
             ..short_approvals()
@@ -160,6 +173,7 @@ async fn an_unreachable_model_and_an_invalid_reading_give_different_causes() {
         .await;
         host.wait_logged(match says {
             "request" => "(Request): what the check needs cannot be used",
+            "request_not_asked" => "(Request): the model's address is not this computer's",
             _ => "(Request): the model did not answer",
         })
         .await;
