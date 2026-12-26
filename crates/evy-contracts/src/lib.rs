@@ -12,6 +12,7 @@
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
 pub mod installs;
+pub mod messages;
 pub mod os;
 pub mod parts;
 pub mod record;

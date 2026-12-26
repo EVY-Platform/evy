@@ -373,6 +373,7 @@ impl ChatView {
                 user_text,
                 runtime,
                 scheduled,
+                started_at_ms,
                 title,
                 message_id,
             } => {
@@ -380,6 +381,7 @@ impl ChatView {
                     conversation_id: conversation_id.clone(),
                     turn_id: turn_id.clone(),
                     message_id: message_id.clone(),
+                    started_at_ms: *started_at_ms,
                     user_text: user_text.clone(),
                     title: title.clone(),
                     runtime: *runtime,
@@ -455,6 +457,7 @@ impl ChatView {
                     self.pending.push(ConversationTurn {
                         id: active.turn_id,
                         origin: self.snapshot.host_id.clone(),
+                        started_at_ms: active.started_at_ms,
                         user_text: active.user_text,
                         assistant_text: active.text,
                         runtime: active.runtime,

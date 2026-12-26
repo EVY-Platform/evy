@@ -28,5 +28,8 @@
   "states": {
     "not_working": "{name} is not working: {reason}",
     "not_ready": "{name} is not ready yet"
+  },
+  "messages": {
+    "conversation": "A message from EVY"
   }
 }

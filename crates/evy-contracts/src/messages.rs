@@ -1,0 +1,86 @@
+//! What EVY says or asks in a conversation: a text, and buttons when there is something to choose.
+//!
+//! It stays on this computer. A record would go to my other computers, and one of a kind they do not
+//! know ends their session with this one.
+
+use serde::{Deserialize, Serialize};
+
+crate::wire_enum! {
+    /// What a message is for. It names what checks an answer to it.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum MessageKind {
+        /// A part that does not work, and what EVY does about it.
+        Fix => "fix",
+        /// Whether to repeat an action that may have happened.
+        UnsureAction => "unsure_action",
+        /// A scheduled run that did not happen.
+        MissedRun => "missed_run",
+        /// Something I only read, unless it has a button.
+        Notice => "notice",
+    }
+}
+
+crate::wire_enum! {
+    /// A page of the app a button can open.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum SettingsPage {
+        Tools => "tools",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageButton {
+    /// Named by an answer. Unique in its message.
+    pub choice: String,
+    pub label: String,
+    /// The button opens this page and answers nothing.
+    pub opens: Option<SettingsPage>,
+}
+
+impl MessageButton {
+    /// A button that answers `choice`.
+    pub fn answer(choice: &str, label: &str) -> MessageButton {
+        MessageButton {
+            choice: choice.to_owned(),
+            label: label.to_owned(),
+            opens: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EvyMessage {
+    pub id: String,
+    /// Goes up when what a button would act on changes. An answer names the one it was drawn for.
+    pub revision: u64,
+    pub conversation_id: String,
+    pub created_at_ms: i64,
+    pub kind: MessageKind,
+    /// What it is about, e.g. a schedule version. At most one message of a kind and subject is open.
+    pub subject: String,
+    pub text: String,
+    /// What is done now, in one line.
+    pub progress: Option<String>,
+    pub buttons: Vec<MessageButton>,
+    /// The raw error, to copy.
+    pub details: Option<String>,
+    /// A button can still be pressed, or what it tells of goes on.
+    pub open: bool,
+}
+
+impl EvyMessage {
+    /// Whether `choice` is an answer it waits for.
+    pub fn takes(&self, choice: &str) -> bool {
+        self.open && (self.answers()).any(|button| button.choice == choice)
+    }
+
+    /// Whether it waits for me, and not for work that goes on meanwhile.
+    pub fn asks(&self) -> bool {
+        self.open && self.progress.is_none() && self.answers().next().is_some()
+    }
+
+    fn answers(&self) -> impl Iterator<Item = &MessageButton> {
+        self.buttons.iter().filter(|button| button.opens.is_none())
+    }
+}

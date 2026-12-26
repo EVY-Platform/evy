@@ -247,6 +247,7 @@ impl Scene {
             user_text: user.into(),
             runtime,
             scheduled: false,
+            started_at_ms: now_ms(),
             title: evy_contracts::record::title_from_prompt(
                 user,
                 evy_host::config::Settings::defaults()
@@ -692,6 +693,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         user_text: prompt,
         runtime: RuntimeKind::Pi,
         scheduled: true,
+        started_at_ms: now_ms(),
     });
     scene.send(Event::ToolActivity {
         conversation_id: conversation.into(),

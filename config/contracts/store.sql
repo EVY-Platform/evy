@@ -31,3 +31,15 @@ CREATE TABLE IF NOT EXISTS installed_programs (
 -- What EVY knows of the newer versions of each tool, and the last update that failed. Never synced.
 CREATE TABLE IF NOT EXISTS tool_updates (
     tool TEXT PRIMARY KEY, latest TEXT, checked_at_ms INTEGER, failed_version TEXT, failure TEXT);
+
+-- What EVY said or asked in a conversation, one row for each message, changed in place. Never synced:
+-- another computer ends its session at a kind of record it does not know.
+CREATE TABLE IF NOT EXISTS evy_messages (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL, subject TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL,
+    progress TEXT, buttons TEXT NOT NULL, details TEXT,
+    open INTEGER NOT NULL CHECK (open IN (0, 1)));
+CREATE INDEX IF NOT EXISTS evy_messages_by_conversation
+    ON evy_messages(conversation_id, created_at_ms, id);
+CREATE INDEX IF NOT EXISTS evy_messages_by_subject ON evy_messages(kind, subject, created_at_ms);
+CREATE UNIQUE INDEX IF NOT EXISTS evy_messages_open ON evy_messages(kind, subject) WHERE open = 1;

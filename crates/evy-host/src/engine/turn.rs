@@ -86,6 +86,7 @@ impl Turn {
             user_text: self.user_text.clone(),
             runtime: self.runtime,
             scheduled: self.scheduled.is_some(),
+            started_at_ms: self.started_at_ms,
             title: self.title.clone(),
         }
     }

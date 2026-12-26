@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
+use evy_contracts::messages::EvyMessage;
 use evy_contracts::parts::{Blocked, PartId, PartStatus};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
@@ -255,6 +256,7 @@ pub enum Event {
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
+        started_at_ms: i64,
         /// The title a new chat gets from this prompt.
         title: String,
     },
@@ -398,7 +400,7 @@ pub type Reply<T> = oneshot::Sender<Result<T, String>>;
 pub enum HistoryRequest {
     /// Recent local permission decisions and outcomes, newest first.
     Permissions { reply: Reply<Vec<AuditView>> },
-    /// Every saved chat, most recently updated first.
+    /// Every saved chat and every one EVY wrote in, most recently updated first.
     List {
         reply: Reply<Vec<ConversationSummary>>,
     },
@@ -426,6 +428,8 @@ pub struct ConversationHistory {
     pub title: Option<String>,
     /// Visible turns in canonical order (`completed_at_ms`, then id).
     pub turns: Vec<ConversationTurn>,
+    /// What EVY said and asked in it, oldest first.
+    pub messages: Vec<EvyMessage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -433,6 +437,7 @@ pub struct ConversationTurn {
     pub id: String,
     /// Host ID of the host that ran it.
     pub origin: String,
+    pub started_at_ms: i64,
     pub user_text: String,
     pub assistant_text: String,
     pub runtime: RuntimeKind,

@@ -81,6 +81,8 @@ mod hook_calls;
 mod hooks;
 #[path = "engine/lifecycle.rs"]
 mod lifecycle;
+#[path = "engine/messages.rs"]
+mod messages;
 #[path = "engine/parts.rs"]
 mod parts;
 #[path = "engine/peers.rs"]
@@ -1227,10 +1229,6 @@ impl Host {
         assert_eq!(grant, id);
         outcome
     }
-}
-
-fn decisions(view: &ApprovalView) -> Vec<OwnerDecision> {
-    view.choices.iter().map(|c| c.decision).collect()
 }
 
 /// A host whose fake Pi keeps each turn open until the test stops or releases it, so questions

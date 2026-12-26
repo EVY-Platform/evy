@@ -59,6 +59,7 @@ pub(super) struct ActiveReply {
     pub(super) turn_id: String,
     /// The message that started it. `None` for a scheduled turn.
     pub(super) message_id: Option<String>,
+    pub(super) started_at_ms: i64,
     pub(super) user_text: String,
     /// The title the engine derived for a new chat from this prompt.
     pub(super) title: String,

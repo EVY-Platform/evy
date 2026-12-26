@@ -16,6 +16,7 @@ use evy_host::api::{
     WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
+use evy_host::fresh::now_ms;
 use evy_host::store::Store;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -71,6 +72,7 @@ impl Harness {
             user_text: text.into(),
             runtime,
             scheduled: false,
+            started_at_ms: now_ms(),
             title: evy_contracts::record::title_from_prompt(
                 text,
                 evy_host::config::Settings::defaults()
@@ -89,6 +91,7 @@ impl Harness {
             user_text: text.into(),
             runtime: RuntimeKind::Pi,
             scheduled: true,
+            started_at_ms: now_ms(),
             title: text.into(),
         });
     }

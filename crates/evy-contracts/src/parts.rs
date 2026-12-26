@@ -23,6 +23,15 @@ pub struct RepairText {
     pub status_line: StatusLine,
     pub list: PartList,
     pub states: States,
+    pub messages: MessageTexts,
+}
+
+/// Around what EVY says in a conversation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageTexts {
+    /// The title of a conversation that has nothing else yet.
+    pub conversation: String,
 }
 
 /// Why a part does not work. Each goes on from the part's name.

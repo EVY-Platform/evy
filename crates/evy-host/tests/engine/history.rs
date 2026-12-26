@@ -55,6 +55,7 @@ async fn history_opens_an_unsaved_chat_mid_turn_and_an_unknown_one_as_empty() {
         conversation_id: id.to_owned(),
         title: None,
         turns: Vec::new(),
+        messages: Vec::new(),
     };
     assert_eq!(host.open(&chat).await, empty(&chat));
     assert!(host.list().await.is_empty());
