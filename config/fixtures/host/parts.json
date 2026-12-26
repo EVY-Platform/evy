@@ -162,7 +162,7 @@
           "full": {
             "check": "model",
             "limit": [
-              "model.request_timeout_ms"
+              "checks.server_answer_ms"
             ]
           },
           "fixes": [

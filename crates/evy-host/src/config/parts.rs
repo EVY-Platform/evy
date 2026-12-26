@@ -87,12 +87,12 @@ wire_enum! {
     /// A setting of `config/timing.json` that bounds a check.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Limit {
-        AgentAnswers => "acp.initialize_timeout_ms",
-        HookAttaches => "approvals.attach_wait_ms",
+        /// A session opens and EVY's hook attaches from it.
+        AgentSession => "checks.agent_session_ms",
         ProgramAnswers => "install.check_timeout_ms",
-        ServerAnswers => "model.request_timeout_ms",
-        /// A server that sends nothing for this long is stalled.
-        ServerStalls => "model.pull_idle_timeout_ms",
+        ServerAnswers => "checks.server_answer_ms",
+        ModelLoads => "checks.model_load_ms",
+        /// The slowest answer EVY can work with: the limit of the call that names a page.
         ModelAnswers => "page_subject.timeout_ms",
     }
 }
@@ -106,14 +106,13 @@ impl Check {
 
 impl Limit {
     fn of(self, settings: &Settings) -> Duration {
-        let engine = settings.engine();
+        let checks = &settings.timing().checks;
         match self {
-            Limit::AgentAnswers => engine.acp.initialize_timeout,
-            Limit::HookAttaches => engine.approvals.attach_wait,
+            Limit::AgentSession => checks.agent_session,
             Limit::ProgramAnswers => settings.install().check_timeout,
-            Limit::ServerAnswers => settings.model().timing().request_timeout,
-            Limit::ServerStalls => settings.model().timing().pull_idle_timeout,
-            Limit::ModelAnswers => engine.page_subject.timeout,
+            Limit::ServerAnswers => checks.server_answer,
+            Limit::ModelLoads => checks.model_load,
+            Limit::ModelAnswers => settings.engine().page_subject.timeout,
         }
     }
 
