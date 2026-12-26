@@ -4,14 +4,14 @@
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::app_view::AppView;
-use evy_host::api::{
-    Command, ModelState, OtherModel, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
-};
+use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 
 use crate::fixture::FX;
-use crate::harness::{Harness, click, composer_text, has, label, open_app, ready_snapshot};
+use crate::harness::{
+    Harness, click, composer_text, disabled, has, label, open_app, ready_snapshot,
+};
 
 #[gpui::test]
 fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
@@ -25,65 +25,43 @@ fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
     );
 }
 
+/// Whatever holds the work back, the box takes a message and EVY gets it.
 #[gpui::test]
-fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut TestAppContext) {
+fn i_can_send_while_evy_gets_ready(cx: &mut TestAppContext) {
     let mut preparing = ready_snapshot();
     preparing.runtime.state = RuntimeState::Preparing {
         step: "checking the Pi install…".into(),
     };
-    preparing.refuses = Some(PromptRefusal::NotReady);
+    let checking = part(PartId::Pi, "Pi", PartHealth::Checking);
+    preparing.blocked = Some(Blocked::GettingReady {
+        parts: vec![checking.clone()],
+    });
     let (app, cx, mut fx) = open_app(cx, preparing);
-    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
-        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
-    };
-    let r = reason(&app, cx).expect("disabled while preparing");
-    assert!(r.contains("getting Pi ready"), "{r}");
-    let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    assert_eq!(status.as_ref(), "Preparing Pi: checking the Pi install…");
-
-    cx.simulate_input("draft");
-    cx.simulate_keystrokes("enter");
-    assert!(fx.commands().is_empty());
-    assert_eq!(composer_text(&app, cx), "draft");
-
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Draining;
-        s.refuses = Some(PromptRefusal::Switching {
-            to: RuntimeKind::Hermes,
-        });
-        s.switch = Some(SwitchStatus {
-            from: RuntimeKind::Pi,
-            to: RuntimeKind::Hermes,
-            step: SwitchStep::Drain,
-            started_at_ms: 0,
-            error: None,
-        });
-    });
-    cx.run_until_parked();
-    let r = reason(&app, cx).expect("disabled while switching");
-    assert!(r.contains("Hermes"), "{r}");
-
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Failed {
-            error: "Pi did not start".into(),
-        };
-        s.refuses = Some(PromptRefusal::RuntimeFailed);
-        s.switch = None;
-    });
-    cx.run_until_parked();
-    assert!(reason(&app, cx).is_some());
-
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Ready;
-        s.refuses = None;
-    });
-    cx.run_until_parked();
-    assert_eq!(reason(&app, cx), None);
-    let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    let model = ready_snapshot().model.model;
-    assert_eq!(status.as_ref(), format!("Ready · {model}"));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(fx.sent_in_new_chat(), ["draft"]);
+    let to = RuntimeKind::Hermes;
+    let tool = "Ollama".to_owned();
+    let broken = part(PartId::Pi, "Pi", failed("it did not start"));
+    for blocked in [
+        Blocked::GettingReady {
+            parts: vec![checking],
+        },
+        Blocked::Updating { tool },
+        Blocked::Switching { to },
+        Blocked::SwitchingBack { to },
+        Blocked::Failed {
+            parts: vec![broken],
+        },
+    ] {
+        fx.set_snapshot(|s| s.blocked = Some(blocked.clone()));
+        cx.run_until_parked();
+        let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+        assert_eq!(reason, None, "{blocked:?}");
+        click(cx, "new-chat");
+        cx.simulate_input("draft");
+        assert!(!disabled(cx, "send"), "{blocked:?}");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(fx.sent_in_new_chat(), ["draft"], "{blocked:?}");
+        assert_eq!(composer_text(&app, cx), "");
+    }
 }
 
 #[gpui::test]
@@ -159,19 +137,16 @@ fn have_parts(fx: &Harness, cx: &mut VisualTestContext, parts: Vec<PartStatus>) 
     };
     let broken = those(|health| matches!(health, PartHealth::Failed { .. }));
     let checking = those(|health| *health == PartHealth::Checking);
-    let (blocked, refuses) = if !broken.is_empty() {
-        let blocked = Blocked::Failed { parts: broken };
-        (Some(blocked), Some(PromptRefusal::RuntimeFailed))
+    let blocked = if !broken.is_empty() {
+        Some(Blocked::Failed { parts: broken })
     } else if !checking.is_empty() {
-        let blocked = Blocked::GettingReady { parts: checking };
-        (Some(blocked), Some(PromptRefusal::NotReady))
+        Some(Blocked::GettingReady { parts: checking })
     } else {
-        (None, None)
+        None
     };
     fx.set_snapshot(|s| {
         s.parts = parts;
         s.blocked = blocked;
-        s.refuses = refuses;
     });
     cx.run_until_parked();
 }
@@ -238,29 +213,26 @@ fn the_status_line_lists_each_part(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_failed_part_is_named_with_its_reason(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
-        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
-            .expect("a message is refused")
-    };
     let pi = part(PartId::Pi, "Pi", failed("it did not answer in time"));
     have_parts(&fx, cx, vec![pi.clone()]);
     let pis = "Pi is not working: it did not answer in time";
     assert_eq!(status(&app, cx), pis);
-    assert!(reason(&app, cx).starts_with("Pi stopped working. Restart it"));
+    let hint = label(cx, "composer-hint").unwrap();
+    assert!(hint.starts_with("Pi stopped working. Restart it"), "{hint}");
 
     let model = |health| part(PartId::LocalModel, "the model", health);
     have_parts(&fx, cx, vec![model(failed("it is gone")), pi]);
     let models = "The model is not working: it is gone";
     assert_eq!(status(&app, cx), format!("{models}. {pis}"));
-    let why = reason(&app, cx);
+    let why = label(cx, "composer-hint").unwrap();
     assert!(
         why.starts_with(&format!("{models}. Have it checked again")),
         "{why}"
     );
 
     have_parts(&fx, cx, vec![model(PartHealth::Checking)]);
-    let why = reason(&app, cx);
-    assert!(why.contains("getting the model ready"), "{why}");
+    let hint = label(cx, "composer-hint").unwrap();
+    assert!(hint.starts_with("Enter to send"), "{hint}");
 }
 
 #[gpui::test]
@@ -328,10 +300,8 @@ fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     have_parts(&fx, cx, checker(failed(&format!("{why}."))));
     let trouble = format!("The part that checks each step is not working: {why}");
     assert_eq!(status(&app, cx), trouble);
-    let refused = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
-    let refused = refused.expect("a message is refused");
     // Its reason ends with what to do: a check from the debug panel does not bring it back.
-    assert_eq!(refused, format!("{trouble}."));
+    assert_eq!(label(cx, "composer-hint"), Some(format!("{trouble}.")));
     have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
 }
@@ -347,18 +317,12 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
     let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
     };
-    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
-        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
-    };
 
     assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
     assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));
 
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Starting;
-        s.refuses = Some(PromptRefusal::Switching {
-            to: RuntimeKind::Hermes,
-        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -369,17 +333,10 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
     });
     cx.run_until_parked();
     assert_eq!(status(&app, cx).as_ref(), "Switching to Hermes…");
-    assert_eq!(
-        reason(&app, cx).as_deref(),
-        Some("EVY is switching to Hermes. You can send once it's done.")
-    );
     assert_eq!(highlighted(cx, "runtime-pi"), Some(false));
     assert_eq!(highlighted(cx, "runtime-hermes"), Some(true));
 
     fx.set_snapshot(|s| {
-        s.refuses = Some(PromptRefusal::SwitchingBack {
-            to: RuntimeKind::Pi,
-        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -392,10 +349,6 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
     assert_eq!(
         status(&app, cx).as_ref(),
         "Couldn't switch to Hermes. Going back to Pi…"
-    );
-    assert_eq!(
-        reason(&app, cx).as_deref(),
-        Some("EVY is going back to Pi. You can send once it's done.")
     );
     assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
     assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));

@@ -44,6 +44,20 @@
     "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it.",
     "blocked": "The step didn’t run and EVY stopped this task. {why}."
   },
+  "waiting": {
+    "queued": "Queued",
+    "getting_ready": "Waiting until EVY is ready",
+    "updating": "Waiting for the update of {tool}",
+    "switching": "Waiting for the switch to {agent}",
+    "switching_back": "Waiting until EVY is back on {agent}",
+    "closing": "Waiting until EVY is opened again",
+    "failed": "Waiting until {name} works again"
+  },
+  "not_taken": {
+    "too_long": "This message is too long for EVY to check (over {limit} bytes). It is back in the box. Shorten it and send it again.",
+    "line_full": "{limit} messages are already waiting. This one is back in the box.",
+    "not_saved": "EVY could not save this message, so it did not send it. It is back in the box."
+  },
   "missed_run": {
     "when": "%a %-d %b, %H:%M",
     "one": "A scheduled run was missed while EVY was offline, on {when}: “{prompt}”.",

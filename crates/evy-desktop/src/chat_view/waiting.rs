@@ -6,11 +6,12 @@
 
 use std::iter;
 
+use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::Feature;
 use evy_host::api::{Command, HostSnapshot, PromptRefusal, WaitingPrompt};
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    WeakEntity, Window, div,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -19,6 +20,7 @@ use gpui_kit::component::{
     h_flex,
 };
 
+use super::notices;
 use super::reply::my_row;
 use super::state::{Row, Waiting};
 use super::{ChatEvent, ChatView};
@@ -44,16 +46,27 @@ impl ChatView {
     }
 
     pub(super) fn waiting_rows(&self) -> impl Iterator<Item = Row> {
+        let mark = SharedString::from(self.waits_for());
         // The first row says it for all of them.
         let notes = iter::once(self.cannot_steer_note()).chain(iter::repeat(None));
-        self.visible_waiting().zip(notes).map(|(prompt, note)| {
-            let id = prompt.message_id.as_str();
-            let waiting = Waiting {
-                message_id: id.to_owned().into(),
-                note,
-            };
-            my_row(id, &prompt.text, false, Some(waiting))
-        })
+        self.visible_waiting()
+            .zip(notes)
+            .map(move |(prompt, note)| {
+                let id = prompt.message_id.as_str();
+                let waiting = Waiting {
+                    message_id: id.to_owned().into(),
+                    mark: mark.clone(),
+                    note,
+                };
+                my_row(id, &prompt.text, false, Some(waiting))
+            })
+    }
+
+    /// What a waiting message waits for: the task in hand, whatever else holds it back too.
+    fn waits_for(&self) -> String {
+        let idle = self.snapshot.active_turn.is_none();
+        let blocked = self.snapshot.blocked.as_ref().filter(|_| idle);
+        blocked.map_or_else(|| REPAIR_TEXT.waiting.queued.clone(), Blocked::waiting)
     }
 
     /// What a waiting message's mark says when the open chat's task is mine and its runtime takes no
@@ -98,7 +111,7 @@ impl ChatView {
         self.told.insert(message_id.to_owned());
         self.put_back(text, window, cx);
         cx.emit(ChatEvent::Answered(message_id.to_owned()));
-        self.notice = Some(self.refusal(reason));
+        self.notice = Some(notices::refusal(reason));
     }
 
     /// `text` is in the box again, before anything I typed since.
@@ -118,14 +131,24 @@ pub(super) fn waiting_mark(
     waiting: Waiting,
     view: WeakEntity<ChatView>,
 ) -> impl IntoElement + use<> {
-    let Waiting { message_id, note } = waiting;
+    let Waiting {
+        message_id,
+        mark,
+        note,
+    } = waiting;
     let id = message_id.to_string();
     h_flex()
         .pt(t.spacing.xs)
         .gap(t.spacing.xs)
         .text_size(t.text.small)
         .text_color(t.palette.muted_foreground)
-        .child(div().child("Queued ·"))
+        .child(
+            div()
+                .id(SharedString::from(format!("waits-{message_id}")))
+                .test_support()
+                .aria_label(mark.clone())
+                .child(format!("{mark} ·")),
+        )
         .children(note.map(|note| {
             div()
                 .id(SharedString::from(format!("cannot-steer-{message_id}")))

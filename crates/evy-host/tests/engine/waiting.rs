@@ -192,7 +192,7 @@ async fn a_message_over_the_limit_is_refused_with_its_text() {
             message_id: refused.message_id.clone(),
             conversation_id: refused.conversation_id.clone(),
             text: refused.text.clone(),
-            reason: PromptRefusal::LineFull,
+            reason: PromptRefusal::LineFull { limit: 1 },
         }
     );
     host.wait_line(&[&waiting]).await;

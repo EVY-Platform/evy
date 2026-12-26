@@ -25,6 +25,8 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub unchecked: Unchecked,
+    pub waiting: WaitingTexts,
+    pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
 }
 
@@ -64,6 +66,35 @@ pub struct Unchecked {
     pub request_not_asked: String,
     /// `{why}`: the parts that are not ready.
     pub blocked: String,
+}
+
+/// What stands under a message of mine that waits.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingTexts {
+    /// For the task in hand, or the messages before it.
+    pub queued: String,
+    pub getting_ready: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    /// `{agent}`
+    pub switching_back: String,
+    pub closing: String,
+    /// `{name}`: the first part that does not work.
+    pub failed: String,
+}
+
+/// Why EVY did not take a message, which I have back.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotTaken {
+    /// `{limit}`, in bytes.
+    pub too_long: String,
+    /// `{limit}` messages wait.
+    pub line_full: String,
+    pub not_saved: String,
 }
 
 /// Around what EVY says in a conversation.
@@ -317,4 +348,23 @@ pub enum Blocked {
     GettingReady {
         parts: Vec<PartStatus>,
     },
+}
+
+impl Blocked {
+    /// What a message of mine that it holds back waits for.
+    pub fn waiting(&self) -> String {
+        let texts = &REPAIR_TEXT.waiting;
+        let agent = |text, to: RuntimeKind| fill(text, &[("agent", to.display_name())]);
+        match self {
+            Blocked::Closing => texts.closing.clone(),
+            Blocked::SwitchingBack { to } => agent(&texts.switching_back, *to),
+            Blocked::Switching { to } => agent(&texts.switching, *to),
+            Blocked::Updating { tool } => fill(&texts.updating, &[("tool", tool)]),
+            Blocked::Failed { parts } => {
+                let name = parts.first().map_or("EVY", |part| part.name.as_str());
+                fill(&texts.failed, &[("name", name)])
+            }
+            Blocked::GettingReady { .. } => texts.getting_ready.clone(),
+        }
+    }
 }

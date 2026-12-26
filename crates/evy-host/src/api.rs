@@ -323,27 +323,12 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptRefusal {
-    /// As many messages wait as the line holds (`engine.max_waiting`).
-    LineFull,
-    /// Its text is over `engine.max_message_bytes`: too long to check what it asks for.
-    TooLong,
-    Closing,
-    Switching {
-        to: RuntimeKind,
-    },
-    /// A switch failed, and the runtime from before it starts again.
-    SwitchingBack {
-        to: RuntimeKind,
-    },
-    /// A tool that the runtime or the model runs from is updated.
-    Updating,
-    /// The runtime is starting, or starting again.
-    NotReady,
-    /// The runtime stopped working, and stays so until I restart it.
-    RuntimeFailed,
-    /// The saved chat could not be read.
-    ChatUnreadable,
-    /// The message could not be saved to wait.
+    /// `limit` messages wait already (`engine.max_waiting`).
+    LineFull { limit: usize },
+    /// Its text is over `limit` bytes (`engine.max_message_bytes`): too long to check what it asks
+    /// for.
+    TooLong { limit: usize },
+    /// It could not be saved.
     NotSaved,
 }
 
@@ -639,11 +624,9 @@ pub struct HostSnapshot {
     pub switch: Option<SwitchStatus>,
     /// The turn [`Event::TurnStarted`] told of, or a scheduled one that is being prepared.
     pub active_turn: Option<ActiveTurn>,
-    /// Why EVY takes no message now. One sent all the same is refused for this reason.
-    pub refuses: Option<PromptRefusal>,
     /// The parts EVY needs now, in the order of `config/parts.json`.
     pub parts: Vec<PartStatus>,
-    /// Why nothing goes out to an agent.
+    /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
@@ -695,7 +678,6 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
-            refuses: Some(PromptRefusal::NotReady),
             parts: Vec::new(),
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             waiting: Vec::new(),

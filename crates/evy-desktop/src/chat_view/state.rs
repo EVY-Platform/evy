@@ -50,6 +50,8 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub message_id: SharedString,
+    /// What it waits for.
+    pub mark: SharedString,
     /// Why it cannot join the reply in progress, on the first such message only.
     pub note: Option<SharedString>,
 }

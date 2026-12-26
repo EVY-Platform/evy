@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
-use evy_host::api::{PromptRefusal, RuntimeState};
+use evy_host::api::RuntimeState;
 
 use crate::Scene;
 
@@ -47,7 +47,6 @@ pub(super) fn scene_getting_ready(scene: &mut Scene) -> Result<()> {
     let held: Vec<PartStatus> = parts.iter().filter(checking).cloned().collect();
     scene.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Starting;
-        s.refuses = Some(PromptRefusal::NotReady);
         s.blocked = Some(Blocked::GettingReady { parts: held });
         s.parts = parts;
     });

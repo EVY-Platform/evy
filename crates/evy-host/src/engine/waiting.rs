@@ -38,13 +38,17 @@ impl Core {
         let max = self.config.settings.engine().limits.max_message_bytes;
         if prompt.text.len() > max {
             let why = format!("the message is over {max} bytes");
-            return self.refuse_prompt(prompt, PromptRefusal::TooLong, &why);
+            return self.refuse_prompt(prompt, PromptRefusal::TooLong { limit: max }, &why);
         }
         match self.waiting.add(&prompt) {
             // What blocks the work can be the model that would read it.
             Ok(true) if self.blocked().is_none() => self.read_steer(prompt),
             Ok(true) => {}
-            Ok(false) => self.refuse_prompt(prompt, PromptRefusal::LineFull, "the line is full"),
+            Ok(false) => {
+                let limit = self.config.settings.engine().limits.max_waiting;
+                let refusal = PromptRefusal::LineFull { limit };
+                self.refuse_prompt(prompt, refusal, "the line is full");
+            }
             Err(e) => {
                 self.store_failed(StoreName::Chat, &e);
                 self.refuse_prompt(prompt, PromptRefusal::NotSaved, &format!("{e:#}"));

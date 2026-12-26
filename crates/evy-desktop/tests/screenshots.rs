@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
@@ -22,9 +22,8 @@ use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
-    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal,
-    RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus,
-    ToolView,
+    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, RuntimeState,
+    ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -367,7 +366,6 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
         RuntimeKind::Pi,
     );
     s.runtime.state = RuntimeState::Ready;
-    s.refuses = None;
     s.blocked = None;
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
@@ -862,9 +860,10 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.selected_runtime = RuntimeKind::Pi;
         s.runtime = evy_host::api::RuntimeStatus::new(RuntimeKind::Hermes);
         s.runtime.state = RuntimeState::Starting;
-        s.refuses = Some(PromptRefusal::Switching {
+        s.blocked = Some(Blocked::Switching {
             to: RuntimeKind::Hermes,
         });
+        s.waiting = vec![waiting("m1", ferry(), "Remind me of the code on Friday")];
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -880,7 +879,7 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     scene.cx.update_window(scene.window, |_, window, cx| {
         let composer = app.read(cx).chat().read(cx).composer().clone();
         composer.update(cx, |state, cx| {
-            state.set_value("Remind me of the code on Friday morning", window, cx);
+            state.set_value("And of the gate on Saturday morning", window, cx);
         });
     })?;
     Ok(())

@@ -1,6 +1,7 @@
 //! Messages sent while EVY is working: where they show, how one is taken back, and what becomes of one
 //! that is refused or runs next. `steering` has the ones a running turn takes.
 
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
@@ -16,8 +17,7 @@ use crate::harness::{
     waiting,
 };
 
-const LINE_FULL: &str =
-    "EVY is holding as many messages as it can. Send this one when a reply has finished.";
+const LINE_FULL: &str = "20 messages are already waiting. This one is back in the box.";
 
 /// Opens the saved chat `c1`, where EVY is part way through a reply.
 pub(crate) fn replying_in_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
@@ -207,30 +207,95 @@ fn i_can_send_while_evy_is_replying(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn i_can_send_until_a_switch_waits_for_the_reply_to_end(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
+fn i_can_send_while_a_switch_waits_for_the_reply_to_end(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     replying_in_ferry_plans(&fx, cx);
-    let reason =
-        |cx: &mut VisualTestContext| app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
-    // While the next runtime is prepared, this one goes on as before.
-    let switch = |step| SwitchStatus {
-        from: RuntimeKind::Pi,
-        to: RuntimeKind::Hermes,
-        step,
-        started_at_ms: 0,
-        error: None,
+    for step in [SwitchStep::Prepare, SwitchStep::Drain] {
+        let to = RuntimeKind::Hermes;
+        fx.set_snapshot(|s| {
+            s.switch = Some(SwitchStatus {
+                from: RuntimeKind::Pi,
+                to,
+                step,
+                started_at_ms: 0,
+                error: None,
+            });
+            if step == SwitchStep::Drain {
+                s.runtime.state = RuntimeState::Draining;
+                s.blocked = Some(Blocked::Switching { to });
+            }
+        });
+        cx.run_until_parked();
+        let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+        assert_eq!(reason, None, "{step:?}");
+        cx.simulate_input("next");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(fx.sent_in("c1"), ["next"], "{step:?}");
+    }
+}
+
+/// While a task runs that is what it waits for. After it, the mark follows what holds the work back.
+#[gpui::test]
+fn a_waiting_message_names_what_it_waits_for(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    let mark = |cx: &mut VisualTestContext, f: &dyn Fn(&mut HostSnapshot)| {
+        fx.set_snapshot(f);
+        cx.run_until_parked();
+        assert!(has(cx, "withdraw-m1"));
+        label(cx, "waits-m1").unwrap()
     };
-    fx.set_snapshot(|s| s.switch = Some(switch(SwitchStep::Prepare)));
-    cx.run_until_parked();
-    assert_eq!(reason(cx), None);
     let to = RuntimeKind::Hermes;
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Draining;
-        s.switch = Some(switch(SwitchStep::Drain));
-        s.refuses = Some(PromptRefusal::Switching { to });
+    let during = mark(cx, &|s| {
+        s.waiting = vec![waiting("m1", "c1", "second")];
+        s.blocked = Some(Blocked::Switching { to });
     });
-    cx.run_until_parked();
-    assert!(reason(cx).is_some());
+    assert_eq!(during, "Queued");
+    let broken = |name: &str| PartStatus {
+        id: PartId::LocalModel,
+        name: name.into(),
+        health: PartHealth::Failed {
+            reason: "it is gone".into(),
+        },
+        step: None,
+        waits_for: None,
+        sub_checks: Vec::new(),
+        checked: None,
+    };
+    for (blocked, says) in [
+        (
+            Some(Blocked::Switching { to }),
+            "Waiting for the switch to Hermes",
+        ),
+        (
+            Some(Blocked::SwitchingBack {
+                to: RuntimeKind::Pi,
+            }),
+            "Waiting until EVY is back on Pi",
+        ),
+        (
+            Some(Blocked::Updating { tool: "Pi".into() }),
+            "Waiting for the update of Pi",
+        ),
+        (
+            Some(Blocked::GettingReady { parts: Vec::new() }),
+            "Waiting until EVY is ready",
+        ),
+        (
+            Some(Blocked::Failed {
+                parts: vec![broken("the model EVY thinks with"), broken("Pi")],
+            }),
+            "Waiting until the model EVY thinks with works again",
+        ),
+        (Some(Blocked::Closing), "Waiting until EVY is opened again"),
+        (None, "Queued"),
+    ] {
+        let mark = mark(cx, &|s| {
+            idle(s);
+            s.blocked.clone_from(&blocked);
+        });
+        assert_eq!(mark, says);
+    }
 }
 
 #[gpui::test]
@@ -271,7 +336,7 @@ fn a_refused_message_returns_to_the_box(cx: &mut TestAppContext) {
         message_id: "m1".into(),
         conversation_id: chat.clone(),
         text: "one too many".into(),
-        reason: PromptRefusal::LineFull,
+        reason: PromptRefusal::LineFull { limit: 20 },
     };
     fx.send(refused.clone());
     cx.run_until_parked();
@@ -354,27 +419,25 @@ fn a_chat_with_only_waiting_messages_is_listed(cx: &mut TestAppContext) {
     assert!(!has(cx, &row), "nothing of that chat is left");
 }
 
-/// While EVY drains before a switch, a message I sent just before comes back.
+/// EVY drains before a switch: a message I send then waits below the reply, which goes on.
 #[gpui::test]
-fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppContext) {
+fn a_message_sent_during_a_switch_leaves_the_reply_running(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     replying_in_ferry_plans(&fx, cx);
+    let to = RuntimeKind::Hermes;
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Draining;
+        s.blocked = Some(Blocked::Switching { to });
+    });
+    cx.run_until_parked();
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");
-    let [prompt] = &fx.sent()[..] else {
-        panic!("one prompt");
-    };
-    let refused = |reason| Event::PromptRefused {
-        message_id: prompt.message_id.clone(),
-        conversation_id: prompt.conversation_id.clone(),
-        text: prompt.text.clone(),
-        reason,
-    };
-    let to = RuntimeKind::Hermes;
-    fx.send(refused(PromptRefusal::Switching { to }));
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    fx.set_snapshot(|s| s.waiting = sent);
     fx.send(message("c1", " and two"));
     cx.run_until_parked();
-    assert_eq!(composer_text(&app, cx), "second");
+    assert_eq!(composer_text(&app, cx), "");
     assert_eq!(
         summary(&rows(&app, cx)),
         [
@@ -382,46 +445,37 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
             "evy[Pi]: hello",
             "me: first",
             "streaming: One and two",
+            "queued: second",
         ]
     );
     assert!(app.read_with(cx, |a, cx| a.chat().read(cx).is_replying()));
+}
 
+#[gpui::test]
+fn a_refused_message_says_why(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    let chat = fx.send_in_new_chat(cx, "one too many");
     for (reason, notice) in [
         (
-            PromptRefusal::Switching { to },
-            "EVY is switching to Hermes. You can send once it's done.",
+            PromptRefusal::TooLong { limit: 32_768 },
+            "This message is too long for EVY to check (over 32,768 bytes). It is back in the box. \
+             Shorten it and send it again.",
         ),
-        (
-            PromptRefusal::TooLong,
-            "This message is too long for EVY to check. EVY didn't send it to the agent. My \
-             message is back in the box.",
-        ),
-        (PromptRefusal::Closing, "EVY is closing."),
-        (
-            PromptRefusal::Updating,
-            "EVY is updating its tools. You can send once it's done.",
-        ),
-        (
-            PromptRefusal::NotReady,
-            "EVY is getting Pi ready. You can send once it's done.",
-        ),
-        (
-            PromptRefusal::ChatUnreadable,
-            "EVY couldn't send that: it couldn't read this chat.",
-        ),
+        (PromptRefusal::LineFull { limit: 20 }, LINE_FULL),
         (
             PromptRefusal::NotSaved,
-            "EVY couldn't send that: it couldn't save your message.",
+            "EVY could not save this message, so it did not send it. It is back in the box.",
         ),
     ] {
-        fx.send(refused(reason));
+        fx.send(Event::PromptRefused {
+            message_id: "m1".into(),
+            conversation_id: chat.clone(),
+            text: "one too many".into(),
+            reason,
+        });
         cx.run_until_parked();
         assert_eq!(label(cx, "composer-hint").as_deref(), Some(notice));
     }
-    fx.send(refused(PromptRefusal::RuntimeFailed));
-    cx.run_until_parked();
-    let notice = label(cx, "composer-hint").unwrap();
-    assert!(notice.starts_with("Pi stopped working."), "{notice}");
 }
 
 #[gpui::test]

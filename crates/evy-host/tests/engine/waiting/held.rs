@@ -164,7 +164,9 @@ async fn a_message_over_the_size_limit_is_refused_with_its_text() {
         message_id: long.message_id,
         conversation_id: long.conversation_id,
         text,
-        reason: PromptRefusal::TooLong,
+        reason: PromptRefusal::TooLong {
+            limit: message_limit(),
+        },
     };
     assert_eq!(event, refused);
     assert_eq!(saved_line(&fixture.dir), []);

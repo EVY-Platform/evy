@@ -15,7 +15,7 @@ use evy_contracts::messages::{EvyMessage, SettingsPage};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
+    HostSnapshot, PeerStatus, WaitingPrompt,
 };
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -242,18 +242,14 @@ impl ChatView {
         self.visible_active().is_some()
     }
 
+    /// Why I cannot send: nothing is there to take a message. Whatever holds the work back is no
+    /// reason, as a message then waits.
     pub fn disabled_reason(&self) -> Option<SharedString> {
-        if self.engine == EngineLink::Closing {
-            return Some(CLOSING.into());
+        match self.engine {
+            EngineLink::Open => None,
+            EngineLink::Closing => Some(CLOSING.into()),
+            EngineLink::Gone => Some("EVY closed. Open EVY again to send.".into()),
         }
-        if self.engine == EngineLink::Gone {
-            return Some("EVY closed. Open EVY again to send.".into());
-        }
-        (self.snapshot.refuses).map(|reason| self.refusal(reason).into())
-    }
-
-    fn refusal(&self, reason: PromptRefusal) -> String {
-        notices::refusal(reason, &self.snapshot, self.settings)
     }
 
     fn can_send(&self) -> bool {
@@ -304,7 +300,8 @@ impl ChatView {
             .iter()
             .map(peer_name));
         let line_changed = snapshot.waiting != self.snapshot.waiting
-            || snapshot.active_turn != self.snapshot.active_turn;
+            || snapshot.active_turn != self.snapshot.active_turn
+            || snapshot.blocked != self.snapshot.blocked;
         if line_changed {
             for prompt in &snapshot.waiting {
                 cx.emit(ChatEvent::Answered(prompt.message_id.clone()));
@@ -660,7 +657,9 @@ impl ChatView {
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings;
         let t = &settings.theme;
-        let reason = self.disabled_reason();
+        let disabled = self.disabled_reason();
+        let closed = disabled.is_some();
+        let reason = disabled.or_else(|| Some(notices::trouble(&self.snapshot, settings)?.into()));
         let stop = self.stop_available();
         let background = self.background_chat().map(|(_, asking)| asking);
         let empty = self.composer.read(cx).value().trim().is_empty();
@@ -697,7 +696,7 @@ impl ChatView {
             .primary()
             .small()
             .label("Send")
-            .disabled(reason.is_some() || empty)
+            .disabled(closed || empty)
             .on_click(cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)));
         let stop = stop.then(|| {
             Button::new("stop")

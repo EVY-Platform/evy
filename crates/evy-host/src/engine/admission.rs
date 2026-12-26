@@ -1,8 +1,7 @@
-//! How a turn begins: my next task or a scheduled one gets its chat and a session. Also what holds
-//! the work back, for the app, and the messages EVY does not take.
+//! How a turn begins: my next task or a scheduled one gets its chat and a session. Also the
+//! messages EVY does not take.
 
 use anyhow::Context as _;
-use evy_contracts::parts::Blocked;
 use evy_contracts::record::TurnBody;
 
 use super::Core;
@@ -109,13 +108,6 @@ impl Core {
         switch.or_else(|| self.tools.holding().map(Held::Update))
     }
 
-    /// Puts what holds the work back in the snapshot.
-    pub(super) fn show_blocked(&mut self) {
-        let blocked = self.blocked();
-        self.snap.refuses = blocked.as_ref().map(refusal);
-        self.snap.blocked = blocked;
-    }
-
     /// EVY does not take `prompt`, which it has not saved: it goes back to the app whole. `why` is
     /// for the log.
     pub(super) fn refuse_prompt(&self, prompt: WaitingPrompt, reason: PromptRefusal, why: &str) {
@@ -127,16 +119,5 @@ impl Core {
             text: prompt.text,
             reason,
         });
-    }
-}
-
-fn refusal(blocked: &Blocked) -> PromptRefusal {
-    match blocked {
-        Blocked::Closing => PromptRefusal::Closing,
-        &Blocked::SwitchingBack { to } => PromptRefusal::SwitchingBack { to },
-        &Blocked::Switching { to } => PromptRefusal::Switching { to },
-        Blocked::Updating { .. } => PromptRefusal::Updating,
-        Blocked::Failed { .. } => PromptRefusal::RuntimeFailed,
-        Blocked::GettingReady { .. } => PromptRefusal::NotReady,
     }
 }
