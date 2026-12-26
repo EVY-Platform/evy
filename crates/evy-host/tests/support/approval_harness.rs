@@ -381,13 +381,13 @@ pub(super) struct Bench {
 
 impl Bench {
     pub(super) async fn start(kind: RuntimeKind, groups: &[ToolGroup], launch: Launch) -> Bench {
-        Self::start_in(
+        Box::pin(Self::start_in(
             kind,
             groups,
             launch,
             Dir::new(),
             Scripted::new(scenarios(kind)),
-        )
+        ))
         .await
     }
 
@@ -436,7 +436,11 @@ impl Bench {
             guard,
             dir,
         };
-        wait_until_ready(&mut bench.host, kind).await;
+        if matches!(launch, Launch::Faulted(fault) if !fault.attaches()) {
+            bench.wait_failed().await;
+        } else {
+            wait_until_ready(&mut bench.host, kind).await;
+        }
         bench.write(&FX.files.public.path, &FX.files.public.content);
         bench
     }
