@@ -237,24 +237,6 @@ async fn an_agent_is_checked_again_between_tasks_and_none_starts_meanwhile() {
     host.shutdown().await;
 }
 
-/// Its restarts are counted from the last check it passed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_passed_its_check_may_stop_as_often_again() {
-    let backoff = &FX.restart_backoff;
-    let fixture = HostFixture::new();
-    let opts = backoff.opts(Duration::ZERO);
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    for restarts in 1..=backoff.attempts + 1 {
-        host.prompt(None, &FAKE.keywords.crash).await;
-        host.wait_snap("restarted", |s| {
-            s.blocked.is_none() && s.runtime.restart_count as usize == restarts
-        })
-        .await;
-    }
-    host.shutdown().await;
-}
-
-/// Its restarts count until a check passes, so they end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_exits_in_each_check_is_not_restarted_for_ever() {
     let backoff = &FX.restart_backoff;

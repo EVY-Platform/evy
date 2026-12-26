@@ -118,8 +118,6 @@ impl Core {
         }
         launched.forget_session(session_id);
         check.end(Ok(()));
-        // It works, so its next unplanned end is the first one again.
-        self.restart_failures = 0;
         self.discard_check_session(session_id.to_owned());
     }
 

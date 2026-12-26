@@ -9,6 +9,7 @@ use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
+use evy_test_support::processes::kill;
 
 use super::start::Window;
 use super::waiting::message;
@@ -110,6 +111,61 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Kills the Pi that runs, and waits until EVY has done what follows.
+async fn pi_stops(fixture: &HostFixture, host: &mut Host) -> HostSnapshot {
+    let count = host.snap().runtime.restart_count;
+    kill(fixture.fakes.pi.agent_pid().unwrap());
+    host.wait_snap("the end of Pi dealt with", |s| match &s.runtime.state {
+        RuntimeState::Failed { .. } => true,
+        RuntimeState::Ready => s.runtime.restart_count > count && s.blocked.is_none(),
+        _ => false,
+    })
+    .await
+}
+
+/// Each start works, and passes its check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_starts_then_stops_every_time_ends_failed() {
+    let fixture = HostFixture::new();
+    let backoff = &FX.restart_backoff;
+    let opts = backoff.opts(backoff.delay);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    for _ in 0..backoff.attempts {
+        let snap = pi_stops(&fixture, &mut host).await;
+        assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    }
+    let snap = pi_stops(&fixture, &mut host).await;
+    let RuntimeState::Failed { error } = &snap.runtime.state else {
+        panic!("{:?}", snap.runtime)
+    };
+    assert!(error.contains("keeps stopping"), "{error}");
+    assert_eq!(fixture.fakes.pi.starts(), backoff.attempts + 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_stayed_up_starts_the_count_again() {
+    let fixture = HostFixture::new();
+    let mut opts = Opts::default();
+    opts.hooks.restart_backoff = Some(vec![FX.restart_backoff.delay]);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    assert_eq!(
+        pi_stops(&fixture, &mut host).await.runtime.state,
+        RuntimeState::Ready
+    );
+    let settings = evy_host::config::Settings::defaults();
+    host.clock.advance(settings.engine().restart_settled);
+    assert_eq!(
+        pi_stops(&fixture, &mut host).await.runtime.state,
+        RuntimeState::Ready
+    );
+    let state = pi_stops(&fixture, &mut host).await.runtime.state;
+    assert!(matches!(state, RuntimeState::Failed { .. }), "{state:?}");
     host.shutdown().await;
     fixture.assert_intact();
 }

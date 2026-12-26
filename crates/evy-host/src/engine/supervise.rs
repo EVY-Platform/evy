@@ -6,7 +6,8 @@
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
 //!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
-//!   [`Runtime::Failed`]. A full check that passes and `RestartRuntime` reset the counter.
+//!   [`Runtime::Failed`]. A run of [`EngineSettings::restart_settled`] and `RestartRuntime` reset the
+//!   counter.
 //! - **Repair:** a runtime whose agent is not one EVY can use ([`UnfitInstall`]) is reinstalled once,
 //!   then fails ([`Core::repair`]).
 
@@ -517,7 +518,12 @@ impl Core {
         );
         self.forget_hook();
         self.snap.runtime.agent = None;
-        self.snap.runtime.started_at_ms = None;
+        let started_at_ms = self.snap.runtime.started_at_ms.take();
+        let settled = self.config.settings.engine().restart_settled.as_millis();
+        let ran = started_at_ms.map_or(0, |at| self.clock.now_ms().saturating_sub(at));
+        if u128::try_from(ran).is_ok_and(|ran| ran >= settled) {
+            self.restart_failures = 0;
+        }
         if self.closing.is_some() {
             self.runtime = Runtime::Stopped;
         } else {
