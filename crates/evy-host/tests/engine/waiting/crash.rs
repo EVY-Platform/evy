@@ -286,3 +286,16 @@ async fn a_withdrawn_message_is_gone_when_its_task_ends_without_an_answer() {
     host.shutdown().await;
     fixture.assert_intact();
 }
+
+/// I quit, and the agent never answers for the message.
+#[tokio::test]
+async fn a_withdrawn_message_is_gone_after_i_quit_without_an_answer() {
+    let (fixture, mut host, _) = withdrawn_on_its_way(FakeSteering::Takes).await;
+    host.send(Command::Shutdown);
+    host.wait_logged("shutdown requested").await;
+    let settings = evy_host::config::Settings::defaults();
+    host.clock.advance(settings.engine().shutdown_turn_wait);
+    host.wait_done().await;
+    assert_eq!(saved_line(&fixture.dir), []);
+    fixture.assert_intact();
+}
