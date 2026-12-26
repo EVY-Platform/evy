@@ -167,7 +167,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **The jobs in CI.** They run beside each other, all on Ubuntu:
 
-- **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run.
+- **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run. The last one needs two settings on GitHub, which [its workflow](../.github/workflows/rules-change.yml) names: when it ends in `startup_failure`, or a pull request waits for it forever, look there first.
 - **EVY Changes** finds what the pull request affects, with `scripts/lib/affected.sh`. The jobs below are skipped when nothing they cover changed; a push to `dev` runs them all.
 - **EVY Permission tests** type-checks the training scripts with ty, then runs them; it fails if Python discovers no tests or skips any.
 - **EVY Clippy Linux** runs Clippy.
