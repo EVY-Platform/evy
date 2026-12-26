@@ -532,3 +532,5 @@ fast enough for CI.
 **Fix:** run `prek install` once in each clone. If `prek` is missing, install it first;
 `scripts/versions.env` names the version CI uses.
 **Not:** `git commit --no-verify`, or removing a hook that is slow.
+
+A throwaway line that tests EVY Rules change.
