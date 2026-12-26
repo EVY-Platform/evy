@@ -171,16 +171,16 @@ impl FullCheck {
     /// Takes the result of the full check of `subject`, which this is of.
     pub(super) fn end(&mut self, subject: &Subject, result: Result<(), CheckFault>) {
         self.running = None;
-        // A quick look sees these too, so the first look that does not is a reason to check again.
-        // The others would only fail again. A look at a server asks it what the full check does; one at
-        // a model does not wait for its answer.
-        self.look_failed = match &result {
-            Err(
-                CheckFault::Gone(_)
-                | CheckFault::Model(ModelFault::Silent { .. } | ModelFault::NotListed { .. }),
-            ) => true,
-            Err(CheckFault::Model(ModelFault::Late)) => matches!(subject, Subject::Server { .. }),
-            _ => false,
+        // What a quick look sees too is checked again after the first look that does not. A look at a
+        // server asks all that its full check does. Of the others, the rest would only fail again.
+        self.look_failed = match (subject, &result) {
+            (Subject::Server { .. }, result) => result.is_err(),
+            (_, Err(CheckFault::Gone(_))) => true,
+            (_, Err(CheckFault::Model(fault))) => matches!(
+                fault,
+                ModelFault::Silent { .. } | ModelFault::ServerLate | ModelFault::NotListed { .. }
+            ),
+            (_, Ok(()) | Err(CheckFault::Session(_))) => false,
         };
         self.last = Some(result.map_err(|fault| fault.reason()));
     }
