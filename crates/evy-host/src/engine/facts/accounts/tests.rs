@@ -11,6 +11,7 @@ use crate::engine::intent::coverage::match_intent;
 use crate::engine::intent::{Candidate, Candidates, Exclusion};
 use crate::engine::policy::table::Kind;
 use crate::engine::policy::{Coverage, Operation, Route, Visibility};
+use crate::tools::google::call::Holder;
 use crate::tools::google::scripts::ScriptedGoogle;
 
 const ME: &str = "me@example.com";
@@ -30,6 +31,7 @@ fn google(connected: &[&str]) -> std::sync::Arc<Google> {
     google.list(Key::of(ME, "n1"), Item::Note { title });
     let event = |title: &str, guests: &[&str]| Item::Event {
         title: title.to_owned(),
+        start: Some("2026-12-26T12:00:00+01:00".to_owned()),
         guests: guests.iter().map(ToString::to_string).collect(),
         organizer: None,
         etag: format!("version of {title}"),
@@ -177,6 +179,7 @@ fn a_step_in_another_calendar_is_shared_with_it() {
     let family = "family".to_owned();
     let dinner = Item::Event {
         title: "Dinner".to_owned(),
+        start: None,
         guests: Vec::new(),
         organizer: None,
         etag: "1".to_owned(),
@@ -375,8 +378,40 @@ fn a_question_shows_what_is_cleared_and_who_is_emailed() {
         assert_eq!(shown(&update, Line::Description), None);
         let delete = facts(&google, AccountAction::CalendarDelete, &of(json!({})));
         for step in [update, delete] {
+            let event = Some("Lunch (2026-12-26T12:00:00+01:00)");
+            assert_eq!(shown(&step, Line::Event), event);
             assert_eq!(shown(&step, Line::Guests), guests);
             assert_eq!(shown(&step, Line::Emailed), emailed);
         }
     }
+}
+
+/// Each account of the Notes app is asked for by itself, and a note by the title EVY listed.
+#[test]
+fn a_note_of_the_notes_app_is_read_from_its_own_account() {
+    let google = google(&[ME]);
+    let holder = google.holder(Holder::NotesApp("iCloud")).unwrap();
+    let title = "Recipes".to_owned();
+    google.list(Key::of(&holder, "n2"), Item::Note { title });
+    let read = |account: &str, id: &str| {
+        let note = json!({"notes_account": account, "id": id});
+        facts(&google, AccountAction::NotesAppRead, &note)
+    };
+    let step = read("iCloud", "n2");
+    assert_eq!(step.refusal, None);
+    assert_eq!(step.facts.effect.kind(), EffectKind::Read);
+    assert_eq!(step.facts.account.as_deref(), Some(holder.as_str()));
+    assert_eq!(shown(&step, Line::Note), Some("Recipes"));
+    for (account, id) in [("iCloud", "n1"), ("On My Mac", "n2")] {
+        assert_eq!(read(account, id).refusal, Some(Denial::NotListed), "{id}");
+    }
+
+    let find = |query: Value| {
+        let find = json!({"notes_account": "iCloud", "query": query});
+        facts(&google, AccountAction::NotesAppFind, &find)
+    };
+    assert_eq!(shown(&find(json!("soup")), Line::Search), Some("soup"));
+    let latest = find(Value::Null);
+    assert_eq!(latest.refusal, None);
+    assert_eq!(shown(&latest, Line::Search), None);
 }

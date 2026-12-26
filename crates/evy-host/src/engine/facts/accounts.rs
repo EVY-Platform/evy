@@ -9,7 +9,7 @@ use super::contract::TOOL_FACTS;
 use crate::engine::policy::table::{Audience, EffectKind};
 use crate::engine::policy::{Beside, Destination, Effect, Facts, Place, Scope};
 use crate::tools::google::Google;
-use crate::tools::google::call::{Call, Letter};
+use crate::tools::google::call::{self, Call, Letter, OneNote};
 use crate::tools::google::listed::{Item, Key};
 
 evy_contracts::wire_enum! {
@@ -191,14 +191,14 @@ fn describe(
     match call {
         Call::EmailSearch(call) => step.line(Line::Search, &call.query),
         Call::NotesSearch(call) => step.some(Line::Search, call.query.as_ref()),
-        Call::NotesAppFind(call) => step.line(Line::Search, &call.title),
+        Call::NotesAppFind(call) => step.some(Line::Search, call.query.as_ref()),
         Call::EmailRead(call) => {
             step.line(Line::Emails, &email(&call.id)?);
             facts.resource.document = Some(call.id.clone());
         }
-        Call::NotesRead(call) => {
-            step.line(Line::Note, &note(&call.id)?);
-            facts.resource.document = Some(call.id.clone());
+        Call::NotesRead(call::Item { id, .. }) | Call::NotesAppRead(OneNote { id, .. }) => {
+            step.line(Line::Note, &note(id)?);
+            facts.resource.document = Some(id.clone());
         }
         Call::EmailDraft(letter) | Call::EmailSend(letter) => {
             step.letter(letter);
@@ -284,6 +284,7 @@ fn event(
     let key = Key::event(holder, calendar.as_ref(), id);
     let Some(Item::Event {
         title,
+        start,
         guests,
         organizer,
         etag,
@@ -296,7 +297,8 @@ fn event(
     facts.target_version = Some(etag);
     let calendar = other_calendar(holder, calendar.as_ref(), google);
     step.some(Line::Calendar, calendar.as_ref());
-    step.line(Line::Event, &title);
+    let event = start.map_or(title.clone(), |start| format!("{title} ({start})"));
+    step.line(Line::Event, &event);
     let mut who = match call {
         Call::CalendarRespond(call) => {
             step.line(Line::Answer, call.answer.as_str());

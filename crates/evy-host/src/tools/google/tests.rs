@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::call::{Call, Holder};
 use super::listed::{Item, Key};
 use super::scripts::ScriptedGoogle;
-use super::{Connected, Failure, Google};
+use super::{Connected, Failure, GOOGLE, Google};
 
 const ME: &str = "me@example.com";
 
@@ -405,6 +405,7 @@ async fn an_event_changes_only_as_it_was_listed_and_guests_get_mail_only_when_to
         "id": "e",
         "etag": "\"1\"",
         "summary": "Lunch",
+        "start": {"dateTime": "2026-12-26T12:00:00+01:00"},
         "organizer": {"email": "anna@example.com"},
         "attendees": [
             {"email": "anna@example.com", "responseStatus": "accepted"},
@@ -424,11 +425,15 @@ async fn an_event_changes_only_as_it_was_listed_and_guests_get_mail_only_when_to
     // The main calendar has the address of the account as its other name.
     let known = f.google.listed(&Key::event(ME, Some(&ME.to_owned()), "e"));
     let Some(Item::Event {
-        guests, organizer, ..
+        start,
+        guests,
+        organizer,
+        ..
     }) = known
     else {
         panic!("the event is not known");
     };
+    assert_eq!(start.as_deref(), Some("2026-12-26T12:00:00+01:00"));
     assert_eq!(guests, ["anna@example.com"]);
     assert_eq!(organizer.as_deref(), Some("anna@example.com"));
     f.server.asked();
@@ -779,7 +784,7 @@ async fn a_note_is_written_by_the_notes_app_and_can_then_be_named() {
     let holder = google.holder(Holder::NotesApp("iCloud")).unwrap();
     assert!(google.listed(&Key::of(&holder, "n1")).is_some());
 
-    let find = json!({"notes_account": "iCloud", "title": "Shop"});
+    let find = json!({"notes_account": "iCloud", "query": "Shop"});
     let find = Call::parse(AccountAction::NotesAppFind, &find).unwrap();
     for (script, changes, says) in [
         (
@@ -802,6 +807,55 @@ async fn a_note_is_written_by_the_notes_app_and_can_then_be_named() {
             !google.call(&find, None).await.unwrap_err().unsure,
             "{script}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_note_the_notes_app_found_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = dir.path().join("asked");
+    let long = "a".repeat(GOOGLE.limits.text_bytes + 1);
+    for (action, arguments, request, answer) in [
+        (
+            AccountAction::NotesAppFind,
+            json!({"query": " soup  carrots"}),
+            json!({"action": "find", "words": ["soup", "carrots"], "max": GOOGLE.limits.notes_found}),
+            json!({"notes": [{"id": "n1", "title": "Recipes"}], "more": false}),
+        ),
+        (
+            AccountAction::NotesAppFind,
+            json!({}),
+            json!({"action": "find", "words": [], "max": GOOGLE.limits.notes_found}),
+            json!({"notes": [], "more": false}),
+        ),
+        (
+            AccountAction::NotesAppRead,
+            json!({"id": "n1"}),
+            json!({"action": "read", "id": "n1"}),
+            json!({"id": "n1", "title": "Recipes", "text": long, "attachments": 1}),
+        ),
+    ] {
+        let told = dir.path().join("answer");
+        std::fs::write(&told, answer.to_string()).unwrap();
+        let script = format!("cat > '{}'; cat '{}'", asked.display(), told.display());
+        let google = notes_app(dir.path(), &script).service();
+        let with_account = |mut value: Value, name: &str| {
+            value[name] = json!("iCloud");
+            value
+        };
+        let call = Call::parse(action, &with_account(arguments, "notes_account")).unwrap();
+        let result = google.call(&call, None).await.unwrap();
+        let sent: Value = serde_json::from_slice(&std::fs::read(&asked).unwrap()).unwrap();
+        assert_eq!(sent, with_account(request, "account"));
+        if action == AccountAction::NotesAppRead {
+            let text = result["text"].as_str().unwrap();
+            assert_eq!(text.len(), GOOGLE.limits.text_bytes);
+            assert_eq!(result["text_is_whole"], false);
+            assert_eq!(result["attachments"], 1);
+        } else if result["notes"][0].is_object() {
+            let holder = google.holder(Holder::NotesApp("iCloud")).unwrap();
+            assert!(google.listed(&Key::of(&holder, "n1")).is_some());
+        }
     }
 }
 

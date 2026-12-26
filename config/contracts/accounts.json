@@ -474,7 +474,7 @@
     },
     {
       "name": "notes_search",
-      "description": "Search the Apple notes kept in a Gmail account.",
+      "description": "Search the Apple notes kept in a Gmail account. Notes in iCloud are not there: on a Mac, notes_app_find has them.",
       "action": "notes_search",
       "input_schema": {
         "type": "object",
@@ -523,7 +523,7 @@
     },
     {
       "name": "notes_app_accounts",
-      "description": "List the accounts of Apple's Notes app on this Mac. Use it before writing a note.",
+      "description": "List the accounts of Apple's Notes app on this Mac, such as iCloud. Use it before the other notes tools that take a notes_account.",
       "action": "notes_app_accounts",
       "input_schema": {
         "type": "object",
@@ -534,7 +534,7 @@
     },
     {
       "name": "notes_app_find",
-      "description": "Find notes by title in Apple's Notes app on this Mac, to add to one.",
+      "description": "Search the notes of an account in Apple's Notes app on this Mac, iCloud included. Returns the title and date of each note, latest first.",
       "action": "notes_app_find",
       "input_schema": {
         "type": "object",
@@ -543,14 +543,37 @@
             "type": "string",
             "description": "The name of the account in Apple's Notes app, as notes_app_accounts lists it."
           },
-          "title": {
+          "query": {
             "type": "string",
-            "description": "The title, or a part of it."
+            "description": "Words the note has to contain, in its title or its text. Omit it for the latest notes."
+          }
+        },
+        "required": [
+          "notes_account"
+        ],
+        "additionalProperties": false
+      },
+      "mac_only": true
+    },
+    {
+      "name": "notes_app_read",
+      "description": "Read one note in Apple's Notes app on this Mac. Returns its text, and how many attachments it has.",
+      "action": "notes_app_read",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "notes_account": {
+            "type": "string",
+            "description": "The name of the account in Apple's Notes app, as notes_app_accounts lists it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Note id from notes_app_find."
           }
         },
         "required": [
           "notes_account",
-          "title"
+          "id"
         ],
         "additionalProperties": false
       },

@@ -1,6 +1,7 @@
 //! Owner-facing questions: wording, previews and choices of one check or one runtime question.
 //! Decisions stay with the engine.
 
+use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::acp::{PermissionRequest, ToolKind};
@@ -161,8 +162,8 @@ fn account_wording(
         },
     });
     let question = match kind {
-        Kind::Access if effect == EffectKind::Edit => &text.questions.account_edit,
-        Kind::Access => &text.questions.account_access,
+        Kind::Access if effect == EffectKind::Read => &text.questions.account_access,
+        Kind::Access => &text.questions.account_edit,
         Kind::Action => &text.questions.account_action,
     };
     let values = vec![
@@ -172,6 +173,21 @@ fn account_wording(
         ("saved", fill(&words.saved, &account)),
     ];
     (question, values, lines.collect())
+}
+
+/// The next question of the checks still `pending`, and how many of them its answer meets. A question
+/// about a step in an account shows all the step does there, so one answer meets every check of it. A
+/// step that only reads is asked as access, and any other as the action it is.
+pub(super) fn next_question<'a>(
+    shown: &Shown,
+    effect: EffectKind,
+    pending: &'a VecDeque<Check>,
+) -> Option<(&'a Check, usize)> {
+    match shown {
+        Shown::Account(_) if effect == EffectKind::Read => Some((pending.front()?, pending.len())),
+        Shown::Account(_) => Some((pending.back()?, pending.len())),
+        _ => Some((pending.front()?, 1)),
+    }
 }
 
 /// The question about `op`, which `tool` asked to run and whose verified target is `shown`.

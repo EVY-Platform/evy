@@ -451,7 +451,7 @@ Those recipes cover manual calendar setup and a local vault. For the signed-in a
 
 - I connect several Google accounts, personal and work. Each tool call names one of them, and each saved permission is for one of them.
 - One OAuth client ships with EVY. The sign-ins are the host's, in the computer's own secret store, so they stay when I switch runtimes.
-- EVY reads the Apple notes a Google account syncs through Gmail, and writes notes with the Notes app of a Mac.
+- EVY searches, reads and writes the notes of any account in the Notes app of a Mac, iCloud included. On any computer, it reads the Apple notes a Google account syncs through Gmail.
 - Google Keep is left out: its API is only for administrators of a Google Workspace.
 
 Still to do: register that client and pass Google's verification, resume the request by itself after a sign-in, confirm a high-risk step on my own device, and a Microsoft OneNote connector. Test provider consent and any required app verification with a user outside the development team. [Google authorisation](https://developers.google.com/identity/protocols/oauth2/native-app) · [Consent and verification](https://developers.google.com/workspace/guides/configure-oauth-consent) · [OneNote page updates](https://learn.microsoft.com/en-us/graph/onenote-update-page)

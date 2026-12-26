@@ -302,6 +302,7 @@ impl Google {
         match call {
             Call::NotesAppAccounts => self.notes_app_accounts().await,
             Call::NotesAppFind(call) => self.notes_app_find(call).await,
+            Call::NotesAppRead(call) => self.notes_app_read(call).await,
             Call::NotesCreate(call) => self.notes_create(call).await,
             Call::NotesAppend(call) => self.notes_append(call).await,
             _ => self.list_accounts(),

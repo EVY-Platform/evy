@@ -251,6 +251,7 @@
       {"route": "account", "action": "notes_search", "nature": "notes", "effect": "read"},
       {"route": "account", "action": "notes_read", "nature": "notes", "effect": "read"},
       {"route": "account", "action": "notes_app_find", "nature": "notes", "effect": "read"},
+      {"route": "account", "action": "notes_app_read", "nature": "notes", "effect": "read"},
       {"route": "account", "action": "notes_create", "nature": "notes", "effect": "create"},
       {"route": "account", "action": "notes_append", "nature": "notes", "effect": "edit"}
     ]

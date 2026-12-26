@@ -57,6 +57,7 @@ crate::wire_enum! {
         NotesRead => "notes_read",
         NotesAppAccounts => "notes_app_accounts",
         NotesAppFind => "notes_app_find",
+        NotesAppRead => "notes_app_read",
         NotesCreate => "notes_create",
         NotesAppend => "notes_append",
     }

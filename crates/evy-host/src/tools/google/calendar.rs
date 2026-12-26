@@ -27,12 +27,19 @@ fn updates(notify: bool) -> &'static str {
     if notify { "all" } else { "none" }
 }
 
+/// When `event` has its `side`, start or end.
+fn at(event: &Value, side: &str) -> Option<String> {
+    let side = &event[side];
+    (side["dateTime"].as_str().or_else(|| side["date"].as_str())).map(str::to_owned)
+}
+
 /// What an event is, for the check of a later call on it.
 fn item(event: &Value) -> Item {
     let guests = event["attendees"].as_array().into_iter().flatten();
     let organizer = &event["organizer"];
     Item::Event {
         title: text(event, "summary").to_owned(),
+        start: at(event, "start"),
         guests: guests
             .filter(|guest| guest["self"] != true && guest["resource"] != true)
             .map(|guest| match text(guest, "email") {
@@ -49,10 +56,6 @@ fn item(event: &Value) -> Item {
 
 /// What the model is told of an event.
 fn shown(event: &Value) -> Value {
-    let at = |side: &str| {
-        let side = &event[side];
-        (side["dateTime"].as_str().or_else(|| side["date"].as_str())).map(str::to_owned)
-    };
     let guests = event["attendees"].as_array().into_iter().flatten();
     let mine = guests.clone().find(|guest| guest["self"] == true);
     let others: Vec<Value> = guests
@@ -63,8 +66,8 @@ fn shown(event: &Value) -> Value {
     json!({
         "id": event["id"],
         "title": event["summary"],
-        "start": at("start"),
-        "end": at("end"),
+        "start": at(event, "start"),
+        "end": at(event, "end"),
         "location": event["location"],
         "description": description,
         "description_is_whole": whole,

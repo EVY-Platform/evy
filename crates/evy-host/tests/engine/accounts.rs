@@ -49,7 +49,9 @@ async fn answer(
         ]},
     });
     let version = format!("v{}", google.version.load(Ordering::SeqCst));
-    let event = json!({"id": "dentist", "etag": version, "summary": "Dentist"});
+    let event = json!({
+        "id": "dentist", "etag": version, "summary": "Dentist", "start": {"date": "2026-12-26"},
+    });
     let body = match asked.as_str() {
         "POST /token" => json!({"access_token": "token", "expires_in": 3600}),
         "GET /gmail/labels" => json!({"labels": []}),
@@ -84,11 +86,16 @@ impl Google {
 
 /// A host with both accounts connected, whose model breaks as a test says.
 async fn breakable_host() -> (Google, HostFixture, Model, Host) {
+    connected_host(Opts::default()).await
+}
+
+/// A host of `opts` with both accounts connected.
+async fn connected_host(opts: Opts) -> (Google, HostFixture, Model, Host) {
     let google = Google::default();
     let server = Router::new().fallback(answer).with_state(google.clone());
     let (fixture, model, mut host) = breakable(Opts {
         google: Arc::new(ScriptedGoogle::serve(server, &[HOME, WORK]).await),
-        ..Opts::default()
+        ..opts
     })
     .await;
     host.wait_snap("both accounts", |s| s.google.accounts.len() == 2)
@@ -254,6 +261,56 @@ async fn a_saved_permission_is_one_accounts_and_ends_when_it_is_removed() {
     host.shutdown().await;
 }
 
+/// The classifier flags both the access and the action of every step here.
+#[tokio::test]
+async fn a_step_in_an_account_is_asked_once_and_as_what_it_does() {
+    let opts = Opts {
+        classifier: scripted_classifier("flags_both"),
+        ..Opts::default()
+    };
+    let (google, _fixture, _model, mut host) = connected_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let (approve, remember) = (OwnerDecision::Approve, OwnerDecision::Remember);
+    let (access, action) = (ApprovalKind::Access, ApprovalKind::Action);
+    for (name, arguments, kind, asks, decision) in [
+        (
+            "email_search",
+            search(HOME),
+            access,
+            "look at my email",
+            approve,
+        ),
+        (
+            "email_send",
+            letter(HOME),
+            action,
+            "send this email",
+            remember,
+        ),
+        // Only the action was remembered, so its access is still asked.
+        (
+            "email_send",
+            letter(HOME),
+            access,
+            "send this email",
+            approve,
+        ),
+    ] {
+        let waiting = hook.ask(&format!("{name} {kind:?}"), &step(name, &arguments));
+        let question = host.questions(1).await;
+        assert_eq!(question.kind, kind, "{name}");
+        assert!(question.question.contains(asks), "{}", question.question);
+        host.answer(&question, decision);
+        let allow = waiting.await.unwrap().expect("an answer");
+        assert!(allowed(&allow), "{allow}");
+        host.tool(name, &arguments).await.unwrap();
+        assert!(hook.report(&allow).await.is_some());
+    }
+    assert_eq!(google.sent(), 2);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn deleting_email_is_asked_every_time_and_names_the_email() {
     let (_google, _fixture, mut host) = host().await;
@@ -296,7 +353,12 @@ async fn an_event_changes_only_from_the_version_i_was_shown() {
     assert_eq!(question.kind, ApprovalKind::Access);
     let asked = &question.question;
     assert!(asked.contains("change this event"), "{asked}");
-    assert!(question.effect.iter().any(|fact| fact.value == "Dentist"));
+    assert!(
+        question
+            .effect
+            .iter()
+            .any(|fact| fact.value == "Dentist (2026-12-26)")
+    );
     host.answer(&question, approve);
     let allow = waiting.await.unwrap().unwrap();
     assert!(allowed(&allow), "{allow}");

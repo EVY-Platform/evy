@@ -52,6 +52,8 @@ pub(crate) enum Item {
     },
     Event {
         title: String,
+        /// When it starts, as Google writes it.
+        start: Option<String>,
         /// Everyone invited but the owner of the account.
         guests: Vec<String>,
         /// Who the answer to an invitation goes to, when that is someone else.

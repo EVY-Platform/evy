@@ -140,6 +140,8 @@ While Google shows the app as in testing, a sign-in ends after 7 days and the ac
 | Send an email | Each time, with the whole email, even when you asked for it. You can choose to remember it for the account |
 | Move email to the bin, delete an event, invite people, change an event with guests, or add or change one in another calendar than the main one | Each time |
 
+EVY asks once about each step, whatever about it has to be approved, and shows all it does. A question about an event says when it starts.
+
 EVY cannot look up who a calendar is shared with. It takes the main one for yours alone, and any other for shared.
 
 An id counts only if EVY listed it since it started, so a question names the email, event or note from what Google said and not from what the model says.
@@ -148,7 +150,10 @@ An id counts only if EVY listed it since it started, so a question names the ema
 
 **When Google does not answer** a send or a change, EVY does not know whether it was made. It never repeats the call by itself, records it as unknown and tells the model to look. If the task then pauses, EVY asks you whether to repeat or skip it, as for any step that may have happened.
 
-**Apple's notes.** An iPhone or Mac that syncs notes with a Google account keeps them in Gmail under the label `Notes`. EVY reads them there. The email tools don't show them. Google's API can't change them, so EVY writes notes with the Mac's Notes app, through [`notes.js`](../config/google/notes.js). macOS asks once whether EVY may control Notes. There is no writing on Linux.
+**Apple's notes** come from two places:
+
+- **The Mac's Notes app.** EVY searches, reads and writes the notes of every account the app has, iCloud included, through [`notes.js`](../config/google/notes.js). macOS asks once whether EVY may control Notes. A saved permission is for one account of the app. EVY reads text only, not images or scans. It leaves out deleted notes and cannot open a locked one.
+- **Gmail.** An iPhone or Mac that syncs notes with a Google account keeps them there under the label `Notes`. EVY reads them on any computer, Linux included. The email tools don't show them, and Google's API can't change them.
 
 ## Tests and checks
 

@@ -1,4 +1,5 @@
-//! Apple's Notes app on this Mac, which writes the notes. A note put into Gmail does not reach the app.
+//! Apple's Notes app on this Mac: the notes of every account it has, iCloud included. It also writes
+//! them, as a note put into Gmail does not reach the app.
 
 use std::process::Stdio;
 
@@ -6,11 +7,11 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::Google;
-use super::call::{FindNote, MoreNote, NewNote};
+use super::call::{FindNote, MoreNote, NewNote, OneNote};
 use super::http::Failure;
 use super::listed::{Item, Key};
 use super::settings::GOOGLE;
+use super::{Google, cut};
 
 const SCRIPT: &str = include_str!("../../../../../config/google/notes.js");
 
@@ -20,10 +21,13 @@ impl Google {
     }
 
     pub(super) async fn notes_app_find(&self, call: &FindNote) -> Result<Value, Failure> {
+        let words: Vec<&str> = (call.query.iter())
+            .flat_map(|query| query.split_whitespace())
+            .collect();
         let request = json!({
             "action": "find",
             "account": call.notes_account,
-            "title": call.title,
+            "words": words,
             "max": GOOGLE.limits.notes_found,
         });
         let found = self.notes_app(&request, false).await?;
@@ -31,6 +35,20 @@ impl Google {
             self.list_note(&call.notes_account, note);
         }
         Ok(found)
+    }
+
+    pub(super) async fn notes_app_read(&self, call: &OneNote) -> Result<Value, Failure> {
+        let request = json!({
+            "action": "read",
+            "account": call.notes_account,
+            "id": call.id,
+        });
+        let mut note = self.notes_app(&request, false).await?;
+        let (text, whole) = cut(note["text"].as_str().unwrap_or_default());
+        let text = text.to_owned();
+        note["text"] = json!(text);
+        note["text_is_whole"] = json!(whole);
+        Ok(note)
     }
 
     pub(super) async fn notes_create(&self, call: &NewNote) -> Result<Value, Failure> {
@@ -127,7 +145,7 @@ fn refused(error: &str) -> &'static str {
             "The Notes app has not exactly one account of this name. notes_app_accounts lists them."
         }
         "no_note" => "The Notes app has no such note any more. Find it again with notes_app_find.",
-        "locked" => "This note is locked with a password, so EVY left it as it is.",
+        "locked" => "This note is locked with a password, so EVY cannot read or change it.",
         "attachments" => {
             "This note has attachments, which EVY would lose by writing to it, so it left it as it is. Create a new note instead."
         }

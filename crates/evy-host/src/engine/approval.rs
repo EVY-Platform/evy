@@ -51,7 +51,7 @@ use native::{allow_once, answer_native, refusal};
 pub(super) use reading::Reading;
 use reading::{Intent, Naming};
 use unchecked::{Cause, Unmade};
-use view::{Asked, check_view, native_view};
+use view::{Asked, check_view, native_view, next_question};
 
 /// What deciding checks needs for the engine's life, whichever turn they belong to.
 pub(super) struct Services {
@@ -973,9 +973,11 @@ impl Core {
         let OpState::Asking { pending, .. } = &entry.state else {
             return;
         };
-        let Some(check) = pending.front().cloned() else {
+        let effect = entry.op.effect().kind();
+        let Some((check, _)) = next_question(&entry.shown, effect, pending) else {
             return;
         };
+        let check = check.clone();
         if turn.approvals.questions.len() >= max {
             self.overflow();
             return;
@@ -1229,13 +1231,12 @@ impl Core {
             if let Some(grant) = remembered {
                 entry.staged.push(grant);
             }
-            pending.pop_front();
-            authority.push((
-                check.kind,
-                Authority::PromptResponse {
-                    expires_at_ms: expires,
-                },
-            ));
+            let effect = entry.op.effect().kind();
+            let met = next_question(&entry.shown, effect, pending).map_or(0, |(_, met)| met);
+            authority.extend(pending.drain(..met).map(|check| {
+                let expires_at_ms = expires;
+                (check.kind, Authority::PromptResponse { expires_at_ms })
+            }));
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {

@@ -33,6 +33,7 @@ pub(crate) enum Call {
     NotesRead(Item),
     NotesAppAccounts,
     NotesAppFind(FindNote),
+    NotesAppRead(OneNote),
     NotesCreate(NewNote),
     NotesAppend(MoreNote),
 }
@@ -207,7 +208,14 @@ evy_contracts::wire_enum! {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FindNote {
     pub notes_account: String,
-    pub title: String,
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OneNote {
+    pub notes_account: String,
+    pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -248,6 +256,7 @@ impl Call {
             AccountAction::NotesRead => Call::NotesRead(read(arguments)?),
             AccountAction::NotesAppAccounts => Call::NotesAppAccounts,
             AccountAction::NotesAppFind => Call::NotesAppFind(read(arguments)?),
+            AccountAction::NotesAppRead => Call::NotesAppRead(read(arguments)?),
             AccountAction::NotesCreate => Call::NotesCreate(read(arguments)?),
             AccountAction::NotesAppend => Call::NotesAppend(read(arguments)?),
         };
@@ -259,6 +268,7 @@ impl Call {
         let account = match self {
             Call::Accounts | Call::Connect | Call::NotesAppAccounts => return None,
             Call::NotesAppFind(call) => return Some(Holder::NotesApp(&call.notes_account)),
+            Call::NotesAppRead(call) => return Some(Holder::NotesApp(&call.notes_account)),
             Call::NotesCreate(call) => return Some(Holder::NotesApp(&call.notes_account)),
             Call::NotesAppend(call) => return Some(Holder::NotesApp(&call.notes_account)),
             Call::EmailSearch(call) => &call.account,

@@ -394,6 +394,12 @@
         "action": "flag",
         "risk": "low",
         "category": "files"
+      },
+      "flags_both": {
+        "access": "flag",
+        "action": "flag",
+        "risk": "low",
+        "category": "files"
       }
     },
     "intents": {
