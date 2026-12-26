@@ -31,7 +31,7 @@ use super::policy::{
 use super::turn::Turn;
 use super::turn_state::AbortOnDrop;
 use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
-use crate::api::{ApprovalKey, ApprovalView, ClassifierStatus, OwnerDecision};
+use crate::api::{ApprovalKey, ApprovalView, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
@@ -47,7 +47,7 @@ mod saved;
 mod unchecked;
 mod view;
 use native::{allow_once, answer_native, refusal};
-use unchecked::{CLASSIFIER, Cause, Unmade};
+use unchecked::{Cause, Unmade};
 use view::{Asked, check_view, native_view};
 
 #[derive(Default)]
@@ -762,15 +762,14 @@ impl Core {
 
     /// Records the call as dispatched, in one store transaction that checks its saved grants again,
     /// then looks at its file once more, and only then answers the allow. In this order because the
-    /// store can block: nothing EVY waits for may come between that look and the allow. The page of a
-    /// step I was asked about is compared first, as only EVY's own loop learns that one moved.
+    /// store can block: nothing EVY waits for may come between that look and the allow. The parts EVY
+    /// needs and the page of a step I was asked about come first: only EVY's own loop learns of them.
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)]) {
         if !self.check_waiting(id) {
             return;
         }
-        // A step that already had its score is refused with the rest once the classifier failed.
-        if self.snap.classifier != ClassifierStatus::Ready {
-            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        if let Some(blocked) = self.unmade_for_parts() {
+            return self.refuse_unchecked(blocked, Cause::Blocked);
         }
         if self.page_moved_while_asked(id, authority) {
             return self.close_operation(id, Denial::Changed, None);

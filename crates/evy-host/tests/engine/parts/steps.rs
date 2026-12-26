@@ -1,4 +1,5 @@
-//! A step that arrives while a part EVY needs does not work: it is refused, whatever else goes on.
+//! A step that arrives, or that I allow, while a part EVY needs does not work: it is refused,
+//! whatever else goes on.
 
 use super::*;
 
@@ -20,7 +21,11 @@ impl Host {
     /// The task in `chat` ended because `part` held back the step `hook` asked about.
     async fn step_refused_for(&mut self, hook: &Hook, chat: &str, part: &PartStatus) {
         let reply = hook.check("write", call("workspace_write")).await;
-        assert!(denied(&reply, reason("unavailable")), "{reply}");
+        self.ended_for(&reply, chat, part).await;
+    }
+
+    async fn ended_for(&mut self, reply: &Value, chat: &str, part: &PartStatus) {
+        assert!(denied(reply, reason("unavailable")), "{reply}");
         let error = self.finish(chat).await.error.unwrap();
         assert!(error.contains(&part.trouble().unwrap()), "{error}");
     }
@@ -63,4 +68,28 @@ async fn a_step_that_arrives_while_a_part_is_checked_is_refused() {
     let ollama = part(&snap, PartId::Ollama);
     host.step_refused_for(&hook, &chat, ollama).await;
     host.shutdown().await;
+}
+
+/// Each arrived while all worked. My answer comes after the model failed.
+#[tokio::test]
+async fn a_step_i_allow_after_a_part_failed_is_refused() {
+    for decision in [OwnerDecision::Approve, OwnerDecision::Remember] {
+        let (script, _asks) = Script::holding(&[]);
+        let (fixture, _model, mut host, chat, hook) = task(&script).await;
+        let waiting = hook.ask("page", call("mail_page"));
+        let question = host.questions(1).await;
+        script.hold(&[Of::Model]);
+        script.look_finds(Of::Model, Err(not_listed()));
+        host.look();
+        let snap = host.wait_broken(&[PartId::LocalModel]).await;
+        host.answer(&question, decision);
+        let reply = waiting.await.unwrap().expect("an answer");
+        let model = part(&snap, PartId::LocalModel);
+        host.ended_for(&reply, &chat, model).await;
+        let dispatched = permission_records(&fixture.dir)
+            .operations_in(&FX.rollback.states.interrupted)
+            .unwrap();
+        assert_eq!(dispatched, Vec::<String>::new());
+        host.shutdown().await;
+    }
 }

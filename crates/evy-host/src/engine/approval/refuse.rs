@@ -71,14 +71,26 @@ impl Core {
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
         }
-        let Some(Blocked::Failed { parts } | Blocked::GettingReady { parts }) =
-            self.blocked_by_parts()
-        else {
+        let Some(blocked) = self.unmade_for_parts() else {
             return Some(reply);
         };
         deny(reply, Denial::Unavailable);
-        self.refuse_unchecked(Unmade::Blocked(troubles(&parts)), Cause::Blocked);
+        self.refuse_unchecked(blocked, Cause::Blocked);
         None
+    }
+
+    /// Why no step may go ahead while a part EVY needs is failed or being checked. `None`: all work.
+    /// It is asked as a call arrives and again as it is allowed, since a part can fail in between.
+    pub(super) fn unmade_for_parts(&self) -> Option<Unmade> {
+        match self.blocked_by_parts()? {
+            Blocked::Failed { parts } | Blocked::GettingReady { parts } => {
+                Some(Unmade::Blocked(troubles(&parts)))
+            }
+            Blocked::Closing
+            | Blocked::SwitchingBack { .. }
+            | Blocked::Switching { .. }
+            | Blocked::Updating { .. } => None,
+        }
     }
 
     pub(in crate::engine) fn overflow(&mut self) {
