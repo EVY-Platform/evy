@@ -215,12 +215,18 @@ async fn a_second_reading_that_succeeds_shows_no_failure() {
     host.shutdown().await;
 }
 
+/// How long a question to the model may take in a test that lets the first one run out and answers the
+/// second. Both are real time, and the step they are for keeps the packaged one.
+fn runs_out() -> Duration {
+    FX.approvals.short.approval_timeout_ms
+}
+
 #[tokio::test]
 async fn an_answer_to_the_first_reading_cannot_stand_for_the_second() {
     let (intent, mut readings) = held_intent();
     let opts = Opts {
         intent,
-        ..short_approvals()
+        ..Opts::tuned(|o| o.timing.intent.timeout = runs_out())
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let case = &FX.approvals.intents["prohibited_taxes"];
@@ -277,7 +283,7 @@ async fn a_page_name_that_arrives_after_its_question_was_replaced_is_not_cached(
             started.send(reply).unwrap();
             Box::pin(async move { answer.await.ok() })
         })),
-        ..short_approvals()
+        ..Opts::tuned(|o| o.timing.page_subject.timeout = runs_out())
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
