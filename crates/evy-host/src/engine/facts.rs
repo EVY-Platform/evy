@@ -9,6 +9,7 @@
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
 
+pub(crate) mod accounts;
 pub(crate) mod contract;
 mod observe;
 
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
+use evy_contracts::accounts::ACCOUNTS;
 use evy_contracts::runtime_names::mcp_tool_name;
 use evy_contracts::{Denial, MCP};
 use serde::Deserialize;
@@ -23,16 +25,22 @@ use serde_json::Value;
 
 use self::contract::{BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
 use super::intent::PageQuestion;
-use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
+use super::policy::{
+    Beside, Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility,
+};
 use crate::engine::policy::table::{Audience, EffectKind};
+use crate::tools::google::Google;
 #[cfg(test)]
 pub(crate) use observe::observe;
 pub(crate) use observe::{Look, Observation, PathContext, Target, Version, pin_workspace, within};
 
-/// The names the runtimes call the tools of EVY's own MCP server by.
+/// The names the runtimes call those tools of EVY's own MCP server by that touch nothing of mine but
+/// my schedules.
 pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    (MCP.tools.iter())
-        .map(|tool| mcp_tool_name(&MCP.server_name, &tool.name))
+    let accounts = (ACCOUNTS.here()).filter(|tool| tool.action.is_own());
+    (MCP.tools.iter().map(|tool| &tool.name))
+        .chain(accounts.map(|tool| &tool.name))
+        .map(|name| mcp_tool_name(&MCP.server_name, name))
         .collect()
 });
 
@@ -50,6 +58,7 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
+    Account(accounts::Step),
     /// A tool EVY does not know.
     Tool,
     Unknown,
@@ -106,6 +115,7 @@ pub(crate) fn derive(
     observed: &Observation,
     pages: &Pages,
     subjects: &Subjects,
+    google: &Google,
 ) -> Derived {
     let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
@@ -141,6 +151,20 @@ pub(crate) fn derive(
                 BrowserStep::Page => page_acted_on(page.as_deref(), arguments, pages),
             };
             page_facts(*effect, target, subjects)
+        }
+        Some(ToolRule::Account {
+            action,
+            nature,
+            effect,
+        }) => {
+            let facts = local(nature, Route::Connector, None, *effect);
+            match accounts::account(*action, nature, facts, arguments, google) {
+                Ok((facts, step)) => Derived::of(facts, Shown::Account(step)),
+                Err(why) => Derived {
+                    refusal: Some(why),
+                    ..unresolved(Route::Connector, Shown::Unknown)
+                },
+            }
         }
         None => unresolved(Route::Api, Shown::Tool),
     }
@@ -217,6 +241,7 @@ fn unresolved(route: Route, shown: Shown) -> Derived {
             domain: None,
             scope: Scope::Single,
             names: Vec::new(),
+            beside: Beside::default(),
         },
         effect: Effect::new(EffectKind::Unknown, None).expect("no terms"),
         destination: Destination::new(Place::Unknown, None).expect("no identity"),
@@ -242,6 +267,7 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
             domain: None,
             scope: Scope::Single,
             names: Vec::new(),
+            beside: Beside::default(),
         },
         effect: Effect::new(effect, None).expect("not a payment"),
         destination: Destination::new(destination, None).expect("no identity"),
@@ -664,6 +690,7 @@ pub(crate) mod fixture {
             &observed,
             pages,
             subjects,
+            &crate::tools::google::scripts::ScriptedGoogle::default().service(),
         )
     }
 }

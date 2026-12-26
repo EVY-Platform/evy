@@ -21,7 +21,7 @@ use super::intent::{IntentExtractor, PageNamer};
 use crate::api::PeerStatus;
 #[cfg(feature = "test-support")]
 use crate::api::StartFailure;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, Settings};
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::manager::ToolManager;
@@ -35,6 +35,11 @@ use crate::runtime::pi::PiAdapter;
 use crate::store::Store;
 use crate::sync::SyncConfig;
 use crate::tools::ToolServer;
+use crate::tools::google::Google;
+use crate::tools::google::keychain::SystemKeychain;
+#[cfg(feature = "test-support")]
+use crate::tools::google::scripts::ScriptedGoogle;
+use crate::tools::google::settings::{Client, GOOGLE};
 
 #[expect(
     missing_debug_implementations,
@@ -62,6 +67,8 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
+    /// The owner's Google accounts.
+    pub(super) google: Arc<Google>,
 }
 
 pub(super) enum ClassifierSource {
@@ -84,7 +91,8 @@ impl EngineParts {
         sync: SyncConfig,
     ) -> Self {
         let local = Arc::new(super::scripts::Unanswered);
-        Self::with_local_model(adapters, model, sync, local)
+        let google = ScriptedGoogle::default().service();
+        Self::with_local_model(adapters, model, sync, local, google)
     }
 
     /// `local` reads what I ask for, names web pages and reads the messages sent during a task.
@@ -93,6 +101,7 @@ impl EngineParts {
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
         local: Arc<M>,
+        google: Arc<Google>,
     ) -> Self {
         EngineParts {
             adapters,
@@ -106,6 +115,7 @@ impl EngineParts {
             pages: local.clone(),
             steer: local,
             classifier: ClassifierSource::Packaged,
+            google,
         }
     }
 
@@ -115,8 +125,9 @@ impl EngineParts {
         tools: &ToolServer,
         store: &Arc<Store>,
     ) -> Result<Self> {
-        let mut parts = Self::without_tools(config, tools, store)?;
         let owner = HostEnvironment::from_process();
+        let google = Arc::new(google(&config.settings)?);
+        let mut parts = Self::with_adapters(config, tools, store, &owner, google)?;
         let server = OllamaConfig::for_host(&config.settings, &config.layout());
         let server = server.local_install_values();
         let manager = ToolManager::for_host(deps::registry()?, config, &owner, server.as_deref())?;
@@ -124,8 +135,9 @@ impl EngineParts {
         Ok(parts)
     }
 
-    /// The real parts, for a host that manages no tools: a live test shares its
-    /// programs with others.
+    /// The real parts, for a host that manages no tools and has no accounts: a live test shares its
+    /// programs with others and leaves my secret store alone.
+    #[cfg(feature = "test-support")]
     pub(super) fn without_tools(
         config: &HostConfig,
         tools: &ToolServer,
@@ -135,11 +147,23 @@ impl EngineParts {
     }
 
     /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
+    #[cfg(feature = "test-support")]
     pub(super) fn for_owner(
         config: &HostConfig,
         tools: &ToolServer,
         store: &Arc<Store>,
         owner: &HostEnvironment,
+    ) -> Result<Self> {
+        let google = ScriptedGoogle::default().service();
+        Self::with_adapters(config, tools, store, owner, google)
+    }
+
+    fn with_adapters(
+        config: &HostConfig,
+        tools: &ToolServer,
+        store: &Arc<Store>,
+        owner: &HostEnvironment,
+        google: Arc<Google>,
     ) -> Result<Self> {
         let pi: Arc<dyn RuntimeAdapter> = Arc::new(
             PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
@@ -157,10 +181,21 @@ impl EngineParts {
         // once per site a browser step opens; both once more after a failure. The steer reader runs
         // once per message sent during a task.
         let local = Arc::new(OllamaExtractor::new(&config.settings));
-        let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
+        let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local, google);
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
+}
+
+/// The owner's accounts, with the sign-ins of this computer's own secret store. A client file named in
+/// the environment counts instead of EVY's own client.
+fn google(settings: &Settings) -> Result<Google> {
+    let mut google = GOOGLE.clone();
+    if let Some(file) = settings.google_client() {
+        google.client = Some(Client::from_file(file)?);
+    }
+    let keychain = SystemKeychain(google.keychain.clone());
+    Google::new(google, Arc::new(keychain))
 }
 
 /// Test-only knobs. The defaults change nothing.

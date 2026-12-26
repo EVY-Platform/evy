@@ -29,6 +29,9 @@
     "unbound": "EVY cannot check what this step would change, so it did not run.",
     "relative_path": "This step needs an absolute path, so it did not run. Try again with the full path, starting with /.",
     "ambiguous_path": "This path goes through .. in a way that can mean two different files, so this step did not run. Try again with the full path, without any .. in it.",
-    "store_unavailable": "EVY could not record this step, so it did not run."
+    "store_unavailable": "EVY could not record this step, so it did not run.",
+    "bad_arguments": "The arguments do not fit this tool, so it did not run. Compare them with its description.",
+    "unknown_account": "This account is not connected to EVY, so this step did not run. google_accounts lists those that are.",
+    "not_listed": "EVY has not listed this id, so it did not run. Search or list first, then use an id from the answer."
   }
 }

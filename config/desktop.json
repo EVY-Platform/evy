@@ -206,6 +206,15 @@
       "remove": "Remove",
       "confirm_remove": "Confirm remove",
       "cancel": "Cancel"
+    },
+    "accounts": {
+      "title": "Google accounts",
+      "purpose": "Lets EVY use your email, calendar and synced notes",
+      "not_set_up": "This copy of EVY has no Google client, so it cannot connect an account",
+      "signed_out": "Google ended this sign-in. Connect the account again.",
+      "signing_in": "Waiting for you to sign in on Google's page",
+      "connect": "Connect an account",
+      "open_again": "Open the page again"
     }
   },
   "formatting": {

@@ -17,13 +17,15 @@ async-trait.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
 data-encoding.workspace = true
+encoding_rs.workspace = true
+html5ever.workspace = true
 evy-contracts.workspace = true
 frust-connectivity.workspace = true
 futures.workspace = true
 iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
 libc.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["form", "query"] }
 rusqlite.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -37,6 +39,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7.workspace = true
 
 [features]
 # The fake runtime, the engine's test hooks and the benchmark entry points. Only tests turn it on,

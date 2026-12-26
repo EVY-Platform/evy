@@ -515,7 +515,7 @@ impl ChatView {
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             // The snapshot says how the part is.
-            Event::Log(_) | Event::PartChecked(_) => {}
+            Event::Log(_) | Event::PartChecked(_) | Event::OpenPage(_) => {}
         }
         cx.notify();
     }

@@ -2,6 +2,7 @@
 //! permission route beside it ([`permissions`]). The two share one loopback listener and the
 //! active turn, and nothing else: each has its own route and its own credentials.
 
+pub(crate) mod google;
 pub(crate) mod ingress;
 pub(crate) mod permissions;
 
@@ -12,9 +13,10 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
+use evy_contracts::accounts::{ACCOUNTS, AccountAction};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::ScheduleStatus;
-use evy_contracts::{APP_VERSION, MCP, McpTool, RPC, ToolAction};
+use evy_contracts::{APP_VERSION, MCP, RPC, ToolAction};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -45,6 +47,7 @@ pub(crate) enum Tool {
     Time,
     List,
     Change(Change),
+    Account(AccountAction),
 }
 
 /// A tool that changes schedules. Only a turn the user started may call one.
@@ -297,7 +300,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
             let Some(name) = request["params"]["name"].as_str() else {
                 return rpc_error(&id, RPC.codes.invalid_params, "Missing tool name");
             };
-            let Some(definition) = MCP.tools.iter().find(|tool| tool.name == name) else {
+            let Some(tool) = handler(name) else {
                 return rpc_error(&id, RPC.codes.invalid_params, "Unknown tool");
             };
             let arguments = request["params"]
@@ -312,9 +315,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 );
             }
             match active_turn {
-                Some(generation) => {
-                    call_tool(state, runtime, generation, handler(definition), arguments).await
-                }
+                Some(generation) => call_tool(state, runtime, generation, tool, arguments).await,
                 None => tool_result(Err("This tool needs an active EVY turn".into())),
             }
         }
@@ -361,10 +362,14 @@ fn tool_result(result: Result<Value, String>) -> Value {
     }
 }
 
-/// The handler a declaration in `config/contracts/mcp.json` is bound to. The contract declares
-/// each [`ToolAction`] exactly once; which calls may change schedules stays decided here.
-fn handler(tool: &McpTool) -> Tool {
-    match tool.action {
+/// The handler a declaration in `config/contracts/mcp.json` or `accounts.json` is bound to. Each
+/// declares an action exactly once; which calls may change schedules stays decided here.
+fn handler(name: &str) -> Option<Tool> {
+    if let Some(tool) = ACCOUNTS.tool(name) {
+        return Some(Tool::Account(tool.action));
+    }
+    let tool = MCP.tools.iter().find(|tool| tool.name == name)?;
+    Some(match tool.action {
         ToolAction::Time => Tool::Time,
         ToolAction::List => Tool::List,
         ToolAction::Create => Tool::Change(Change::Create),
@@ -373,18 +378,16 @@ fn handler(tool: &McpTool) -> Tool {
         ToolAction::Pause => Tool::Change(Change::Status(ScheduleStatus::Paused)),
         ToolAction::Resume => Tool::Change(Change::Status(ScheduleStatus::Active)),
         ToolAction::Remove => Tool::Change(Change::Status(ScheduleStatus::Removed)),
-    }
+    })
 }
 
 fn tool_list() -> Vec<Value> {
-    MCP.tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": tool.input_schema,
-            })
+    let own = (MCP.tools.iter()).map(|tool| (&tool.name, &tool.description, &tool.input_schema));
+    let accounts =
+        (ACCOUNTS.here()).map(|tool| (&tool.name, &tool.description, &tool.input_schema));
+    own.chain(accounts)
+        .map(|(name, description, schema)| {
+            json!({"name": name, "description": description, "inputSchema": schema})
         })
         .collect()
 }
@@ -442,7 +445,8 @@ mod tests {
         let (status, listed) = answer(&server, list.to_string()).await;
         assert_eq!(status, StatusCode::OK);
         let tools = &listed.unwrap()["result"]["tools"];
-        assert_eq!(tools.as_array().unwrap().len(), MCP.tools.len());
+        let here = MCP.tools.len() + ACCOUNTS.here().count();
+        assert_eq!(tools.as_array().unwrap().len(), here);
     }
 
     /// The engine stops when its queues close, so a server that is gone must close them.

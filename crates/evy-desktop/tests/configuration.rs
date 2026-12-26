@@ -351,6 +351,9 @@ mod desktop_settings {
             ("tools panel update not by EVY text", |d| {
                 d["tools_panel"]["updates"]["not_by_evy"] = json!("{latest}");
             }),
+            ("tools panel accounts not set up text is empty", |d| {
+                d["tools_panel"]["accounts"]["not_set_up"] = json!("");
+            }),
             ("formatting months", |d| {
                 d["formatting"]["months"] = json!([]);
             }),

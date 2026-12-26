@@ -39,6 +39,8 @@ use gpui::{
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "screenshots/accounts.rs"]
+mod accounts;
 #[path = "screenshots/approvals.rs"]
 mod approvals;
 #[path = "support/history.rs"]
@@ -128,7 +130,7 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 16] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 18] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("empty", scene_empty, default),
@@ -157,6 +159,8 @@ fn main() {
             default,
         ),
         ("permissions-panel", scene_permissions_panel, default),
+        ("google-accounts", accounts::scene_accounts, default),
+        ("google-send", approvals::scene_google_send, default),
     ];
     let mut failed = 0;
     for (name, build, window) in scenes {

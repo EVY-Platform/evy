@@ -224,6 +224,7 @@ pub(crate) enum EnvTarget {
     PiBinary,
     PiAcpBinary,
     HermesBinary,
+    GoogleClient,
     Home,
     SearchPath,
     DevASyncPort,

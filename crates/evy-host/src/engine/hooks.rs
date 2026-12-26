@@ -23,7 +23,7 @@ use super::facts;
 use super::facts::contract::ToolRule;
 use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening};
 use super::texts::{OwnStop, TEXT};
-use super::{AfterStop, Core};
+use super::{AfterStop, Core, operations};
 use crate::channel;
 use crate::config::Component;
 use crate::tools::ingress::Stamp;
@@ -60,6 +60,7 @@ impl Core {
             paths: Arc::new(paths),
             enabled: crate::runtime::native_tools::tools(kind, groups)
                 .into_iter()
+                .chain(facts::contract::ACCOUNT_TOOLS.keys().cloned())
                 .collect(),
             sessions: Vec::new(),
             opening: None,
@@ -115,11 +116,8 @@ impl Core {
         }
     }
 
-    /// The calls the live turn allowed in its session: tool call id, state, the command line of a
-    /// command, and detail.
-    pub(super) fn turn_calls(
-        &mut self,
-    ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
+    /// The calls the live turn allowed in its session.
+    pub(super) fn live_calls(&mut self) -> impl Iterator<Item = &mut Call> {
         let live = (self.turn.as_ref())
             .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
         (self
@@ -131,7 +129,14 @@ impl Core {
         .filter(move |call| {
             (live.as_ref()).is_some_and(|(g, s)| call.generation == *g && call.session == *s)
         })
-        .filter_map(|call| {
+    }
+
+    /// Those of [`Self::live_calls`] whose detail is kept: tool call id, state, the command line of a
+    /// command, and detail.
+    pub(super) fn turn_calls(
+        &mut self,
+    ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
+        self.live_calls().filter_map(|call| {
             let allowed = call.allowed.as_mut()?;
             let detail = allowed.detail.as_ref()?;
             let command = facts::command(allowed.rule, &detail.arguments);
@@ -223,7 +228,12 @@ impl Core {
             return;
         };
         let completed = request.outcome == Outcome::Completed;
-        if !self.record_outcome(&allowed.recorded, completed) {
+        let outcome = match completed {
+            true => operations::Outcome::Completed { provider_ref: None },
+            false if allowed.unsure => operations::Outcome::Unknown,
+            false => operations::Outcome::Failed,
+        };
+        if !self.record_outcome(&allowed.recorded, &outcome) {
             channel::answer(reply, ReportReply::NotRecorded);
             return;
         }

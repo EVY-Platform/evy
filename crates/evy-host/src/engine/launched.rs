@@ -184,6 +184,8 @@ pub(super) struct Allowed {
     pub staged: Vec<NewGrant>,
     pub rule: Option<&'static ToolRule>,
     pub state: CallState,
+    /// Its change may have been made, whatever the runtime reports of it.
+    pub unsure: bool,
     /// What only the call's own turn uses: dropped when that turn ends.
     pub detail: Option<Detail>,
 }
@@ -192,6 +194,10 @@ pub(super) struct Allowed {
 pub(super) struct Detail {
     pub tool: String,
     pub arguments: Value,
+    /// Whose data it is about, for a call on an account.
+    pub account: Option<String>,
+    /// The version it changes: a file's or an event's.
+    pub version: Option<String>,
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
 }
@@ -201,6 +207,8 @@ pub(super) enum CallState {
     Running,
     /// A runtime question used its allow.
     Questioned,
+    /// EVY ran it: an account tool runs once.
+    Served,
     /// The stream showed it end.
     Ended,
 }

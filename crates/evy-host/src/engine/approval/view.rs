@@ -8,9 +8,10 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
+use crate::engine::facts::accounts::Step;
 use crate::engine::facts::{self, Shown, asked_address};
 use crate::engine::grants::approval_kind;
-use crate::engine::policy::table::{Kind, Risk};
+use crate::engine::policy::table::{EffectKind, Kind, Risk};
 use crate::engine::policy::{Check, Operation};
 use crate::engine::texts::{QuestionText, TEXT};
 use crate::text::head;
@@ -89,6 +90,7 @@ fn wording(
             let named = vec![("runtime", runtime), ("tool", tool.to_owned())];
             (&text.questions.unknown_tool, named, Vec::new())
         }
+        (Shown::Account(step), kind) => account_wording(step, kind, op.effect().kind()),
         // A page names its subject and its site; the step itself is in the details.
         (Shown::Page { site, url }, kind) => (
             match kind {
@@ -134,6 +136,42 @@ fn wording(
             (template, vec![("subject", subject)], effect)
         }
     }
+}
+
+/// How a question about a step in an account is worded. It shows what the step does there, line by line.
+fn account_wording(
+    step: &Step,
+    kind: Kind,
+    effect: EffectKind,
+) -> (
+    &'static QuestionText,
+    Vec<(&'static str, String)>,
+    Vec<ApprovalFact>,
+) {
+    let text = &*TEXT;
+    let words = &text.account_steps[&step.action];
+    let account = [("account", step.holder.as_str())];
+    let lines = step.lines.iter().map(|(line, value)| ApprovalFact {
+        label: text.account_labels[line].clone(),
+        // A field given as empty is cleared.
+        value: if value.is_empty() {
+            text.empty_value.clone()
+        } else {
+            value.clone()
+        },
+    });
+    let question = match kind {
+        Kind::Access if effect == EffectKind::Edit => &text.questions.account_edit,
+        Kind::Access => &text.questions.account_access,
+        Kind::Action => &text.questions.account_action,
+    };
+    let values = vec![
+        ("data", words.data.clone()),
+        ("account", step.holder.clone()),
+        ("step", fill(&words.step, &account)),
+        ("saved", fill(&words.saved, &account)),
+    ];
+    (question, values, lines.collect())
 }
 
 /// The question about `op`, which `tool` asked to run and whose verified target is `shown`.

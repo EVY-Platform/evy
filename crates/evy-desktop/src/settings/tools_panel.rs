@@ -27,6 +27,7 @@ pub struct ToolsPanelSettings {
     pub updates: UpdateTexts,
     pub activities: ActivityTexts,
     pub actions: ActionTexts,
+    pub accounts: AccountTexts,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -73,6 +74,21 @@ pub struct ActionTexts {
     pub cancel: String,
 }
 
+/// The part about my Google accounts. Its Remove, Confirm and Cancel are those of [`ActionTexts`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountTexts {
+    pub title: String,
+    pub purpose: String,
+    /// This copy of EVY has no Google client.
+    pub not_set_up: String,
+    pub signed_out: String,
+    /// Google's page is open.
+    pub signing_in: String,
+    pub connect: String,
+    pub open_again: String,
+}
+
 impl ActionTexts {
     pub fn of(&self, action: ToolAction) -> &str {
         match action {
@@ -86,6 +102,7 @@ impl ActionTexts {
 impl ToolsPanelSettings {
     pub(super) fn validate(&self) -> Result<()> {
         let (updates, activities, actions) = (&self.updates, &self.activities, &self.actions);
+        let accounts = &self.accounts;
         let texts = [
             ("title", &self.title),
             ("check", &self.check),
@@ -104,6 +121,13 @@ impl ToolsPanelSettings {
             ("action remove", &actions.remove),
             ("action confirm remove", &actions.confirm_remove),
             ("action cancel", &actions.cancel),
+            ("accounts title", &accounts.title),
+            ("accounts purpose", &accounts.purpose),
+            ("accounts not set up", &accounts.not_set_up),
+            ("accounts signed out", &accounts.signed_out),
+            ("accounts signing in", &accounts.signing_in),
+            ("accounts connect", &accounts.connect),
+            ("accounts open again", &accounts.open_again),
         ];
         for (what, text) in texts {
             ensure!(!text.is_empty(), "the tools panel {what} text is empty");

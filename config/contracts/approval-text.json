@@ -27,6 +27,24 @@
       "explanation": "Nothing happens until I approve. Approving covers this one step.",
       "approve": "Allow this once"
     },
+    "account_access": {
+      "question": "Can EVY look at {data} in {account}?",
+      "explanation": "EVY wants to read this to carry on with my request. Approving lets it read this once.",
+      "approve": "Allow this read",
+      "remembers": "Reading {data} in {account}, and changing it where nobody else is involved"
+    },
+    "account_edit": {
+      "question": "Can EVY {step}?",
+      "explanation": "Nothing changes until I approve. Approving covers this one action, exactly as shown.",
+      "approve": "Allow",
+      "remembers": "Reading {data} in {account}, and changing it where nobody else is involved"
+    },
+    "account_action": {
+      "question": "Can EVY {step}?",
+      "explanation": "Nothing changes until I approve. Approving covers this one action, exactly as shown.",
+      "approve": "Allow",
+      "remembers": "{saved}"
+    },
     "overwrite": {
       "question": "Can EVY overwrite {file}?",
       "explanation": "This replaces the file that is already there. Approving covers this one overwrite of {file}.",
@@ -87,6 +105,59 @@
     "folder": "Folder",
     "file": "File",
     "step": "Step"
+  },
+  "account_labels": {
+    "account": "Account",
+    "calendar": "Calendar",
+    "to": "To",
+    "cc": "Cc",
+    "bcc": "Bcc",
+    "subject": "Subject",
+    "message": "Text",
+    "answers": "Reply to",
+    "emails": "Email",
+    "add": "Add labels",
+    "remove": "Remove labels",
+    "event": "Event",
+    "title": "Title",
+    "start": "Start",
+    "end": "End",
+    "location": "Place",
+    "description": "Description",
+    "guests": "Guests",
+    "emailed": "Emailed about it",
+    "organizer": "Organiser",
+    "answer": "My answer",
+    "note": "Note",
+    "search": "Search"
+  },
+  "empty_value": "(empty)",
+  "account_steps": {
+    "email_search": {"data": "my email", "step": "search my email in {account}", "saved": "Searching my email in {account}"},
+    "email_read": {"data": "my email", "step": "read this email in {account}", "saved": "Reading my email in {account}"},
+    "email_draft": {"data": "my email", "step": "save this draft in {account}", "saved": "Saving drafts in {account}"},
+    "email_send": {"data": "my email", "step": "send this email from {account}", "saved": "Sending email from {account} to anyone"},
+    "email_organize": {"data": "my email", "step": "change the labels of these emails in {account}", "saved": "Changing labels of my email in {account}"},
+    "email_trash": {"data": "my email", "step": "move these emails of {account} to the bin", "saved": "Deleting email in {account}"},
+    "calendar_list": {"data": "my calendars", "step": "list the calendars of {account}", "saved": "Listing the calendars of {account}"},
+    "calendar_events": {"data": "my calendar", "step": "look at the calendar of {account}", "saved": "Looking at the calendar of {account}"},
+    "calendar_create": {"data": "my calendar", "step": "add this event to the calendar of {account}", "saved": "Adding events to the calendar of {account}"},
+    "calendar_update": {"data": "my calendar", "step": "change this event of {account}", "saved": "Changing events of {account}"},
+    "calendar_delete": {"data": "my calendar", "step": "delete this event of {account}", "saved": "Deleting events of {account}"},
+    "calendar_respond": {"data": "my calendar", "step": "answer this invitation for {account}", "saved": "Answering invitations for {account}"},
+    "notes_search": {"data": "my notes", "step": "search my notes in {account}", "saved": "Searching my notes in {account}"},
+    "notes_read": {"data": "my notes", "step": "read this note in {account}", "saved": "Reading my notes in {account}"},
+    "notes_app_find": {"data": "my notes", "step": "look for a note in {account}", "saved": "Looking for notes in {account}"},
+    "notes_create": {"data": "my notes", "step": "create this note in {account}", "saved": "Creating notes in {account}"},
+    "notes_append": {"data": "my notes", "step": "add this to a note in {account}", "saved": "Adding to notes in {account}"}
+  },
+  "accounts": {
+    "connected": "{account} is connected. I can go on with what I asked.",
+    "not_connected": "EVY did not connect a Google account: {reason}.",
+    "still_at_google": "EVY removed {account}, but could not tell Google. I can end EVY's access at myaccount.google.com/connections.",
+    "opened": "Google's sign-in page is open in the owner's browser. Tell the owner to sign in there and then to ask again. Do not wait for it.",
+    "scheduled": "A scheduled task cannot connect an account. The owner connects one in EVY's Tools.",
+    "unchecked": "EVY did not allow this call, so it did not run."
   },
   "details": "{runtime} asked to use {tool}.",
   "subjects": {

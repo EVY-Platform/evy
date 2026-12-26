@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use super::accounts_state::Accounts;
 use super::data_folder::{self, Folder};
 use super::grants::PermissionStore;
 use super::health_state::Health;
@@ -529,6 +530,7 @@ fn open<T>(
             .map_err(&host)?;
     let (parts, extra) = make_parts(&config, &tool_server, &store).map_err(&host)?;
     let clock = parts.clock.clone();
+    let google = parts.google.clone();
     tool_server.keep_time(move || clock.now());
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
@@ -615,6 +617,7 @@ fn open<T>(
         context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
+        accounts: Accounts::new(google),
         health: Health::new(parts.checks, first_look),
         tool_server,
         tool_requests,

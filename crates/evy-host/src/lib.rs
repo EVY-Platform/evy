@@ -49,5 +49,6 @@ mod tests {
         LazyLock::force(&timing::PACKAGED);
         LazyLock::force(&limits::PACKAGED);
         LazyLock::force(&parts::PACKAGED);
+        LazyLock::force(&crate::tools::google::settings::GOOGLE);
     }
 }

@@ -1,0 +1,61 @@
+{
+  "client": null,
+  "endpoints": {
+    "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token": "https://oauth2.googleapis.com/token",
+    "revoke": "https://oauth2.googleapis.com/revoke",
+    "profile": "https://openidconnect.googleapis.com/v1/userinfo",
+    "gmail": "https://gmail.googleapis.com/gmail/v1/users/me/",
+    "calendar": "https://www.googleapis.com/calendar/v3/"
+  },
+  "scopes": [
+    "openid",
+    "email",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+  ],
+  "redirect": {
+    "bind": "127.0.0.1:0",
+    "path": "/google",
+    "done": "EVY is connected. You can close this page and go back to EVY.",
+    "failed": "EVY could not connect. Go back to EVY to see why."
+  },
+  "keychain": {
+    "service": "EVY Google accounts",
+    "entry": "accounts"
+  },
+  "notes_label": "Notes",
+  "timing": {
+    "connect_ms": 10000,
+    "request_ms": 25000,
+    "sign_in_ms": 600000,
+    "refresh_margin_ms": 60000,
+    "notes_app_ms": 25000
+  },
+  "limits": {
+    "results": 20,
+    "ids": 50,
+    "recipients": 50,
+    "text_bytes": 24000,
+    "response_bytes": 26214400,
+    "notes_found": 10,
+    "listed": 2000,
+    "error_bytes": 400
+  },
+  "notes_app": {
+    "program": "/usr/bin/osascript",
+    "arguments": [
+      "-l",
+      "JavaScript",
+      "-e"
+    ],
+    "account": "Apple Notes: {name}"
+  },
+  "kept_labels": [
+    "TRASH",
+    "SPAM",
+    "SENT",
+    "DRAFT"
+  ]
+}

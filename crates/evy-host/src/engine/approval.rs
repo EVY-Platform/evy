@@ -24,7 +24,7 @@ use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
 use super::intent::{Candidate, Failure, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
-use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
+use super::operations::{Authority, DispatchPermit, Event as Audit, Outcome, Verdict};
 use super::policy::{
     self, Basis, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
 };
@@ -531,6 +531,7 @@ impl Core {
             observed,
             pages,
             &self.approvals.page_subjects,
+            &self.accounts.google,
         );
         let no_command = matches!(rule, Some(ToolRule::Shell { .. }))
             && facts::command(rule, &request.arguments).is_none();
@@ -737,7 +738,7 @@ impl Core {
         deny(entry.reply, why);
         if let OpState::Committed(permit) = &entry.state {
             // It was recorded as dispatched, and never ran.
-            self.record_outcome(permit.operation(), false);
+            self.record_outcome(permit.operation(), &Outcome::Failed);
         }
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
@@ -909,8 +910,11 @@ impl Core {
                 staged: entry.staged,
                 rule,
                 state: CallState::Running,
+                unsure: false,
                 detail: Some(Detail {
                     tool: entry.tool,
+                    account: entry.op.account().map(str::to_owned),
+                    version: entry.op.target_version().map(str::to_owned),
                     arguments: entry.op.into_parameters(),
                     target: entry.target,
                 }),
@@ -948,16 +952,10 @@ impl Core {
         );
     }
 
-    /// Records the outcome the hook reported for the operation `operation`: whether it was
-    /// recorded.
-    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
-        let outcome = if completed {
-            super::operations::Outcome::Completed { provider_ref: None }
-        } else {
-            super::operations::Outcome::Failed
-        };
+    /// Records the outcome of the operation `operation`: whether it was recorded.
+    pub(super) fn record_outcome(&self, operation: &str, outcome: &Outcome) -> bool {
         let refusal =
-            match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
+            match (self.approvals.store).record_outcome(operation, outcome, self.clock.now_ms()) {
                 Ok(()) => return true,
                 Err(refusal) => refusal,
             };

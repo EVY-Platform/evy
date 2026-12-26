@@ -38,6 +38,64 @@ fn refers_to_kind(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>
             && target_words.is_subset(&name_words))
 }
 
+/// The addresses `target` gives in full.
+fn addresses(target: &str) -> impl Iterator<Item = &str> {
+    (target.split_whitespace())
+        // Not every mark: `_home@gmail.com` is another account than `home@gmail.com`.
+        .map(|word| word.trim_matches(|c| "\"'<>()[],;:.!?".contains(c)))
+        .filter(|word| word.contains('@'))
+}
+
+/// Whether a request's `target` names the account `address`: only in full, as another account may have
+/// the same words in its address. "Gmail" is not `home@gmail.com`.
+fn says_address(target: &str, address: &str) -> bool {
+    addresses(target).any(|word| word.eq_ignore_ascii_case(address))
+}
+
+/// Whose address a target gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// That of the account the operation is in, perhaps among others.
+    ThisAccount,
+    /// Only those of my other accounts.
+    OtherAccount,
+    /// Somebody's, such as the sender of an email.
+    Someone,
+}
+
+/// Whose address `target` gives, for an operation in an account.
+fn whose(op: &Operation, target: &str) -> Option<Whose> {
+    let account = op.account()?;
+    addresses(target).next()?;
+    let others = &op.resource().beside.accounts;
+    Some(if says_address(target, account) {
+        Whose::ThisAccount
+    } else if addresses(target).all(|one| others.iter().any(|o| o.eq_ignore_ascii_case(one))) {
+        Whose::OtherAccount
+    } else {
+        Whose::Someone
+    })
+}
+
+fn says_any(target: &BTreeSet<String>, names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| target.contains(&name.to_lowercase()))
+}
+
+/// Whether a request's `target` is about something else in my accounts, whatever else its words fit:
+/// "my email in work@gmail.com" is not in home@gmail.com, and "the calendar in home@gmail.com" is not
+/// the email there.
+fn elsewhere(op: &Operation, target: &str) -> bool {
+    let beside = &op.resource().beside;
+    let plain: Vec<&str> = (target.split_whitespace())
+        .filter(|word| !word.contains('@'))
+        .collect();
+    let plain = words(&plain.join(" "));
+    whose(op, target).is_some_and(|whose| whose != Whose::ThisAccount)
+        || (says_any(&plain, &beside.services) && !says_any(&plain, &beside.service))
+}
+
 /// Whether an exclusion's `target` shares a word with `name` that tells one resource from another:
 /// neither one of its `kind` nor one of the contract's undistinguishing words. "Pro licence" then
 /// means the page of "Sketchpad Pro". Only exclusions may match so loosely: a request would grant.
@@ -130,7 +188,8 @@ pub(crate) fn spent_in(candidates: &Candidates, spent: &[Candidate]) -> BTreeSet
 /// amend, edit or file a document also covers reading it, and an access request never covers an
 /// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
 /// or a condition on an action the host cannot check cover nothing. An exclusion or correction
-/// prohibits, also when its target only shares a distinguishing word with a vouched name, or
+/// prohibits, also when its target names someone the operation reaches, when it only shares a
+/// distinguishing word with a vouched name, or when it
 /// names only a sort of thing and no request asks for the same effect. A workspace file a hook asks
 /// about has a resolved path and no vouched name, so an exclusion prohibits it when the target is
 /// that exact relative path, absolute path or basename, and when the name might be that file. A
@@ -159,6 +218,8 @@ pub(crate) fn match_intent(
         (op.resource().names.iter()).any(|name| refers_to_kind(target, name, &kind))
     };
 
+    let beside = &op.resource().beside;
+
     for exclusion in &candidates.exclusions {
         let verb = means(&exclusion.operation);
         let target = words(&exclusion.target);
@@ -172,7 +233,20 @@ pub(crate) fn match_intent(
             && !op.resource().names.is_empty()
             && ((op.resource().names.iter()).any(|name| shares_a_name(&target, name, &kind))
                 || means_the_one_at_hand(&target, &kind, effect, &candidates.requests));
-        let named = this(&target) || alike || (target.is_empty() && verb.is_some());
+        let reached = (op.destination().identity())
+            .is_some_and(|all| all.split(", ").any(|one| refers_to(&target, one)));
+        let whose = whose(op, &exclusion.target);
+        if whose == Some(Whose::OtherAccount) && !reached {
+            // It may still mean what that account sent to this one.
+            coverage.mismatch = true;
+            continue;
+        }
+        let from_someone = whose == Some(Whose::Someone) && says_any(&target, &beside.service);
+        let named = this(&target)
+            || alike
+            || reached
+            || from_someone
+            || (target.is_empty() && verb.is_some());
         let file = excluded_file(op, &exclusion.target);
         if !named && file == Some(false) {
             // A different concrete file. Later exclusions can still name this one.
@@ -201,14 +275,26 @@ pub(crate) fn match_intent(
         let Some(effects) = means(&request.operation) else {
             continue;
         };
+        // An edit in an account needs no more than access, so asking to read there is not enough.
+        let access = op.account().is_none() || effect != EffectKind::Edit;
         let fits = effects.contains(&effect)
-            || (request.kind == Kind::Access && effects.contains(&rules.access_effect));
+            || (request.kind == Kind::Access && access && effects.contains(&rules.access_effect));
         // Amending, editing or filing the owner's document reads it: that covers access to the
         // document, never another action on it.
         let verb = request.operation.trim().to_lowercase();
-        let reads = request.kind == Kind::Action && rules.reading_verbs.contains(&verb);
+        let reads = request.kind == Kind::Action
+            && rules.reading_verbs.contains(&verb)
+            && (access || effects.contains(&effect));
         let target = words(&request.target);
-        if !(fits || reads) || !this(&target) {
+        let named = (op.resource().names.iter()).any(|name| {
+            let is_address = name.contains('@') && !name.contains(char::is_whitespace);
+            if is_address {
+                says_address(&request.target, name)
+            } else {
+                refers_to_kind(&target, name, &kind)
+            }
+        });
+        if !(fits || reads) || !named || elsewhere(op, &request.target) {
             continue;
         }
         if reads {

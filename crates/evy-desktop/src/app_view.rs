@@ -111,7 +111,10 @@ impl AppView {
         });
         let chat =
             cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
-        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), initial.tools.clone(), cx));
+        let tools = cx.new(|cx| {
+            let (tools, google) = (initial.tools.clone(), initial.google.clone());
+            ToolsPanel::new(commands.clone(), tools, google, cx)
+        });
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -272,6 +275,7 @@ impl AppView {
                 let line = line.clone();
                 self.debug.update(cx, |d, cx| d.push_log(line, cx));
             }
+            Event::OpenPage(page) => cx.open_url(page.as_str()),
             // A message can start a chat of its own.
             Event::StoreChanged | Event::TurnFinished { .. } | Event::MessageChanged(_) => {
                 self.sidebar.update(cx, Sidebar::reload);
@@ -291,7 +295,7 @@ impl AppView {
             s.set_asking(&snapshot, cx);
         });
         self.tools
-            .update(cx, |t, cx| t.set_tools(&snapshot.tools, cx));
+            .update(cx, |t, cx| t.set(&snapshot.tools, &snapshot.google, cx));
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
         self.chat

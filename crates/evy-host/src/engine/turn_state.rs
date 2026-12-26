@@ -6,6 +6,9 @@ use tokio::time::Instant;
 
 use crate::acp::PromptStream;
 
+/// What a tool call of another turn, or of one that ends, is told.
+pub(super) const TURN_GONE: &str = "The turn that requested this tool is no longer active.";
+
 /// A task off the loop that is cancelled when this is dropped: when the turn it works for is
 /// retired, including on early exits.
 pub(super) struct AbortOnDrop(pub(super) tokio::task::AbortHandle);

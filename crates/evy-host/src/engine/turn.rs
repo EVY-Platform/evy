@@ -72,6 +72,14 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// Whether it is replying and is the one a tool call of `runtime` was stamped with.
+    pub(super) fn asks(&self, runtime: RuntimeKind, generation: u64) -> bool {
+        self.runtime == runtime
+            && self.generation == generation
+            && !self.cancelling
+            && matches!(self.phase, TurnPhase::Streaming { .. })
+    }
+
     /// The session whose prompt is streaming.
     pub(super) fn streaming_session(&self) -> Option<&str> {
         match &self.phase {

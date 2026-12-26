@@ -1,0 +1,618 @@
+{
+  "tools": [
+    {
+      "name": "google_accounts",
+      "description": "List the Google accounts connected to EVY. Use it before any email, calendar or notes tool.",
+      "action": "accounts",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "google_connect",
+      "description": "Open Google's sign-in page in the owner's browser to connect an account. The owner finishes there. Do not wait: tell the owner to sign in, then to ask again.",
+      "action": "connect",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_search",
+      "description": "Search a Gmail mailbox. Returns the sender, subject, date and first words of each email. Notes are left out: use notes_search.",
+      "action": "email_search",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "query": {
+            "type": "string",
+            "description": "A Gmail search, e.g. 'is:unread newer_than:1d' or 'from:anna subject:invoice'."
+          },
+          "page": {
+            "type": "string",
+            "description": "The next_page of an earlier answer, for more results."
+          }
+        },
+        "required": [
+          "account",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_read",
+      "description": "Read one email in full.",
+      "action": "email_read",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "id": {
+            "type": "string",
+            "description": "Email id from email_search."
+          }
+        },
+        "required": [
+          "account",
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_draft",
+      "description": "Save a draft in Gmail without sending it.",
+      "action": "email_draft",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Subject, on one line."
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text."
+          },
+          "reply_to": {
+            "type": "string",
+            "description": "Id of the email this answers."
+          }
+        },
+        "required": [
+          "account",
+          "to",
+          "subject",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_send",
+      "description": "Send an email now. It cannot be taken back. Name every recipient, also when it is a reply.",
+      "action": "email_send",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses without a name, e.g. anna@example.com. At most 50 recipients in all."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Subject, on one line."
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text."
+          },
+          "reply_to": {
+            "type": "string",
+            "description": "Id of the email this answers."
+          }
+        },
+        "required": [
+          "account",
+          "to",
+          "subject",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_organize",
+      "description": "Add or remove labels of emails, at least one. Removing INBOX archives, removing UNREAD marks as read, adding STARRED stars. TRASH, SPAM, SENT, DRAFT and Notes cannot be changed. To delete, use email_trash.",
+      "action": "email_organize",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Email ids from email_search, 1 to 50."
+          },
+          "add": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels to add, by name."
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels to remove, by name."
+          }
+        },
+        "required": [
+          "account",
+          "ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "email_trash",
+      "description": "Move emails to the bin. Gmail deletes them after 30 days.",
+      "action": "email_trash",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Email ids from email_search, 1 to 50."
+          }
+        },
+        "required": [
+          "account",
+          "ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_list",
+      "description": "List the calendars of an account.",
+      "action": "calendar_list",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_events",
+      "description": "List the events of a calendar between two times, in order.",
+      "action": "calendar_events",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "calendar": {
+            "type": "string",
+            "description": "Calendar id from calendar_list. Omit it for the main calendar."
+          },
+          "from": {
+            "type": "string",
+            "description": "RFC 3339 with an offset."
+          },
+          "to": {
+            "type": "string",
+            "description": "RFC 3339 with an offset."
+          },
+          "query": {
+            "type": "string",
+            "description": "Only events with these words."
+          },
+          "page": {
+            "type": "string",
+            "description": "The next_page of an earlier answer, for more results."
+          }
+        },
+        "required": [
+          "account",
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_create",
+      "description": "Create an event. With guests, Google emails each of them an invitation.",
+      "action": "calendar_create",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "calendar": {
+            "type": "string",
+            "description": "Calendar id. Omit it for the main calendar."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title of the event."
+          },
+          "start": {
+            "type": "string",
+            "description": "Start. RFC 3339 with an offset, e.g. 2026-12-31T15:00:00+11:00, or a date YYYY-MM-DD for an all-day event."
+          },
+          "end": {
+            "type": "string",
+            "description": "End, in the same form as the start. The end date of an all-day event is the day after its last day."
+          },
+          "location": {
+            "type": "string",
+            "description": "Where it is."
+          },
+          "description": {
+            "type": "string",
+            "description": "Notes on the event."
+          },
+          "guests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare addresses to invite, without a name. At most 50."
+          }
+        },
+        "required": [
+          "account",
+          "title",
+          "start",
+          "end"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_update",
+      "description": "Change an event. Only the fields given change: give at least one of title, start, end, location and description, and start and end always together. Its guests see the change; Google emails them only when notify_guests is true.",
+      "action": "calendar_update",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "calendar": {
+            "type": "string",
+            "description": "Calendar id. Omit it for the main calendar."
+          },
+          "id": {
+            "type": "string",
+            "description": "Event id from calendar_events."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title of the event."
+          },
+          "start": {
+            "type": "string",
+            "description": "Start. RFC 3339 with an offset, e.g. 2026-12-31T15:00:00+11:00, or a date YYYY-MM-DD for an all-day event."
+          },
+          "end": {
+            "type": "string",
+            "description": "End, in the same form as the start. The end date of an all-day event is the day after its last day."
+          },
+          "location": {
+            "type": "string",
+            "description": "Where it is."
+          },
+          "description": {
+            "type": "string",
+            "description": "Notes on the event."
+          },
+          "notify_guests": {
+            "type": "boolean",
+            "description": "Email the guests about the change."
+          }
+        },
+        "required": [
+          "account",
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_delete",
+      "description": "Delete an event. It also disappears for its guests; Google emails them only when notify_guests is true.",
+      "action": "calendar_delete",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "calendar": {
+            "type": "string",
+            "description": "Calendar id. Omit it for the main calendar."
+          },
+          "id": {
+            "type": "string",
+            "description": "Event id from calendar_events."
+          },
+          "notify_guests": {
+            "type": "boolean",
+            "description": "Email the guests that it is cancelled."
+          }
+        },
+        "required": [
+          "account",
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_respond",
+      "description": "Answer an invitation. The organiser is told.",
+      "action": "calendar_respond",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "calendar": {
+            "type": "string",
+            "description": "Calendar id. Omit it for the main calendar."
+          },
+          "id": {
+            "type": "string",
+            "description": "Event id from calendar_events."
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "declined",
+              "tentative"
+            ]
+          }
+        },
+        "required": [
+          "account",
+          "id",
+          "answer"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "notes_search",
+      "description": "Search the Apple notes kept in a Gmail account.",
+      "action": "notes_search",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "query": {
+            "type": "string",
+            "description": "Words to look for. Omit it for the latest notes."
+          },
+          "page": {
+            "type": "string",
+            "description": "The next_page of an earlier answer, for more results."
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "notes_read",
+      "description": "Read one Apple note kept in a Gmail account.",
+      "action": "notes_read",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The connected Google account, as google_accounts lists it, e.g. me@gmail.com."
+          },
+          "id": {
+            "type": "string",
+            "description": "Note id from notes_search."
+          }
+        },
+        "required": [
+          "account",
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "notes_app_accounts",
+      "description": "List the accounts of Apple's Notes app on this Mac. Use it before writing a note.",
+      "action": "notes_app_accounts",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "mac_only": true
+    },
+    {
+      "name": "notes_app_find",
+      "description": "Find notes by title in Apple's Notes app on this Mac, to add to one.",
+      "action": "notes_app_find",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "notes_account": {
+            "type": "string",
+            "description": "The name of the account in Apple's Notes app, as notes_app_accounts lists it."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title, or a part of it."
+          }
+        },
+        "required": [
+          "notes_account",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "mac_only": true
+    },
+    {
+      "name": "notes_create",
+      "description": "Create a note in Apple's Notes app on this Mac.",
+      "action": "notes_create",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "notes_account": {
+            "type": "string",
+            "description": "The name of the account in Apple's Notes app, as notes_app_accounts lists it."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title."
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text."
+          }
+        },
+        "required": [
+          "notes_account",
+          "title",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "mac_only": true
+    },
+    {
+      "name": "notes_append",
+      "description": "Add text to the end of a note in Apple's Notes app on this Mac.",
+      "action": "notes_append",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "notes_account": {
+            "type": "string",
+            "description": "The name of the account in Apple's Notes app, as notes_app_accounts lists it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Note id from notes_app_find."
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text."
+          }
+        },
+        "required": [
+          "notes_account",
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "mac_only": true
+    }
+  ]
+}

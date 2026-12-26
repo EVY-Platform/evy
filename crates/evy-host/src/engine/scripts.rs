@@ -14,6 +14,7 @@ use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading}
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
+pub use crate::tools::google::scripts::ScriptedGoogle;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
 /// `oversized_request`: its request cannot be built; `not_loopback`: its model is not on this computer).
@@ -85,6 +86,13 @@ impl EngineParts {
     #[must_use]
     pub fn with_intent_script(mut self, script: IntentScript) -> Self {
         self.intent = Arc::new(Scripted(script));
+        self
+    }
+
+    /// Use the accounts of `google` instead of none, for tests.
+    #[must_use]
+    pub fn with_google_script(mut self, google: &ScriptedGoogle) -> Self {
+        self.google = google.service();
         self
     }
 

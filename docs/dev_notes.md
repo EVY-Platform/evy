@@ -52,6 +52,7 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 - **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update** or the next time it starts.
 - **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you.
 - **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
+- **Google accounts.** Below the tools are the accounts EVY uses for [email, calendar and notes](#google-accounts-and-apple-notes), with buttons to connect and remove one.
 
 ## Ollama on Linux
 
@@ -113,6 +114,39 @@ EVY's rules decide every step. Two helpers on this computer join them on every c
 - **What EVY can't see.** If the model can't tell what a page is about, or isn't ready, the step goes ahead and EVY records that it couldn't tell. The model only sees the address and title, which the site chooses, so a misleading one can hide a bank or password page. In Phase 1 EVY can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. **Stop** ends a browser step.
 
 **To turn commands off**, quit EVY, remove `"shell"` from both lists and restart with `cargo run -p evy-desktop`. Remove `"files"` the same way to turn files off. `"browser"` has to stay in both lists: EVY refuses to start without it. [Disabling native tools](architecture.html#permission-rollback) preserves saved grants and history.
+
+## Google accounts and Apple notes
+
+EVY can read, write and send email, use calendars, and read and write Apple's notes. Its own MCP server offers the tools to both runtimes ([`accounts.json`](../config/contracts/accounts.json)), and [`tools/google.rs`](../crates/evy-host/src/tools/google.rs) makes the calls to Google.
+
+**Connecting.** Press **Connect an account** in the Tools panel, or ask for it in a chat. Google's page opens in your browser. You can connect several accounts. EVY keeps the sign-ins in the macOS Keychain or the Linux Secret Service, never in a file. **Remove** deletes the sign-in here first, withdraws every permission saved for that account, then tells Google to end it.
+
+**EVY has no Google client yet**, so the packaged settings connect nothing ([`config/google.json`](../config/google.json), `client`). To try it from source:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the Gmail API and the Google Calendar API.
+2. On the consent screen choose **External**, add the scopes of `config/google.json` and add your accounts as test users.
+3. Create an OAuth client of the type **Desktop app**, download its JSON file and set `EVY_GOOGLE_CLIENT` to its path.
+
+While Google shows the app as in testing, a sign-in ends after 7 days and the account has to be connected again. Anyone can use the client only once Google has verified it. Reading Gmail is a restricted scope, so Google can ask for a security assessment too.
+
+**What EVY asks.** Every call names one account, and a saved permission is only for that account.
+
+| Step | Question |
+| --- | --- |
+| Read email, events or notes, change an event without guests in the main calendar, add to a note | Once for the account, and EVY can remember it |
+| Save a draft, label or archive email, add an event without guests to the main calendar, create a note | None |
+| Send an email | Each time, with the whole email, even when you asked for it. You can choose to remember it for the account |
+| Move email to the bin, delete an event, invite people, change an event with guests, or add or change one in another calendar than the main one | Each time |
+
+EVY cannot look up who a calendar is shared with. It takes the main one for yours alone, and any other for shared.
+
+An id counts only if EVY listed it since it started, so a question names the email, event or note from what Google said and not from what the model says.
+
+**One allowed call runs once.** The runtime calls EVY's MCP server with a token that commands on this computer can read. The token alone does nothing in an account: a tool runs only against a step the hook asked about and EVY allowed in this turn, with exactly the same arguments, and uses it up. Another program with the token could still make that one identical call before the runtime does.
+
+**When Google does not answer** a send or a change, EVY does not know whether it was made. It never repeats the call, records it as unknown and tells the model to look.
+
+**Apple's notes.** An iPhone or Mac that syncs notes with a Google account keeps them in Gmail under the label `Notes`. EVY reads them there. The email tools don't show them. Google's API can't change them, so EVY writes notes with the Mac's Notes app, through [`notes.js`](../config/google/notes.js). macOS asks once whether EVY may control Notes. There is no writing on Linux.
 
 ## Tests and checks
 

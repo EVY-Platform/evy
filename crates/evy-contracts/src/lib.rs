@@ -11,6 +11,7 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod accounts;
 pub mod installs;
 pub mod messages;
 pub mod os;
@@ -296,30 +297,33 @@ impl ToolAction {
 impl McpContract {
     fn validate(&self) -> Result<()> {
         ensure!(!self.protocols.is_empty(), "no MCP protocol versions");
-        let mut names = BTreeSet::new();
-        let mut actions = BTreeSet::new();
-        for tool in &self.tools {
-            ensure!(
-                names.insert(&tool.name),
-                "tool {} is declared twice",
-                tool.name
-            );
-            ensure!(
-                actions.insert(tool.action),
-                "{:?} is bound to more than one tool",
-                tool.action
-            );
-            ensure!(
-                tool.input_schema.is_object(),
-                "tool {} has no input schema",
-                tool.name
-            );
-        }
-        for action in ToolAction::ALL {
-            ensure!(actions.contains(&action), "no tool is bound to {action:?}");
-        }
-        Ok(())
+        let tools = self.tools.iter();
+        each_bound_once(
+            tools.map(|tool| (tool.name.as_str(), tool.action, &tool.input_schema)),
+            &ToolAction::ALL,
+        )
     }
+}
+
+/// Checks the tools of a contract: each has a name of its own and an input schema, and every one of
+/// `actions` is bound to exactly one.
+fn each_bound_once<'a, A: Copy + Ord + std::fmt::Debug>(
+    tools: impl Iterator<Item = (&'a str, A, &'a serde_json::Value)>,
+    actions: &[A],
+) -> Result<()> {
+    let (mut names, mut bound) = (BTreeSet::new(), BTreeSet::new());
+    for (name, action, input_schema) in tools {
+        ensure!(names.insert(name), "tool {name} is declared twice");
+        ensure!(
+            bound.insert(action),
+            "{action:?} is bound to more than one tool"
+        );
+        ensure!(input_schema.is_object(), "tool {name} has no input schema");
+    }
+    for action in actions {
+        ensure!(bound.contains(action), "no tool is bound to {action:?}");
+    }
+    Ok(())
 }
 
 /// `config/contracts/preflight.json`: the private route a managed runtime's hook calls before a
@@ -438,6 +442,12 @@ wire_enum! {
         /// A path the runtime and the file system resolve to different files.
         AmbiguousPath => "ambiguous_path",
         StoreUnavailable => "store_unavailable",
+        /// Arguments an account tool cannot be run with.
+        BadArguments => "bad_arguments",
+        /// An account that is not connected.
+        UnknownAccount => "unknown_account",
+        /// An id no earlier step listed, so EVY could not say what the step is about.
+        NotListed => "not_listed",
     }
 }
 
@@ -752,6 +762,7 @@ mod tests {
         LazyLock::force(&STORAGE);
         LazyLock::force(&PI_SESSION);
         LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&accounts::ACCOUNTS);
         LazyLock::force(&parts::REPAIR_TEXT);
         LazyLock::force(&runtime_names::RUNTIMES);
         LazyLock::force(&schedule::SCHEDULES);
