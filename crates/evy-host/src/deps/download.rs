@@ -1,9 +1,10 @@
 //! What a tool's makers serve: a download to a file, a short text, or where an address leads. Each is
 //! bounded in time and size.
 
+use std::fmt;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, ensure};
 use data_encoding::HEXLOWER;
 use reqwest::header::LOCATION;
 use reqwest::redirect::Policy;
@@ -21,6 +22,18 @@ pub(crate) enum Transport {
     #[cfg(test)]
     Plain,
 }
+
+/// A download that did not get through, in its own words.
+#[derive(Debug)]
+pub(super) struct Unreached(String);
+
+impl fmt::Display for Unreached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreached {}
 
 /// Returns the SHA-256 of what arrived. `transport` counts for the address and every redirect.
 pub(super) async fn fetch(
@@ -106,7 +119,7 @@ fn client(transport: Transport, settings: &InstallSettings, redirects: Policy) -
 async fn ask(client: &Client, name: &str, url: &str) -> Result<Response> {
     (client.get(url).send().await)
         .and_then(Response::error_for_status)
-        .with_context(|| format!("downloading {name} from {url}"))
+        .with_context(|| Unreached(format!("downloading {name} from {url}")))
 }
 
 async fn in_time<T>(
@@ -116,7 +129,7 @@ async fn in_time<T>(
 ) -> Result<T> {
     let limit = settings.step_timeout;
     let ended = tokio::time::timeout(limit, download).await;
-    ended.map_err(|_elapsed| anyhow!("downloading {name} took longer than {limit:?}"))?
+    ended.map_err(|_elapsed| Unreached(format!("downloading {name} took longer than {limit:?}")))?
 }
 
 /// An answer that is read until it is larger than allowed.
@@ -145,7 +158,9 @@ impl<'a> Body<'a> {
     async fn next(&mut self) -> Result<Option<Vec<u8>>> {
         let Body { name, url, .. } = self;
         let chunk = self.response.chunk().await;
-        let Some(chunk) = chunk.with_context(|| format!("downloading {name} from {url}"))? else {
+        let Some(chunk) =
+            chunk.with_context(|| Unreached(format!("downloading {name} from {url}")))?
+        else {
             return Ok(None);
         };
         if let Some(left) = &mut self.left {

@@ -31,6 +31,7 @@ use evy_contracts::{PREFLIGHT, Verb};
 use evy_host::acp::AcpConnection;
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{HostConfig, ModelSettings};
+use evy_host::deps::InstallHolds;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
@@ -172,6 +173,10 @@ impl RuntimeAdapter for Hooked {
 
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.inner.write_model(model)
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.inner.install_holds()
     }
 
     fn programs(&self) -> Vec<Resolved> {

@@ -1,17 +1,21 @@
 //! Looks for a tool and installs it, around any [`Provider`]. After a failed install no other is tried
-//! for a wait that grows with each, or until EVY starts again when I closed the password prompt.
+//! for a wait that grows with each, or until I say so when it was my decision ([`InstallHolds`]).
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_contracts::{embedded, fill};
 use serde::Deserialize;
 use tokio::time::Instant;
 
+use super::download::Unreached;
 use super::elevate::Refused;
 use super::progress::ProgressSink;
 use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved};
@@ -77,7 +81,10 @@ pub(crate) struct Messages {
     failed: String,
     /// `{minutes}` until the next attempt.
     retried: String,
+    /// It waits for me.
     stopped: String,
+    /// The reason of an install that I stopped.
+    pub(crate) by_me: String,
 }
 
 /// `{tool}` could not be updated for `{reason}`: one for each [`AfterFailure`].
@@ -120,19 +127,99 @@ impl FailedUpdate {
 /// The installs of one tool.
 #[derive(Clone, Debug)]
 pub(crate) struct Installs {
+    /// Its name in `config/dependencies.json`.
+    tool: String,
     /// The name messages use.
     label: String,
     provider: Arc<dyn Provider>,
     backoff: Backoff,
-    pause: Option<Pause>,
+    holds: InstallHolds,
 }
 
-/// After a failed install, until when no other is tried (`None`: until EVY starts again), and what
-/// I am told meanwhile.
+/// The tools that nothing installs, each with why. Its clones are one: whoever installs for a
+/// part, on whatever task, sees the hold that the engine sets or clears.
+#[derive(Clone, Debug, Default)]
+pub struct InstallHolds(Arc<Mutex<BTreeMap<String, Pause>>>);
+
+/// No install is tried after a failed one or a stop of mine.
 #[derive(Clone, Debug)]
 struct Pause {
-    until: Option<Instant>,
-    message: String,
+    since: Instant,
+    /// `None`: until I say so.
+    wait: Option<Duration>,
+    /// `None`: an ordinary failure.
+    reason: Option<HoldReason>,
+    /// Why, in a sentence without its full stop.
+    why: String,
+}
+
+impl InstallHolds {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Pause>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Nothing installs `tool` until [`Self::clear_hold`].
+    pub fn hold(&self, tool: &str, reason: HoldReason) {
+        let pause = Pause {
+            since: Instant::now(),
+            wait: None,
+            why: said(&reason),
+            reason: Some(reason),
+        };
+        self.lock().insert(tool.to_owned(), pause);
+    }
+
+    /// Lets `tool` be installed again, unless it is held for something else than `expected` by now.
+    /// `None` stands for an ordinary failure. Whether nothing holds it any more.
+    pub fn clear_hold(&self, tool: &str, expected: Option<&HoldReason>) -> bool {
+        let mut holds = self.lock();
+        let other = (holds.get(tool)).is_some_and(|pause| pause.reason.as_ref() != expected);
+        if !other {
+            holds.remove(tool);
+        }
+        !other
+    }
+
+    /// The tools that only I can let go on, with why.
+    pub fn lasting(&self) -> Vec<(String, HoldReason)> {
+        let holds = self.lock();
+        let lasting = holds.iter().filter_map(|(tool, pause)| {
+            let reason = pause.reason.clone().filter(HoldReason::lasts)?;
+            Some((tool.clone(), reason))
+        });
+        lasting.collect()
+    }
+
+    /// Why `tool` is held, for whatever reason. The outer `None`: it is not.
+    pub fn reason(&self, tool: &str) -> Option<Option<HoldReason>> {
+        self.lock().get(tool).map(|pause| pause.reason.clone())
+    }
+}
+
+/// Why nothing more is tried after `error`. `None`: it is an ordinary failure.
+pub(super) fn held_by(error: &anyhow::Error) -> Option<HoldReason> {
+    if error.is::<Unreached>() {
+        return Some(HoldReason::Network);
+    }
+    Some(match error.downcast_ref()? {
+        Refused::Closed => HoldReason::ClosedPrompt,
+        Refused::Unavailable { command } => HoldReason::NoAdministrator {
+            command: command.clone(),
+        },
+    })
+}
+
+/// `reason` as an installer that met it says it.
+fn said(reason: &HoldReason) -> String {
+    match reason {
+        HoldReason::Stopped => MESSAGES.by_me.clone(),
+        HoldReason::ClosedPrompt => Refused::Closed.to_string(),
+        HoldReason::NoAdministrator { command } => {
+            let command = command.clone();
+            Refused::Unavailable { command }.to_string()
+        }
+        HoldReason::Network => REPAIR_TEXT.reasons.no_network.clone(),
+    }
 }
 
 /// Whether the tool is there.
@@ -209,12 +296,15 @@ impl InstallLock {
 }
 
 impl Installs {
+    /// `tool` by its name in `config/dependencies.json`, and as messages name it.
     pub(crate) fn new(
-        label: &str,
+        (tool, label): (&str, &str),
         provider: Arc<dyn Provider>,
         settings: &InstallSettings,
+        holds: &InstallHolds,
     ) -> Installs {
         Installs {
+            tool: tool.to_owned(),
             label: label.to_owned(),
             provider,
             backoff: Backoff::new(
@@ -222,7 +312,7 @@ impl Installs {
                 settings.retry_max,
                 settings.retry_multiplier,
             ),
-            pause: None,
+            holds: holds.clone(),
         }
     }
 
@@ -233,9 +323,10 @@ impl Installs {
             self.release();
             return Ok(Look::Found(found));
         }
-        Ok(match &self.pause {
-            Some(pause) if pause.until.is_none_or(|until| Instant::now() < until) => {
-                Look::Held(pause.message.clone())
+        let pause = self.holds.lock().get(&self.tool).cloned();
+        Ok(match pause {
+            Some(pause) if pause.wait.is_none_or(|wait| pause.since.elapsed() < wait) => {
+                Look::Held(self.told(&pause))
             }
             _ => Look::Missing,
         })
@@ -278,29 +369,36 @@ impl Installs {
     }
 
     fn release(&mut self) {
-        self.pause = None;
+        self.holds.lock().remove(&self.tool);
         self.backoff.reset();
     }
 
     fn hold(&mut self, error: &anyhow::Error) -> String {
-        let messages = &*MESSAGES;
-        let (until, next) = if let Some(Refused::Closed) = error.downcast_ref() {
-            (None, messages.stopped.clone())
-        } else {
-            let wait = self.backoff.next();
-            let next = fill(&messages.retried, &[("minutes", &minutes(wait))]);
-            (Some(Instant::now() + wait), next)
+        let reason = held_by(error);
+        let waits = !reason.as_ref().is_some_and(HoldReason::lasts);
+        let pause = Pause {
+            since: Instant::now(),
+            wait: waits.then(|| self.backoff.next()),
+            reason,
+            why: error.to_string(),
         };
-        let reason = error.to_string();
-        let message = fill(
-            &messages.failed,
-            &[("tool", &self.label), ("reason", &reason), ("next", &next)],
-        );
-        self.pause = Some(Pause {
-            until,
-            message: message.clone(),
-        });
+        let message = self.told(&pause);
+        self.holds.lock().insert(self.tool.clone(), pause);
         message
+    }
+
+    /// What I am told while `pause` lasts.
+    fn told(&self, pause: &Pause) -> String {
+        let next = pause.wait.map_or_else(
+            || MESSAGES.stopped.clone(),
+            |wait| fill(&MESSAGES.retried, &[("minutes", &minutes(wait))]),
+        );
+        let values = [
+            ("tool", self.label.as_str()),
+            ("reason", &pause.why),
+            ("next", &next),
+        ];
+        fill(&MESSAGES.failed, &values)
     }
 }
 
@@ -314,7 +412,7 @@ fn minutes(wait: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anyhow::{Result, bail};
     use async_trait::async_trait;
@@ -347,6 +445,86 @@ mod tests {
         }
     }
 
+    /// Every install is refused by a password prompt that I close.
+    #[derive(Debug, Default)]
+    struct Refusing(AtomicUsize);
+
+    #[async_trait]
+    impl Provider for Refusing {
+        async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            Ok(None)
+        }
+
+        async fn observe(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            Ok(None)
+        }
+
+        async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(anyhow::Error::new(Refused::Closed).context("installing it"))
+        }
+
+        async fn condemn(&self, _program: &Resolved) -> Result<()> {
+            bail!("nothing is condemned here")
+        }
+    }
+
+    fn refusing(holds: &InstallHolds) -> Installs {
+        let settings = *Settings::defaults().install();
+        let provider = Arc::new(Refusing::default());
+        Installs::new(("tool", "The tool"), provider, &settings, holds)
+    }
+
+    async fn is_held(installs: &mut Installs) -> bool {
+        matches!(installs.look(&[]).await.unwrap(), Look::Held(_))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_prompt_holds_until_it_is_cleared() {
+        let holds = InstallHolds::default();
+        let mut installs = refusing(&holds);
+        let told = failed(&mut installs).await;
+        assert!(told.ends_with(&MESSAGES.stopped), "{told}");
+        tokio::time::advance(Settings::defaults().install().retry_max * 100).await;
+        // A worker runs a clone of it.
+        let mut worker = installs.clone();
+        assert!(is_held(&mut installs).await && is_held(&mut worker).await);
+        let closed = HoldReason::ClosedPrompt;
+        assert_eq!(holds.lasting(), [("tool".to_owned(), closed.clone())]);
+        assert!(holds.clear_hold("tool", Some(&closed)));
+        assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
+        assert_eq!(worker.look(&[]).await.unwrap(), Look::Missing);
+        // As one that was read from the file at the start of EVY.
+        holds.hold("tool", closed);
+        assert_eq!(
+            installs.look(&[]).await.unwrap(),
+            Look::Held(told_of_closed())
+        );
+    }
+
+    fn told_of_closed() -> String {
+        let reason = Refused::Closed.to_string();
+        let values = [
+            ("tool", "The tool"),
+            ("reason", &reason),
+            ("next", &MESSAGES.stopped),
+        ];
+        fill(&MESSAGES.failed, &values)
+    }
+
+    #[tokio::test]
+    async fn clear_hold_leaves_a_hold_of_another_reason() {
+        let holds = InstallHolds::default();
+        let mut installs = refusing(&holds);
+        failed(&mut installs).await;
+        let network = HoldReason::Network;
+        for other in [None, Some(&HoldReason::Stopped), Some(&network)] {
+            assert!(!holds.clear_hold("tool", other), "{other:?}");
+        }
+        assert!(holds.clear_hold("another", None), "nothing holds it");
+        assert!(is_held(&mut installs).await);
+    }
+
     async fn failed(installs: &mut Installs) -> String {
         let failed = installs.install(&[], &ProgressSink::discard()).await;
         failed.unwrap_err().message
@@ -356,7 +534,9 @@ mod tests {
     async fn each_failed_install_waits_longer_until_the_tool_is_found() {
         let settings = *Settings::defaults().install();
         let provider = Arc::new(Failing::default());
-        let mut installs = Installs::new("The tool", provider.clone(), &settings);
+        let holds = InstallHolds::default();
+        let names = ("tool", "The tool");
+        let mut installs = Installs::new(names, provider.clone(), &settings, &holds);
         let told = |wait| {
             let minutes = minutes(wait);
             format!("The tool could not be installed: it broke. EVY can try again in {minutes}.")

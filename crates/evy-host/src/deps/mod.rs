@@ -27,6 +27,7 @@ use serde::Deserialize;
 use crate::config::HostConfig;
 use crate::config::environment::names_a_program;
 use environment::HostEnvironment;
+pub use installs::InstallHolds;
 use installs::InstallLock;
 use system::{Place, SystemSpec, SystemTool};
 

@@ -31,6 +31,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::api::{ModelState, ModelStatus, StartFailure};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
+use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::installs::Installs;
 use crate::deps::provider::Resolved;
@@ -54,6 +55,9 @@ pub trait ModelManager: Send + Sync {
 
     /// Current status; changes are published on every state transition and `/api/ps` poll.
     fn status(&self) -> watch::Receiver<ModelStatus>;
+
+    /// The tools it does not install, whatever is missing.
+    fn install_holds(&self) -> InstallHolds;
 
     /// Stop background polling. Never stops Ollama.
     async fn shutdown(&self);
@@ -149,9 +153,11 @@ impl ServerTool {
         let provider =
             Arc::new(registry.system_tool(name, config, owner, ollama.install_values())?);
         let settings = config.settings.install();
+        let holds = InstallHolds::default();
         Ok(ServerTool {
             name,
-            installs: Installs::new(registry.label(name)?, provider, settings),
+            installs: Installs::new((name, registry.label(name)?), provider, settings, &holds),
+            holds,
             lock: registry.install_lock(config, owner)?,
             store,
             failures: Arc::default(),
@@ -252,6 +258,10 @@ impl ModelManager for OllamaManager {
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
         self.tx.subscribe()
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.tool.holds.clone()
     }
 
     async fn shutdown(&self) {
@@ -890,6 +900,7 @@ pub struct NoopModelManager {
     starts: AtomicUsize,
     steps: Mutex<Vec<ModelStep>>,
     failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
+    holds: InstallHolds,
 }
 
 impl NoopModelManager {
@@ -909,6 +920,7 @@ impl NoopModelManager {
             starts: AtomicUsize::new(0),
             steps: Mutex::default(),
             failures: OnceLock::new(),
+            holds: InstallHolds::default(),
         }
     }
 
@@ -956,6 +968,10 @@ impl ModelManager for NoopModelManager {
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
         self.tx.subscribe()
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.holds.clone()
     }
 
     async fn shutdown(&self) {}

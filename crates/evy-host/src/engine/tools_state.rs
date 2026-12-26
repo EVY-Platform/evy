@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{fill, version};
 use tokio::time::Instant;
@@ -42,7 +43,7 @@ pub(super) struct Entry {
     /// What to tell me of anything that failed but an update, which `known` has, or a check.
     pub failure: Option<String>,
     pub check_failure: Option<String>,
-    /// I closed the password prompt of its update: EVY does not ask again by itself.
+    /// Its update needs a password that EVY did not get: it does not ask again by itself.
     pub declined: bool,
 }
 
@@ -444,7 +445,7 @@ impl Entry {
 
     /// The update to `latest` failed.
     pub(super) fn update_failed(&mut self, failed: &FailedChange, latest: &str) {
-        if failed.closed {
+        if failed.held.as_ref().is_some_and(HoldReason::lasts) {
             self.declined = true;
             self.failure = Some(failed.message.clone());
         } else {

@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 
 use crate::config::{HostConfig, InstallSettings};
 use crate::deps;
+use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::system::home;
@@ -41,6 +42,8 @@ pub(super) struct ToolPrograms {
     /// Made at the first use, whose error then says why there is none. Kept from then on, since it
     /// remembers how long to wait after a failed install.
     toolset: tokio::sync::Mutex<Option<Toolset>>,
+    /// The tools of the toolset that are not installed. Read and set while it installs, too.
+    holds: InstallHolds,
     found: Mutex<Programs>,
     /// The next start runs what [`Self::ensure`] just found.
     ensured: AtomicBool,
@@ -57,6 +60,7 @@ impl ToolPrograms {
             config: config.clone(),
             owner,
             toolset: tokio::sync::Mutex::new(None),
+            holds: InstallHolds::default(),
             found: Mutex::default(),
             ensured: AtomicBool::new(false),
         }
@@ -64,6 +68,10 @@ impl ToolPrograms {
 
     pub(super) fn owner(&self) -> &HostEnvironment {
         &self.owner
+    }
+
+    pub(super) fn holds(&self) -> &InstallHolds {
+        &self.holds
     }
 
     /// What the last look found. Empty before the first; without the tool itself after one that
@@ -155,7 +163,8 @@ impl ToolPrograms {
     fn made<'a>(&self, toolset: &'a mut Option<Toolset>) -> Result<&'a mut Toolset> {
         if toolset.is_none() {
             let registry = deps::registry()?;
-            let made = Toolset::for_host(registry, self.tool, &self.config, &self.owner)?;
+            let made =
+                Toolset::for_host(registry, self.tool, &self.config, &self.owner, &self.holds)?;
             *toolset = Some(made);
         }
         toolset.as_mut().context("the toolset was just made")

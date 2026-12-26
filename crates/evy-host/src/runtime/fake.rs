@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, ModelSettings, Settings};
+use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
@@ -191,6 +192,7 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    holds: InstallHolds,
     /// The next `prepare` installs the agent again.
     condemned: AtomicBool,
     knobs: Mutex<Knobs>,
@@ -218,6 +220,7 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
             features: FoundFeatures::new(kind),
@@ -596,6 +599,10 @@ impl RuntimeAdapter for FakeAdapter {
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.name_model(profiles::binding(self.kind, model));
         Ok(())
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.holds.clone()
     }
 
     fn programs(&self) -> Vec<Resolved> {

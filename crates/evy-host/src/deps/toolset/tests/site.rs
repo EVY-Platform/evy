@@ -18,6 +18,7 @@ use super::*;
 use crate::config::timing::millis;
 use crate::config::{Environment, Settings};
 use crate::deps::DEPENDENCIES_JSON;
+use crate::deps::InstallHolds;
 use crate::deps::download::Transport;
 use crate::deps::manager::ToolManager;
 use crate::deps::system::{SystemSpec, SystemTool};
@@ -325,13 +326,27 @@ impl Computer {
     /// `tool` for the host `config` is for.
     pub(super) fn toolset_of(&self, tool: &str, config: &HostConfig) -> Toolset {
         let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
-        Toolset::for_host(&self.registry, tool, config, &self.owner(&path)).unwrap()
+        Toolset::for_host(
+            &self.registry,
+            tool,
+            config,
+            &self.owner(&path),
+            &InstallHolds::default(),
+        )
+        .unwrap()
     }
 
     /// `tool` for an owner whose `PATH` is `folder` alone.
     pub(super) fn toolset_on(&self, tool: &str, folder: &Path) -> Toolset {
         let owner = self.owner(folder.to_str().unwrap());
-        Toolset::for_host(&self.registry, tool, &self.config, &owner).unwrap()
+        Toolset::for_host(
+            &self.registry,
+            tool,
+            &self.config,
+            &owner,
+            &InstallHolds::default(),
+        )
+        .unwrap()
     }
 
     /// The owner's environment. Its home is another folder than the computer's own.

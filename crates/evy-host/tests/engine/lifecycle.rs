@@ -5,6 +5,7 @@ use evy_contracts::ACP;
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, Features};
 use evy_host::api::{Draft, ModelState, ModelStatus, StartRequest};
+use evy_host::deps::InstallHolds;
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::fake::agent_command;
@@ -750,6 +751,9 @@ async fn a_short_served_context_logs_a_warning_for_either_runtime() {
         fn report_to(&self, _failures: mpsc::UnboundedSender<StartFailure>) {}
         fn status(&self) -> watch::Receiver<ModelStatus> {
             self.0.subscribe()
+        }
+        fn install_holds(&self) -> InstallHolds {
+            InstallHolds::default()
         }
         async fn shutdown(&self) {}
         async fn pause(&self, _step: String) {}

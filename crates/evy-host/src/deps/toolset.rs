@@ -9,7 +9,9 @@ use evy_contracts::fill;
 
 use super::Registry;
 use super::environment::HostEnvironment;
-use super::installs::{FailedInstall, InstallLock, Installs, Look, MESSAGES, labelled};
+use super::installs::{
+    FailedInstall, InstallHolds, InstallLock, Installs, Look, MESSAGES, labelled,
+};
 use super::progress::ProgressSink;
 use super::provider::Resolved;
 use crate::config::HostConfig;
@@ -88,12 +90,13 @@ impl FromIterator<Resolved> for Programs {
 
 impl Toolset {
     /// `tool` as its official installer brings it, for the host `config` is for. `owner` is the
-    /// environment its commands take their allowed variables from.
+    /// environment its commands take their allowed variables from. `holds` says which are not installed.
     pub fn for_host(
         registry: &Registry,
         tool: &str,
         config: &HostConfig,
         owner: &HostEnvironment,
+        holds: &InstallHolds,
     ) -> Result<Toolset> {
         let members = (registry.needed_first(tool)?.into_iter())
             .map(|name| {
@@ -101,7 +104,12 @@ impl Toolset {
                 let provider = Arc::new(registry.system_tool(name, config, owner, Vec::new())?);
                 Ok(Member {
                     needs: registry.tool(name)?.needs.clone(),
-                    installs: Installs::new(&label, provider, config.settings.install()),
+                    installs: Installs::new(
+                        (name, &label),
+                        provider,
+                        config.settings.install(),
+                        holds,
+                    ),
                     label,
                 })
             })

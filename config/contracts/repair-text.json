@@ -10,6 +10,7 @@
     "agents_model": "its own model, {model}, does not work: {reason}",
     "session": "it did not open a chat: {error}",
     "left_running": "a process of the last launch is still running ({ids})",
+    "no_network": "it could not be downloaded",
     "not_stopped": "a process of the last launch may still be running ({error})"
   },
   "steps": {

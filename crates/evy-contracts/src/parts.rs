@@ -310,6 +310,8 @@ pub struct Reasons {
     pub session: String,
     /// `{ids}`: what a stop left running.
     pub left_running: String,
+    /// A download failed.
+    pub no_network: String,
     /// `{error}`: why a stop could not tell that all of the last launch ended.
     pub not_stopped: String,
 }
