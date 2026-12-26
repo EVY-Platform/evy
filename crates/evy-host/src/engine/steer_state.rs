@@ -4,7 +4,6 @@
 use evy_contracts::record::SteeringMessage;
 
 use super::turn_state::AbortOnDrop;
-use crate::api::WaitingPrompt;
 
 /// What may still steer one turn, and what did.
 #[derive(Default)]
@@ -25,8 +24,8 @@ struct Candidate {
 /// The message the agent was given and has not answered for.
 struct InFlight {
     message_id: String,
-    /// The message, once I took it back.
-    withdrawn: Option<WaitingPrompt>,
+    /// I took it back.
+    withdrawn: bool,
 }
 
 impl Steering {
@@ -62,24 +61,22 @@ impl Steering {
         let message_id = read.then(|| self.candidates.remove(0).message_id)?;
         self.in_flight = Some(InFlight {
             message_id: message_id.clone(),
-            withdrawn: None,
+            withdrawn: false,
         });
         Some(message_id)
     }
 
-    /// I took `prompt` back. One in flight is kept: the agent may have it, and its answer decides.
-    pub(super) fn withdraw(&mut self, prompt: WaitingPrompt) {
-        self.forget(&prompt.message_id);
-        if let Some(sent) = &mut self.in_flight
-            && sent.message_id == prompt.message_id
-        {
-            sent.withdrawn = Some(prompt);
-        }
+    /// I took the message `message_id` back. `true`: it is in flight. The agent may have it, and its
+    /// answer decides.
+    pub(super) fn withdraw(&mut self, message_id: &str) -> bool {
+        self.forget(message_id);
+        let sent = (self.in_flight.as_mut()).filter(|sent| sent.message_id == message_id);
+        sent.map(|sent| sent.withdrawn = true).is_some()
     }
 
-    /// Nothing is in flight any more. Returns the id of what was, and the message itself if I took
-    /// it back meanwhile.
-    pub(super) fn landed(&mut self) -> Option<(String, Option<WaitingPrompt>)> {
+    /// Nothing is in flight any more. Returns the id of what was, and whether I took it back
+    /// meanwhile.
+    pub(super) fn landed(&mut self) -> Option<(String, bool)> {
         let sent = self.in_flight.take()?;
         Some((sent.message_id, sent.withdrawn))
     }

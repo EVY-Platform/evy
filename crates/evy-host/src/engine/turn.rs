@@ -784,7 +784,10 @@ impl Core {
         if let Some(launched) = self.launched.as_mut() {
             launched.abandon_open();
         }
-        let turn = self.turn.take()?;
+        let mut turn = self.turn.take()?;
+        if let Some((message_id, true)) = turn.steering.landed() {
+            self.drop_withdrawn(&message_id);
+        }
         self.tool_server.publish(|stamp| stamp.turn = None);
         self.end_calls_of(turn.generation);
         let settled = self.waiting.settle(&turn.turn_id);

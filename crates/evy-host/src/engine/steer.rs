@@ -123,12 +123,19 @@ impl Core {
             Steered::Taken => {
                 let handed = self.waiting.hand(&message_id, &turn.turn_id);
                 let handed = self.line_saved(handed).flatten();
-                if let Some(prompt) = withdrawn.or(handed) {
+                if let Some(prompt) = handed {
                     self.join_turn(prompt);
                 }
             }
+            Steered::Refused if withdrawn => self.drop_withdrawn(&message_id),
             Steered::Refused => {}
         }
+    }
+
+    /// The message `message_id`, which I took back on its way to the agent, is in no turn.
+    pub(super) fn drop_withdrawn(&mut self, message_id: &str) {
+        let dropped = self.waiting.withdraw(message_id);
+        self.line_saved(dropped);
     }
 
     /// The running turn has the message: it leaves the line, and what I ask for is read again.

@@ -7,7 +7,7 @@
 //! `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`), and so are most scripted
 //! replies. The flags are documented on `Args`, and what the first word of a prompt makes it do on
 //! `evy_host::runtime::fake::FakeKeywords`. Files in the state directory hold a running agent:
-//! `FakeAdapter::hold_sessions` and `FakeAdapter::hold_turns` write them.
+//! `FakeAdapter::hold_sessions`, `hold_turns` and `hold_steers` write them.
 
 #![expect(
     clippy::unwrap_used,
@@ -327,6 +327,7 @@ impl Agent {
         } else if method == m.session_list {
             self.list_sessions(message)
         } else if method == m.session_steering && self.has(Feature::Steering) {
+            self.hold_steer().await;
             self.steer(self.args.steering.unwrap_or_default(), message)
         } else if method == m.session_close && self.has(Feature::SessionClose) {
             self.close_session(message)

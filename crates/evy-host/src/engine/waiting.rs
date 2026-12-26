@@ -48,18 +48,19 @@ impl Core {
     }
 
     pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
+        let turn = self.turn.as_mut();
+        if turn.is_some_and(|turn| turn.steering.withdraw(message_id)) {
+            self.waiting.leave(message_id);
+            let line = "message withdrawn on its way to the agent, which may still take it";
+            return self.log.info(Component::Engine, line);
+        }
         let withdrawn = self.waiting.withdraw(message_id);
         let Some(withdrawn) = self.line_saved(withdrawn) else {
             return;
         };
-        let line = if let Some(prompt) = withdrawn {
-            let line = format!("message withdrawn in {}", prompt.conversation_id);
-            if let Some(turn) = self.turn.as_mut() {
-                turn.steering.withdraw(prompt);
-            }
-            line
-        } else {
-            "message not withdrawn: it is not waiting".to_owned()
+        let line = match withdrawn {
+            Some(prompt) => format!("message withdrawn in {}", prompt.conversation_id),
+            None => "message not withdrawn: it is not waiting".to_owned(),
         };
         self.log.info(Component::Engine, line);
     }

@@ -20,8 +20,13 @@ use crate::api::WaitingPrompt;
 use crate::fresh::new_id;
 use crate::store::Store;
 
-/// A message in the line, with the turn that had it when the last run ended.
-type InLine = (WaitingPrompt, Option<String>);
+struct InLine {
+    prompt: WaitingPrompt,
+    /// The turn that had it when the last run ended.
+    turn_id: Option<String>,
+    /// I took it back on its way to the agent, whose answer decides what becomes of it.
+    leaving: bool,
+}
 
 /// What one turn starts with.
 pub(super) struct WaitingTask {
@@ -45,10 +50,15 @@ impl WaitingLine {
     /// The line the last run left. The messages of a turn that never ended are at the front.
     pub(super) fn open(store: Arc<Store>, limit: usize) -> Result<Self> {
         let prompts = store.restore_waiting();
-        let prompts = prompts.context("restoring the waiting messages")?.into();
+        let prompts = prompts.context("restoring the waiting messages")?;
+        let in_line = |(prompt, turn_id)| InLine {
+            prompt,
+            turn_id,
+            leaving: false,
+        };
         Ok(WaitingLine {
             store,
-            prompts,
+            prompts: prompts.into_iter().map(in_line).collect(),
             changed: true,
             limit,
         })
@@ -56,12 +66,16 @@ impl WaitingLine {
 
     /// Puts `prompt` at the end. `false`: the line is full. A task that starts again does not count.
     pub(super) fn add(&mut self, prompt: &WaitingPrompt) -> Result<bool> {
-        let waiting = (self.prompts.iter()).filter(|(_, turn_id)| turn_id.is_none());
+        let waiting = (self.prompts.iter()).filter(|m| m.turn_id.is_none());
         if waiting.count() >= self.limit {
             return Ok(false);
         }
         self.store.add_waiting(prompt)?;
-        self.prompts.push_back((prompt.clone(), None));
+        self.prompts.push_back(InLine {
+            prompt: prompt.clone(),
+            turn_id: None,
+            leaving: false,
+        });
         self.changed = true;
         Ok(true)
     }
@@ -75,6 +89,15 @@ impl WaitingLine {
         Ok(self.take(at))
     }
 
+    /// I took the message `message_id` back, and the agent may have it: the line does not show it, and
+    /// its row stays until [`Self::hand`] or [`Self::withdraw`].
+    pub(super) fn leave(&mut self, message_id: &str) {
+        if let Some(at) = self.position(message_id) {
+            self.prompts[at].leaving = true;
+            self.changed = true;
+        }
+    }
+
     /// Makes the message `message_id` part of the turn `turn_id`. `None`: it is not in the line.
     pub(super) fn hand(
         &mut self,
@@ -85,7 +108,7 @@ impl WaitingLine {
             return Ok(None);
         };
         // The row of a task that starts again has its id already.
-        if self.prompts[at].1.as_deref() != Some(turn_id) {
+        if self.prompts[at].turn_id.as_deref() != Some(turn_id) {
             self.store.hand_waiting(message_id, turn_id)?;
         }
         Ok(self.take(at))
@@ -106,44 +129,48 @@ impl WaitingLine {
     }
 
     fn position(&self, message_id: &str) -> Option<usize> {
-        (self.prompts.iter()).position(|(prompt, _)| prompt.message_id == message_id)
+        (self.prompts.iter()).position(|m| m.prompt.message_id == message_id)
     }
 
     fn take(&mut self, at: usize) -> Option<WaitingPrompt> {
         self.changed = true;
-        self.prompts.remove(at).map(|(prompt, _)| prompt)
+        self.prompts.remove(at).map(|m| m.prompt)
     }
 
     /// The task whose turn it is: the front message, with all that its last turn had when it is one
     /// that starts again.
     pub(super) fn front(&self) -> Option<WaitingTask> {
-        let (message, turn_id) = self.prompts.front()?;
+        let InLine {
+            prompt, turn_id, ..
+        } = self.prompts.front()?;
         let joined = (self.prompts.iter().skip(1))
-            .filter(|(_, other)| turn_id.is_some() && other == turn_id)
-            .map(|(prompt, _)| prompt.clone());
+            .filter(|m| turn_id.is_some() && m.turn_id == *turn_id)
+            .map(|m| m.prompt.clone());
         Some(WaitingTask {
             turn_id: turn_id.clone().unwrap_or_else(new_id),
-            message: message.clone(),
+            message: prompt.clone(),
             joined: joined.collect(),
         })
     }
 
     pub(super) fn first(&self) -> Option<&WaitingPrompt> {
-        self.prompts.front().map(|(prompt, _)| prompt)
+        self.prompts.front().map(|m| &m.prompt)
     }
 
     pub(super) fn get(&self, message_id: &str) -> Option<&WaitingPrompt> {
-        let (prompt, _) = self.prompts.get(self.position(message_id)?)?;
-        Some(prompt)
+        Some(&self.prompts.get(self.position(message_id)?)?.prompt)
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.prompts.is_empty()
     }
 
-    /// Every waiting message, the next one to run first, if that changed since the last call.
+    /// Every waiting message but one I took back, the next one to run first, if that changed since the
+    /// last call.
     pub(super) fn changed(&mut self) -> Option<Vec<WaitingPrompt>> {
-        let all = || (self.prompts.iter()).map(|(prompt, _)| prompt.clone());
-        std::mem::take(&mut self.changed).then(|| all().collect())
+        std::mem::take(&mut self.changed).then(|| {
+            let shown = self.prompts.iter().filter(|m| !m.leaving);
+            shown.map(|m| m.prompt.clone()).collect()
+        })
     }
 }

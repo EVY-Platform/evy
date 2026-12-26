@@ -87,6 +87,10 @@ pub fn check_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.check_hold_file)
 }
 
+pub fn steer_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.steer_hold_file)
+}
+
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.opens_file)
 }
@@ -363,6 +367,22 @@ impl FakeAdapter {
 
     pub fn release_check(&self) -> Result<()> {
         remove_if_present(&check_hold_path(&self.state_dir))
+    }
+
+    /// Keep every steering message unanswered until [`FakeAdapter::release_steers`].
+    pub fn hold_steers(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(steer_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    /// Whether the agent has a steering message that [`FakeAdapter::hold_steers`] keeps unanswered.
+    pub fn holds_a_steer(&self) -> bool {
+        std::fs::metadata(steer_hold_path(&self.state_dir)).is_ok_and(|file| file.len() > 0)
+    }
+
+    pub fn release_steers(&self) -> Result<()> {
+        remove_if_present(&steer_hold_path(&self.state_dir))
     }
 
     /// What agents started from now on do with a steering message.

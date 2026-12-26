@@ -1,5 +1,8 @@
 //! What the stores have of my messages when EVY stops part way, and what the next start makes of it.
 
+use evy_host::runtime::fake::FakeSteering;
+use evy_test_support::processes::kill;
+
 use super::*;
 
 /// The id of the turn that started last.
@@ -196,4 +199,90 @@ async fn only_text_evy_never_saved_comes_back_as_a_draft() {
     let waiting = host.snap().waiting;
     assert_eq!(waiting[0].text, FX.prompts.long);
     assert_eq!(waiting[1..], [waits]);
+}
+
+/// A Pi in the middle of a task, and a message I took back when it was on its way there. What the
+/// agent does with it is `steering`, once it may answer.
+async fn withdrawn_on_its_way(steering: FakeSteering) -> (HostFixture, Host, WaitingPrompt) {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.set_steering(steering);
+    pi.hold_turns().unwrap();
+    pi.hold_steers().unwrap();
+    let opts = Opts {
+        steer: reader("now").0,
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let sent = message(&chat, &FX.prompts.probe);
+    host.send_message(&sent);
+    waits::until("the message on its way", TIMING.timeout(), || {
+        pi.holds_a_steer()
+    })
+    .await;
+    host.send(Command::WithdrawWaiting {
+        message_id: sent.message_id.clone(),
+    });
+    host.wait_line(&[]).await;
+    let line = [(FX.prompts.long.clone(), true), saved(&sent, false)];
+    assert_eq!(saved_line(&fixture.dir), line);
+    (fixture, host, sent)
+}
+
+#[tokio::test]
+async fn a_withdrawn_message_the_agent_took_stays_with_its_task_after_a_crash() {
+    let (fixture, mut host, sent) = withdrawn_on_its_way(FakeSteering::Takes).await;
+    let id = turn_id(&host);
+    fixture.fakes.pi.release_steers().unwrap();
+    host.wait_event(|e| matches!(e, Event::PromptSteered { .. }))
+        .await;
+    let line = [(FX.prompts.long.clone(), true), saved(&sent, true)];
+    assert_eq!(saved_line(&fixture.dir), line);
+    host.kill().await;
+    drop(host);
+
+    fixture.fakes.pi.release_turns().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting[1..], std::slice::from_ref(&sent)[..]);
+    host.wait_started().await;
+    assert_eq!(turn_id(&host), id);
+    host.finish(&sent.conversation_id).await.ok();
+    let turns = host.saved_turns(&sent.conversation_id);
+    assert_eq!((turns.len(), &turns[0].steering[0].text), (1, &sent.text));
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn a_withdrawn_message_the_agent_refused_is_gone() {
+    let (fixture, mut host, sent) = withdrawn_on_its_way(FakeSteering::Refuses).await;
+    let pi = &fixture.fakes.pi;
+    pi.release_steers().unwrap();
+    waits::until("the row gone", TIMING.timeout(), || {
+        saved_line(&fixture.dir) == [(FX.prompts.long.clone(), true)]
+    })
+    .await;
+    pi.release_turns().unwrap();
+    host.finish(&sent.conversation_id).await.ok();
+    assert_eq!(saved_line(&fixture.dir), []);
+    assert_eq!(pi.prompted().len(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// The agent dies before it answers for the message.
+#[tokio::test]
+async fn a_withdrawn_message_is_gone_when_its_task_ends_without_an_answer() {
+    let (fixture, mut host, sent) = withdrawn_on_its_way(FakeSteering::Takes).await;
+    let pi = &fixture.fakes.pi;
+    kill(pi.agent_pid().unwrap());
+    let failed = host.finish(&sent.conversation_id).await;
+    assert!(failed.error.is_some(), "{failed:?}");
+    assert_eq!(saved_line(&fixture.dir), []);
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(pi.prompted().len(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
 }
