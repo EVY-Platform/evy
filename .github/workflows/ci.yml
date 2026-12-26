@@ -334,13 +334,6 @@ jobs:
           desktop: "false"
           tools: nextest
 
-      # The build and the restore below take about as long, and neither needs the other. This build's result
-      # is not read here: the last step waits for it, then builds what it did not, and fails if that fails.
-      - name: Start building the live tests
-        run: |
-          nohup cargo test --no-run --locked -p evy-host --test live_approvals --test live_browser \
-            > "$RUNNER_TEMP/live-smoke-build.log" 2>&1 &
-
       # After "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         uses: ./.github/actions/runtime-installs
