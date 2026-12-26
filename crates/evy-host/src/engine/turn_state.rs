@@ -79,6 +79,9 @@ pub(super) struct TaskLife {
     pub(super) carries_on: bool,
     /// The last step it asked for before it paused, by its place. 0: none.
     pub(super) earlier: i64,
+    /// Whether a question about a step of before the pause waits for my answer. `None`: to be read from the
+    /// stores, as a step, its outcome or an answer changed since.
+    pub(super) asked: Option<bool>,
     /// What waited for an answer when it paused, and so did not run.
     pub(super) not_started: Vec<String>,
     /// What each change it made with EVY's own tools before that was answered, by its digest, in order.

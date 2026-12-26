@@ -140,6 +140,7 @@ impl Core {
         let waiting = turn.approvals.waiting_steps();
         turn.life.not_started.extend(waiting);
         turn.life.carries_on = false;
+        turn.life.asked = None;
         self.retire_approvals(Denial::Paused, Code::Cancelled);
         if let Some(launched) = self.launched.as_mut() {
             launched.abandon_open();

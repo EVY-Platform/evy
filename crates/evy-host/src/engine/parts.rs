@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -175,6 +175,8 @@ pub struct EngineHooks {
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
+    /// How often the stores were read for what became of a task's steps.
+    pub step_reads: Arc<AtomicUsize>,
     /// A fix that a check of a step asks for.
     pub fix: Option<FixSeam>,
 }

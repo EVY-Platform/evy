@@ -176,6 +176,37 @@ async fn an_unsure_change_asks_repeat_or_skip_and_waits_as_long_as_i_need() {
     host.shutdown().await;
 }
 
+/// Everything that happens meanwhile leaves the stores alone, until I answer.
+#[tokio::test]
+async fn an_open_question_reads_the_stores_once() {
+    let opts = Opts::default();
+    let reads = opts.hooks.step_reads.clone();
+    let (_fixture, model, mut host) = breakable(opts).await;
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    assert!(allowed(&hook.check("write", call("workspace_write")).await));
+    let before = reads.load(Ordering::Relaxed);
+    host.break_for(&model, &chat).await;
+    model.works();
+    let question = host.unsure().await;
+    host.wait_snap("every part works", |s| s.blocked.is_none())
+        .await;
+    for _ in 0..3 {
+        let next = message(&new_id(), &FX.prompts.probe);
+        host.send_message(&next);
+        host.wait_line(&[&next]).await;
+        host.send(Command::WithdrawWaiting {
+            message_id: next.message_id,
+        });
+        host.wait_line(&[]).await;
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), before + 1);
+    host.send(answer(&question, "skip"));
+    host.went_on(&chat).await;
+    assert!(reads.load(Ordering::Relaxed) > before + 1);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 /// The question comes again each time: a page that needs my permission is not covered by the answer.
 #[tokio::test]
 async fn repeat_it_runs_the_step_once_with_fresh_checks() {

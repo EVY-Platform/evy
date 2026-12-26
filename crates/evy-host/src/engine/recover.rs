@@ -6,6 +6,8 @@
 //! agent then asks for again is matched with them by its tool and arguments ([`Core::done_or_skipped`]).
 //! A step asked for twice with no pause between is an ordinary one.
 
+use std::sync::atomic::Ordering;
+
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_contracts::{Denial, fill, wire_name};
@@ -27,6 +29,7 @@ impl Core {
     /// The steps of the task in hand and what became of each. `None`: a store failed, and EVY stops.
     fn steps_so_far(&self) -> Option<Vec<(TaskStep, Ended)>> {
         let turn = self.turn.as_ref()?;
+        self.hooks.step_reads.fetch_add(1, Ordering::Relaxed);
         let steps = match self.store.task_steps(&turn.turn_id) {
             Ok(steps) => steps,
             Err(e) => {
@@ -80,8 +83,12 @@ impl Core {
 
     /// Asks me about each change of the task that may have happened, unless it is asked already:
     /// whether one still waits for my answer. A scheduled run asks nothing: the step is skipped, and
-    /// its report says so. Every step so far is of before the pause from now on.
+    /// its report says so. Every step so far is of before the pause from now on. Called after every input,
+    /// it reads the stores only when what they say of the steps can have changed.
     pub(super) fn ask_unsure(&mut self) -> bool {
+        if let Some(waits) = self.turn.as_ref().and_then(|turn| turn.life.asked) {
+            return waits;
+        }
         let Some(steps) = self.steps_so_far() else {
             return true;
         };
@@ -115,10 +122,21 @@ impl Core {
                 ..Saying::notice(chat.clone(), operation.to_owned(), question)
             });
         }
+        if let Some(turn) = self.turn.as_mut() {
+            turn.life.asked = Some(waits);
+        }
         waits
     }
 
-    fn save_answer(&self, operation: &str, choice: &str) {
+    /// The stores have something new about the steps, for [`Self::ask_unsure`] to read.
+    fn steps_changed(&mut self) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.life.asked = None;
+        }
+    }
+
+    fn save_answer(&mut self, operation: &str, choice: &str) {
+        self.steps_changed();
         if let Err(e) = self.store.answer_operation(operation, choice) {
             self.store_failed(StoreName::Chat, &e);
         }
@@ -174,7 +192,12 @@ impl Core {
     }
 
     /// Records the outcome the hook reported for `operation`: whether it was recorded.
-    pub(super) fn record_outcome(&self, operation: &str, ended: evy_contracts::Outcome) -> bool {
+    pub(super) fn record_outcome(
+        &mut self,
+        operation: &str,
+        ended: evy_contracts::Outcome,
+    ) -> bool {
+        self.steps_changed();
         let outcome = Outcome::from(ended);
         let refusal =
             match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
