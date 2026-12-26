@@ -2,7 +2,9 @@
 //! other computer ran them, and none starts by itself.
 
 use evy_contracts::parts::REPAIR_TEXT;
+use evy_host::log::LogSink;
 use evy_host::model::NoopModelManager;
+use evy_host::sync::SyncService;
 
 use super::*;
 use crate::pausing::Model;
@@ -271,12 +273,29 @@ impl Pair {
         self.a.wait_snap("B is gone", gone).await;
     }
 
-    /// B starts again, and connects.
     async fn b_is_back(&mut self) {
-        let opts = dialing(&self.dir_a, breakable_opts(|_| {}).1);
-        self.b = Box::pin(restart(self, opts)).await;
         let here = |s: &HostSnapshot| s.peers[0].state == PeerState::Connected;
         self.a.wait_snap("B is back", here).await;
+    }
+
+    /// B connects again and makes no offer, as at the start of any session.
+    async fn b_only_connects(&mut self) -> SyncService {
+        lock_released(&self.dir_b, "B's lock").await;
+        let key = DataLayout::new(&self.dir_b).load_or_create_secret_key();
+        let opts = dialing(&self.dir_a, Opts::default());
+        let sync = SyncService::start(
+            key.unwrap(),
+            self.b.store.clone(),
+            opts.sync,
+            LogSink::discard(),
+        );
+        let sync = sync.await.unwrap();
+        for (id_a, addrs) in &opts.peer_addrs {
+            sync.add_static_addrs(id_a, addrs).unwrap();
+            sync.add_peer(id_a).unwrap();
+        }
+        self.b_is_back().await;
+        sync
     }
 
     async fn close(mut self) {
@@ -394,6 +413,8 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
     let unreached = fill(&texts.unreached.one, &values);
     assert!(question.text.ends_with(&unreached), "{}", question.text);
 
+    let opts = dialing(&pair.dir_a, breakable_opts(|_| {}).1);
+    pair.b = Box::pin(restart(&pair, opts)).await;
     pair.b_is_back().await;
     pair.a
         .wait_snap("the question is closed", |s| s.messages.is_empty())
@@ -422,11 +443,12 @@ async fn an_answer_waits_for_a_computer_that_connected_since_the_question() {
     schedule_for(&pair.a, Frequency::Once, first, first);
     pair.a.clock.advance(an_hour());
     let question = asked(&mut pair.a).await;
-    pair.b_is_back().await;
+    let b = pair.b_only_connects().await;
     pair.a.send(answer(&question, "run"));
     pair.a
         .wait_snap("the question is closed", |s| s.messages.is_empty())
         .await;
     assert_eq!(pair.a.store.runs().unwrap(), []);
-    pair.close().await;
+    b.shutdown().await;
+    pair.a.shutdown().await;
 }
