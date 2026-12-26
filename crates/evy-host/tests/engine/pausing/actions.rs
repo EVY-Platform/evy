@@ -58,10 +58,13 @@ async fn a_done_change_is_never_done_twice() {
     let hook = host.went_on(&chat).await;
     let again = hook.check("again", call("workspace_write")).await;
     assert!(denied(&again, reason("already_done")), "{again}");
-    // Nor after another pause, and another change is no repeat.
+    // Nor after another pause. The same file with other words in it is no repeat, nor is another tool.
     let hook = host.break_and_go_on(&model, &chat).await;
     let again = hook.check("again", call("workspace_write")).await;
     assert!(denied(&again, reason("already_done")), "{again}");
+    let mut reworded = call("workspace_write").clone();
+    reworded["arguments"]["content"] = json!(FX.prompts.probe);
+    hook.run("reworded", &reworded).await;
     hook.run("other", call("command")).await;
     let step = format!("- {}", written(&host));
     let told = told(&fixture, &mut host, &chat).await;

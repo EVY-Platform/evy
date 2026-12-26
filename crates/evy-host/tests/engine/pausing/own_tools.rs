@@ -30,18 +30,22 @@ async fn a_schedule_created_before_a_crash_is_not_created_twice() {
     let call = (tools.create.as_str(), weekly);
     let (mut host, first) = cut_after(&fixture, host, &chat, call).await;
     drop(model);
+    // The same tool asked for something else is another change.
+    let daily = FX.schedule_tools.daily.clone();
+    let other = host.call_tool(&tools.create, daily).await.unwrap();
+    assert_ne!(other["schedule"]["id"], first["schedule"]["id"]);
     // A model that repeats the call gets that answer again.
     for _ in 0..2 {
         let again = host.call_tool(&tools.create, weekly.clone()).await;
         assert_eq!(again.unwrap(), first);
     }
-    assert_eq!(host.store.schedules().unwrap().len(), 1);
+    assert_eq!(host.store.schedules().unwrap().len(), 2);
     // Another change is made, and so is the same one when the task means a second.
     let by_id = json!({"id": first["schedule"]["id"]});
     host.call_tool(&tools.pause, by_id).await.unwrap();
     let second = host.call_tool(&tools.create, weekly.clone()).await;
     assert_ne!(second.unwrap(), first);
-    assert_eq!(host.store.schedules().unwrap().len(), 2);
+    assert_eq!(host.store.schedules().unwrap().len(), 3);
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

@@ -556,8 +556,8 @@ async fn a_waiting_line_that_cannot_be_saved_shows_the_start_screen() {
 async fn a_turn_that_cannot_be_saved_stops_evy() {
     for waited in [false, true] {
         let (fixture, mut host, chat) = working(Opts::default()).await;
+        let next = message(&chat, &FX.prompts.long);
         if waited {
-            let next = message(&chat, &FX.prompts.long);
             host.send_message(&next);
             host.wait_line(&[&next]).await;
             assert!(host.stop(&chat).await.cancelled);
@@ -577,5 +577,7 @@ async fn a_turn_that_cannot_be_saved_stops_evy() {
         let waiting = host.snap().waiting;
         let texts: Vec<_> = waiting.iter().map(|prompt| &prompt.text).collect();
         assert_eq!(texts, [&FX.prompts.long]);
+        // The one I stopped said the same, and is not the one that comes back.
+        assert_eq!(waiting.contains(&next), waited);
     }
 }
