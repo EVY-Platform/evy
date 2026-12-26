@@ -10,11 +10,12 @@ use super::*;
 use crate::pausing::Model;
 use crate::peers::{dialing, synced_pair_of};
 
-/// A one-time schedule that comes due now on the clock of `host`, which was not moved before.
+/// A one-time schedule that came due a millisecond ago on the clock of `host`, which was not moved
+/// before. A host that is fixed within this very millisecond was still blocked when it came due.
 fn comes_due(host: &Host) -> Schedule {
     let (now, due_in) = (now_ms(), FX.scheduling.scheduled_tool_due_in_ms);
     let schedule = schedule_for(host, Frequency::Once, now, now + due_in);
-    host.pass_ms(due_in);
+    host.pass_ms(due_in + 1);
     schedule
 }
 
