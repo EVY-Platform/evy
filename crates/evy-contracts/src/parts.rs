@@ -72,8 +72,12 @@ pub struct Unchecked {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PausedTexts {
-    /// `{why}`: what does not work.
+    /// `{why}`: what does not work. It can work again while EVY runs.
     pub paused: String,
+    /// Only a new start of EVY helps the part called `{name}`.
+    pub until_restart: String,
+    /// The same, for a scheduled run.
+    pub run_until_restart: String,
     pub carries_on: String,
     /// It starts again from my message.
     pub again: String,

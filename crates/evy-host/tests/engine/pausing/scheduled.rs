@@ -66,6 +66,26 @@ async fn an_unclaimed_run_is_withdrawn_at_a_pause_and_records_no_decline() {
     host.shutdown().await;
 }
 
+/// Quitting ends the run, so nothing of it starts again.
+#[tokio::test]
+async fn a_run_paused_for_the_classifier_says_that_it_ends_when_evy_closes() {
+    let opts = Opts {
+        classifier: approval_models::failing_classifier(approval_models::NoScore::Failed).0,
+        ..Opts::default()
+    };
+    let (_fixture, _model, mut host) = breakable(opts).await;
+    let schedule = scheduled_turn(&mut host).await;
+    let chat = &schedule.conversation_id;
+    let hook = host.hook_for(chat).await;
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(denied(&reply, reason("paused")), "{reply}");
+    host.paused(chat).await;
+    let says = paused_until_restart(&REPAIR_TEXT.paused.run_until_restart);
+    assert_eq!(host.said_in(chat).await, [says]);
+    host.shutdown().await;
+    assert_eq!(runs_of(&host, &schedule), [RunState::Interrupted]);
+}
+
 /// A run on a breakable host whose agent was let click in my mail: its chat, its hook and the answer.
 async fn clicked() -> (HostFixture, Model, Host, String, Hook, Value) {
     let (fixture, model, mut host) = breakable(Opts::default()).await;

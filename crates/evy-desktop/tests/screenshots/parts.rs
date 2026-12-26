@@ -97,16 +97,39 @@ pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
 
 /// The model stopped working part way through a reply: the task waits, and EVY says why.
 fn paused(scene: &mut Scene) -> Result<()> {
+    let failed = broken(3, "it did not answer in time");
+    let why = troubles(std::slice::from_ref(&failed));
+    let text = fill(&REPAIR_TEXT.paused.paused, &[("why", &why)]);
+    paused_for(scene, failed, text)
+}
+
+/// The classifier failed, and only a new start of EVY helps.
+pub(super) fn scene_until_restart(scene: &mut Scene) -> Result<()> {
+    let reason = "the step checker failed twice (no answer in time). Start EVY again.";
+    let failed = broken(4, reason);
+    let text = fill(
+        &REPAIR_TEXT.paused.until_restart,
+        &[("name", &failed.title())],
+    );
+    paused_for(scene, failed, text)
+}
+
+/// The part at `at` of [`parts_getting_ready`], failed for `reason`.
+fn broken(at: usize, reason: &str) -> PartStatus {
+    PartStatus {
+        health: PartHealth::Failed {
+            reason: reason.into(),
+        },
+        step: None,
+        ..parts_getting_ready().swap_remove(at)
+    }
+}
+
+/// A task that waits for `failed` part way through its reply, and what EVY says of it.
+fn paused_for(scene: &mut Scene, failed: PartStatus, text: String) -> Result<()> {
     let chunks = ["I found two ferries on Saturday. Now I look at"];
     let prompt = "Book the earlier ferry for two";
     replying(scene, RuntimeKind::Pi, prompt, &chunks)?;
-    let reason = "it did not answer in time".to_owned();
-    let failed = PartStatus {
-        health: PartHealth::Failed { reason },
-        step: None,
-        ..parts_getting_ready().swap_remove(3)
-    };
-    let why = troubles(std::slice::from_ref(&failed));
     scene.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Ready;
         s.blocked = Some(Blocked::Failed {
@@ -115,7 +138,6 @@ fn paused(scene: &mut Scene) -> Result<()> {
         s.no_switch = Some(REPAIR_TEXT.no_switch.paused.clone());
         s.active_turn.as_mut().unwrap().stage = TurnStage::Paused;
     });
-    let text = fill(&REPAIR_TEXT.paused.paused, &[("why", &why)]);
     say(scene, said("paused", text, Vec::new()))
 }
 

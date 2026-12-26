@@ -27,6 +27,11 @@ fn paused_text(why: &str) -> String {
     fill(&REPAIR_TEXT.paused.paused, &[("why", why)])
 }
 
+/// What EVY says of a task that waits for the classifier, which only a new start of EVY brings back.
+pub(super) fn paused_until_restart(text: &str) -> String {
+    fill(text, &[("name", "The part that checks each step")])
+}
+
 /// The model of a host, which breaks and works again as a test says.
 pub(super) struct Model(Arc<NoopModelManager>);
 
@@ -132,19 +137,16 @@ impl Host {
     /// The task in `chat` is paused, and its chat names the parts that are not ready in `snap`.
     pub(super) async fn paused_for(&mut self, chat: &str, snap: &HostSnapshot) {
         self.paused(chat).await;
-        let not_ready: Vec<PartStatus> = (snap.parts.iter())
-            .filter(|part| part.trouble().is_some())
-            .cloned()
-            .collect();
-        let said = self.said_in(chat).await;
-        let (Some(last), Some(first)) = (said.last(), not_ready.first()) else {
-            panic!("{said:?}: {not_ready:?}");
-        };
+        let last = self.said_in(chat).await.pop().expect("EVY said why");
+        if let Some(Blocked::Failed { parts }) = &snap.blocked {
+            return assert_eq!(last, paused_text(&troubles(parts)));
+        }
+        // The other parts are checked at their own pace, so more of them can be named.
+        let first = snap.parts.iter().find_map(PartStatus::trouble).unwrap();
         assert!(
-            last.contains(&troubles(std::slice::from_ref(first))),
+            last.starts_with(&format!("EVY paused this task. {first}")),
             "{last}"
         );
-        assert!(last.starts_with("EVY paused this task."), "{last}");
     }
 
     /// No step was recorded as dispatched.
@@ -156,7 +158,7 @@ impl Host {
     }
 
     /// The score of a step failed for good: every call the task in `chat` `held` is refused, the task
-    /// waits for the part and says so, and nothing ran or was saved. `next` stays in line after Stop.
+    /// waits for EVY to start again and says so once, and nothing ran or was saved. `next` stays in line after Stop.
     pub(super) async fn paused_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -169,8 +171,10 @@ impl Host {
             assert!(denied(&reply, reason("paused")), "{reply}");
         }
         let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
-        let snap = self.wait_snap("the classifier failed", failed).await;
-        self.paused_for(chat, &snap).await;
+        self.wait_snap("the classifier failed", failed).await;
+        self.paused(chat).await;
+        let text = &REPAIR_TEXT.paused.until_restart;
+        assert_eq!(self.said_in(chat).await, [paused_until_restart(text)]);
         self.nothing_ran(fixture);
         assert!(self.stop(chat).await.cancelled);
         assert!(self.turn_ids(chat).is_empty());
