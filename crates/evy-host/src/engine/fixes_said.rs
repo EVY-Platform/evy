@@ -86,10 +86,10 @@ impl Core {
             }
         };
         let list = self.fixes.handlers.list(target);
-        let next = (self.fixes.mend(target)).and_then(|mend| list.get(mend.at).copied());
         let handler = kind.and_then(|kind| self.fixes.handlers.of(target, kind));
-        let goes_straight =
-            next == kind && matches!(handler, Some(FixHandler::Work(_) | FixHandler::Tool(_)));
+        let goes_straight = matches!(handler, Some(FixHandler::Work(_) | FixHandler::Tool(_)))
+            && (kind.zip(self.fixes.mend_mut(target)))
+                .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
         match *target {
             Target::Part(part) if !goes_straight => {
                 let op = self.prove(part);

@@ -15,18 +15,23 @@ use super::{Core, Exit};
 use crate::config::Component;
 use crate::deps::{self, InstallHolds, Purpose};
 
+/// What each part that is no agent runs from.
+const RUNS_FROM: [(PartId, Purpose); 2] = [
+    (PartId::Ollama, Purpose::ModelServer),
+    (PartId::Classifier, Purpose::StepChecker),
+];
+
 /// The tools of `config/dependencies.json` that `part` runs from.
 fn tools_of(part: PartId) -> Vec<&'static str> {
     let Ok(registry) = deps::registry() else {
         return Vec::new();
     };
-    let tools = match part.as_agent() {
-        Some(kind) => registry.run_by(kind),
-        None if part == PartId::Ollama => (registry.chosen(Purpose::ModelServer))
-            .map_or_else(|| Ok(Vec::new()), |server| registry.needed_first(server)),
-        None => Ok(Vec::new()),
-    };
-    tools.unwrap_or_default()
+    if let Some(kind) = part.as_agent() {
+        return registry.run_by(kind).unwrap_or_default();
+    }
+    let its = RUNS_FROM.iter().find(|(of, _)| *of == part);
+    let tool = its.and_then(|(_, purpose)| registry.chosen(*purpose));
+    tool.map_or_default(|tool| registry.needed_first(tool).unwrap_or_default())
 }
 
 impl Core {
@@ -47,7 +52,8 @@ impl Core {
         }
     }
 
-    /// Those who install `tool`, each with its own holds. None for what is no tool.
+    /// Those who install `tool` by themselves, each with its own holds. What only a fix or the start of the
+    /// classifier installs has none: both read `local.json`.
     fn holders(&self, tool: &str) -> Vec<InstallHolds> {
         let mut holders: Vec<InstallHolds> = (RuntimeKind::ALL.into_iter())
             .filter(|kind| tools_of(PartId::agent(*kind)).contains(&tool))
@@ -63,7 +69,8 @@ impl Core {
     fn held_target(&self, held: &str) -> Option<Target> {
         let itself = (PartId::ALL.into_iter()).find(|part| part.as_str() == held);
         let agents = [self.kind].into_iter().chain(RuntimeKind::ALL);
-        let mut with_tools = agents.map(PartId::agent).chain([PartId::Ollama]);
+        let others = RUNS_FROM.iter().map(|(part, _)| *part);
+        let mut with_tools = agents.map(PartId::agent).chain(others);
         (itself.map(Target::Part))
             .or_else(|| self.fixes.handlers.need_of(held))
             .or_else(|| {
@@ -94,7 +101,8 @@ impl Core {
     fn held(&self, target: &Target, hold: Hold, kind: Option<FixKind>) -> State {
         let installs = || match target {
             Target::Tool(tool) => self.fixes.handlers.need(tool).map(|need| need.kind),
-            _ => (!self.holders(&hold.tool).is_empty()).then_some(FixKind::Install),
+            _ => (self.fixes.handlers.installs(target, &hold.tool))
+                .or_else(|| (!self.holders(&hold.tool).is_empty()).then_some(FixKind::Install)),
         };
         State::Ended(End::Held {
             kind: kind.or_else(installs),

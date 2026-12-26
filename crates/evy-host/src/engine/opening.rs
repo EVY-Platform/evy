@@ -28,6 +28,7 @@ use super::parts::EngineParts;
 use super::parts::Observed;
 use super::peers::PeerBook;
 use super::scheduler::Scheduler;
+use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
@@ -488,6 +489,15 @@ fn begin(
     Ok((config, Arc::new(folder)))
 }
 
+/// EVY needs one for each runtime.
+fn check_adapters(parts: &EngineParts) -> Result<()> {
+    let mut kinds = RuntimeKind::ALL.into_iter();
+    match kinds.find(|kind| !parts.adapters.contains_key(kind)) {
+        Some(kind) => Err(anyhow!("no adapter for {kind}")),
+        None => Ok(()),
+    }
+}
+
 /// Opens the stores of `folder`, builds the parts and spawns the engine. The rest of the start is
 /// [`Core::startup`], on the engine's task.
 fn open<T>(
@@ -535,11 +545,7 @@ fn open<T>(
     let (parts, extra) = make_parts(&config, &tool_server, &store).map_err(&host)?;
     let clock = parts.clock.clone();
     tool_server.keep_time(move || clock.now());
-    for kind in RuntimeKind::ALL {
-        if !parts.adapters.contains_key(&kind) {
-            return Err(host(anyhow!("no adapter for {kind}")));
-        }
-    }
+    check_adapters(&parts).map_err(&host)?;
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
@@ -558,7 +564,9 @@ fn open<T>(
     let host_log = open_host_log(&layout.host_log())?;
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
-    let fixes = Fixes::open(&parts.hooks, &store, &snap.messages).map_err(&chats)?;
+    let checker = StepChecker::new(parts.classifier.clone());
+    let own = checker.fixes();
+    let fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
@@ -627,10 +635,11 @@ fn open<T>(
         tool_requests,
         permission_requests,
         approvals: approval::Services::new(permissions, parts.intent, parts.pages),
+        checker,
         launched: None,
         history,
     };
-    rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx, ended_tx));
+    rt.spawn(core.run(secret_key, parts.sync, done_tx, ended_tx));
 
     let handle = EngineHandle {
         commands: Commands::new(commands_tx),

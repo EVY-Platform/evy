@@ -196,7 +196,7 @@ check_live_smoke() { cargo nextest run --locked -p evy-host --test live_approval
 check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
 check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }
 check_live_scripted_3() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-3; }
-check_classifier_cost() { cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost; }
+check_classifier_cost() { cargo nextest run --release --locked -p evy-host --test classifier_cost --run-ignored only --profile classifier-cost; }
 
 # EVY_LIVE_PROFILE: the profile of the part that has just run.
 check_live_stress() { scripts/stress-changed.sh --profile "${EVY_LIVE_PROFILE:?the nextest profile whose tests to repeat}"; }

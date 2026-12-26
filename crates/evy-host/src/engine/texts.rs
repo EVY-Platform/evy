@@ -109,8 +109,6 @@ pub(super) struct TurnErrors {
 pub(super) struct Unchecked {
     /// Why the classifier failed during a task, with `{reason}`.
     pub failed_twice: String,
-    /// Why no step can be checked, for `{reason}`, and what I can do about it.
-    pub no_checker: String,
 }
 
 /// Why EVY stopped a runtime itself.

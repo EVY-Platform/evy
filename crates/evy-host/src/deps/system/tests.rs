@@ -415,6 +415,43 @@ fn a_spec_that_cannot_work_is_refused() {
     }
 }
 
+#[test]
+fn a_pinned_tool_names_one_build_for_each_processor() {
+    let text = crate::deps::registry().unwrap().spec("catboost").unwrap();
+    for (from, to, says) in [
+        (
+            r#"["x86_64"],"#,
+            r#"["aarch64"],"#,
+            "linux needs exactly one build",
+        ),
+        (
+            r#""pinned": { "version": "1.2.8" }"#,
+            r#""redirect": { "url": "", "prefix": "" }"#,
+            "a pinned version needs",
+        ),
+        (
+            r#""sha256": "5a0d"#,
+            r#""sha256": "lynx"#,
+            "needs a sha256 digest",
+        ),
+        (
+            r#""system": "Darwin""#,
+            r#""system": """#,
+            "needs its platform",
+        ),
+        (
+            r#""file": "lib"#,
+            r#""file": "lynx/lib"#,
+            "needs its platform",
+        ),
+    ] {
+        let edited = text.replace(from, to);
+        assert_ne!(edited, text, "{from}");
+        let error = SystemSpec::parse(&edited).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+    }
+}
+
 /// The Linux script, started as `pkexec` starts it, with stand-ins for everything it would change on
 /// the computer.
 async fn run_script(computer: &Computer) -> std::process::Output {

@@ -105,17 +105,6 @@ fn paused(scene: &mut Scene) -> Result<()> {
     paused_for(scene, failed, text)
 }
 
-/// The classifier failed, and only a new start of EVY helps.
-pub(super) fn scene_until_restart(scene: &mut Scene) -> Result<()> {
-    let reason = "the step checker failed twice (no answer in time). Start EVY again.";
-    let failed = broken(4, reason);
-    let text = fill(
-        &REPAIR_TEXT.paused.until_restart,
-        &[("name", &failed.title())],
-    );
-    paused_for(scene, failed, text)
-}
-
 /// The part at `at` of [`parts_getting_ready`], failed for `reason`.
 fn broken(at: usize, reason: &str) -> PartStatus {
     PartStatus {

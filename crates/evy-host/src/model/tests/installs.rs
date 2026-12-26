@@ -53,6 +53,7 @@ pub(super) fn manager(config: OllamaConfig, dir: &Path, named: Option<PathBuf>) 
     let place = Place {
         os: Os::current().unwrap(),
         root: Some(dir.join("computer")),
+        data: dir.join("data"),
         work: dir.join("work"),
         named: named.map(|program| NamedProgram {
             variable: "EVY_OLLAMA".to_owned(),
