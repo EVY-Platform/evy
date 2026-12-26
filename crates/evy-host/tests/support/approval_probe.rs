@@ -26,7 +26,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{PREFLIGHT, Verb};
 use evy_host::acp::AcpConnection;
 use evy_host::config::endpoints::permission_url;
@@ -37,7 +37,7 @@ use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use evy_host::runtime::process::LeftRunning;
-use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
+use evy_host::runtime::{HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -175,7 +175,11 @@ impl RuntimeAdapter for Hooked {
         self.inner.use_model(model);
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        self.inner.named_model()
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
         self.inner.write_model(model)
     }
 

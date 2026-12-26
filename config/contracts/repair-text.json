@@ -125,6 +125,18 @@
     "switching_back": "EVY is going back to {agent}.",
     "closing": "EVY is closing."
   },
+  "model": {
+    "no_change": {
+      "getting_ready": "EVY is getting ready. I can change the model once it is ready.",
+      "running": "A task is running. I can change the model once it is done.",
+      "updating": "EVY is updating {tool}. I can change the model once that is done.",
+      "switching": "EVY is switching to {agent}. I can change the model once that is done.",
+      "not_working": "EVY’s model does not work now. I can change the model of the agents once it does.",
+      "closing": "EVY is closing."
+    },
+    "not_written": "EVY changed nothing, because it could not write the profile of {agent}: {reason}",
+    "not_put_back": "EVY could not put back the profile of {agent}, which names the new model now: {reason}"
+  },
   "not_taken": {
     "too_long": "This message is too long for EVY to check (over {limit} bytes). It is back in the box. Shorten it and send it again.",
     "line_full": "{limit} messages are already waiting. This one is back in the box.",

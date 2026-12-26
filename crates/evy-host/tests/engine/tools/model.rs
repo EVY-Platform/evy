@@ -1,6 +1,7 @@
 //! Which model EVY calls, and what follows when that changes.
 
 use evy_host::engine::scripts::ModelScripts;
+use evy_host::runtime::profiles;
 
 use super::*;
 use crate::steer::reader;
@@ -52,5 +53,71 @@ async fn a_copy_made_under_another_name_is_the_one_called_from_then_on() {
     assert!(allowed(&reply), "{reply}");
     assert_eq!(*asked.lock().unwrap(), [named]);
     assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Both profiles name the base, as those of an EVY from before the copy do.
+fn name_the_base(fakes: &Fakes) -> (String, String) {
+    let settings = Settings::defaults();
+    let base = settings.model().clone().without_copy();
+    for fake in [&fakes.pi, &fakes.hermes] {
+        fake.name_model(profiles::binding(fake.kind(), &base));
+    }
+    (settings.model().id().to_owned(), base.id().to_owned())
+}
+
+#[tokio::test]
+async fn the_button_moves_both_agents_to_the_copy_once() {
+    let computer = Computer::new();
+    let fakes = &computer.host.fakes;
+    let (copy, base) = name_the_base(fakes);
+    let mut host = Box::pin(computer.start()).await;
+    let shown = host.snap().model_use;
+    let named = |kind| shown.others.get(&kind).map(|named| named.model.as_str());
+    assert_eq!(RuntimeKind::ALL.map(named), [Some(base.as_str()); 2]);
+    assert_eq!(shown.no_change, None);
+    assert_eq!((fakes.pi.writes(), fakes.hermes.writes()), (0, 0));
+
+    // The second profile cannot be written: the first is as it was, and the agent goes on.
+    fakes.hermes.fail_next_write();
+    host.send(Command::UseEvysModel);
+    let failed = host
+        .wait_snap("the reason", |s| s.model_use.failed.is_some())
+        .await;
+    assert_eq!(failed.model_use.others.len(), 2);
+    assert_eq!(fakes.pi.model().model, base);
+    assert_eq!(fakes.pi.starts(), 1);
+
+    let conv = host.plant().await;
+    let session = host.row(&conv, RuntimeKind::Pi).session_id;
+    host.send(Command::UseEvysModel);
+    host.wait_snap("both on the copy", |s| s.model_use.others.is_empty())
+        .await;
+    waits::until("the restart", TIMING.timeout(), || fakes.pi.starts() == 2).await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    let snap = host.snap();
+    assert_eq!(
+        (snap.model_use.failed, snap.runtime.other_model),
+        (None, None)
+    );
+    for fake in [&fakes.pi, &fakes.hermes] {
+        assert_eq!(fake.model().model, copy);
+    }
+    assert_eq!(fakes.hermes.writes(), 1);
+    host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_ne!(host.row(&conv, RuntimeKind::Pi).session_id, session);
+
+    // Mine again: the next launch leaves what I name since.
+    let mine = profiles::binding(
+        RuntimeKind::Pi,
+        &Settings::defaults().model().clone().without_copy(),
+    );
+    fakes.pi.name_model(mine);
+    let writes = fakes.pi.writes();
+    host.send(Command::RestartRuntime);
+    host.wait_snap("my edit", |s| s.model_use.others.len() == 1)
+        .await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(fakes.pi.writes(), writes);
     host.shutdown().await;
 }

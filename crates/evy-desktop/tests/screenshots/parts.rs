@@ -9,7 +9,9 @@ use evy_contracts::parts::{
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::settings::desktop;
 use evy_host::api::{Event, RuntimeState, TurnStage};
+use evy_host::config::Settings;
 use evy_host::fresh::now_ms;
+use evy_host::runtime::profiles;
 use gpui_kit::test::TestWindowExt as _;
 
 use crate::{Scene, ferry, replying};
@@ -174,4 +176,20 @@ fn say(scene: &mut Scene, message: EvyMessage) -> Result<()> {
     scene.send(Event::MessageChanged(message));
     scene.cx.run_until_parked();
     Ok(())
+}
+
+/// My profiles still name the model of an EVY from before it had its copy.
+pub(super) fn scene_model(scene: &mut Scene) -> Result<()> {
+    let settings = Settings::defaults();
+    let model = settings.model();
+    scene.set_snapshot(|s| {
+        let named = |kind| {
+            let mut named = profiles::binding(kind, model);
+            model.base().clone_into(&mut named.model);
+            (kind, named)
+        };
+        s.model_use.others = RuntimeKind::ALL.map(named).into();
+    });
+    scene.cx.run_until_parked();
+    scene.click("toggle-tools")
 }

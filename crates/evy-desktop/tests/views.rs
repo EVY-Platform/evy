@@ -21,6 +21,8 @@ mod fixture;
 mod harness;
 #[path = "views/messages.rs"]
 mod messages;
+#[path = "views/model_section.rs"]
+mod model_section;
 #[path = "views/permissions_panel.rs"]
 mod permissions_panel;
 #[path = "views/reads.rs"]

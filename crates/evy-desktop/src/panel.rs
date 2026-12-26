@@ -1,13 +1,14 @@
 //! What the panels at the window's right edge, debug and Tools, have in common.
 
 use gpui::{
-    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
-    div,
+    App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 
 use crate::chrome::WindowChrome as _;
+use crate::format::escape_controls;
 use crate::settings::{AppAction, DesktopSettings, current};
 
 /// The panel's title and the shortcut of the action that opens and closes it.
@@ -57,4 +58,20 @@ pub(crate) fn engine_gone(
         .py(t.spacing.xs)
         .text_color(t.palette.red)
         .child(ui.side_panels.engine_gone.as_str())
+}
+
+/// A line of text. Steps and failures may hold what an installer printed.
+pub(crate) fn line<Id: Into<SharedString>>(
+    id: Id,
+    text: &str,
+    color: Hsla,
+) -> impl IntoElement + Styled + use<Id> {
+    let text = SharedString::from(escape_controls(text));
+    div()
+        .id(id.into())
+        .test_support()
+        .min_w_0()
+        .text_color(color)
+        .aria_label(text.clone())
+        .child(text)
 }

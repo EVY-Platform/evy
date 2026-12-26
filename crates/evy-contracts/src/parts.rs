@@ -31,6 +31,7 @@ pub struct RepairText {
     pub resume_prompt: ResumePrompt,
     pub waiting: WaitingTexts,
     pub no_switch: NoSwitch,
+    pub model: ModelTexts,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
 }
@@ -262,6 +263,31 @@ pub struct NoSwitch {
     pub switching: String,
     /// `{agent}`
     pub switching_back: String,
+    pub closing: String,
+}
+
+/// What EVY says of a change of the model.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTexts {
+    pub no_change: NoModelChange,
+    /// `{agent}` and `{reason}`
+    pub not_written: String,
+    /// `{agent}` and `{reason}`
+    pub not_put_back: String,
+}
+
+/// Why I cannot change the model now.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoModelChange {
+    pub getting_ready: String,
+    pub running: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    pub not_working: String,
     pub closing: String,
 }
 

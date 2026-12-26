@@ -208,6 +208,15 @@
       "remove": "Remove",
       "confirm_remove": "Confirm remove",
       "cancel": "Cancel"
+    },
+    "model": {
+      "title": "Model",
+      "evys": "{model} at {address}",
+      "one": "{agent} uses {model}.",
+      "both": "Pi and Hermes use {model}.",
+      "own_copy": "EVY uses its own copy, {model}, which always has the room EVY needs.",
+      "own_model": "EVY uses {model}.",
+      "use_evys": "Use EVY’s model in Pi and Hermes"
     }
   },
   "formatting": {

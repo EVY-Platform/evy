@@ -36,11 +36,11 @@ use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
-use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
+use crate::runtime::profile_files::{FileRules, Format, ProfileFile, ProfileSet, read_tree};
 use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
-    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
-    profiles, valid_session_id,
+    HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
+    pi_session, profiles, valid_session_id,
 };
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.json");
@@ -455,7 +455,16 @@ impl RuntimeAdapter for PiAdapter {
         *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        let names = &PI_SESSION.layout;
+        let [models, settings] =
+            [&names.models, &names.settings].map(|name| self.agent_dir().join(name));
+        let trees = read_tree(&models, Format::Json)?.zip(read_tree(&settings, Format::Json)?);
+        let model = trees.map(|(m, s)| profiles::check_pi_profile((&models, &m), (&settings, &s)));
+        Ok(model.transpose()?.map(|model| model.binding))
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
         let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let [models, settings] = [&rules.models, &rules.settings].map(FileRules::of_a_model_change);
@@ -473,10 +482,10 @@ impl RuntimeAdapter for PiAdapter {
                 file(&names.settings, &settings, &profiles::pi_settings(model))?,
             ],
         };
-        if set.files.iter().any(|file| file.path.exists()) {
-            settle(&set)?;
+        if !set.files.iter().any(|file| file.path.exists()) {
+            return Ok(Box::new(|| Ok(())));
         }
-        Ok(())
+        set.undoable(|| settle(&set).map(drop))
     }
 
     fn install_holds(&self) -> InstallHolds {

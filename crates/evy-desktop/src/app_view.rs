@@ -111,7 +111,7 @@ impl AppView {
         });
         let chat =
             cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
-        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), initial.tools.clone(), cx));
+        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), &initial, cx));
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -301,8 +301,7 @@ impl AppView {
             s.set_unsaved(&snapshot, cx);
             s.set_asking(&snapshot, cx);
         });
-        self.tools
-            .update(cx, |t, cx| t.set_tools(&snapshot.tools, cx));
+        self.tools.update(cx, |t, cx| t.set_snapshot(&snapshot, cx));
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
         self.chat

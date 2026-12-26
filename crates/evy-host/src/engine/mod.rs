@@ -36,6 +36,7 @@ mod messages;
 mod messages_state;
 mod missed;
 mod missed_state;
+mod model_change;
 mod opening;
 pub(crate) mod operations;
 mod parts;
@@ -559,6 +560,7 @@ impl Core {
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_by_me(),
+            Command::UseEvysModel => self.use_evys_model(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
             Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
@@ -765,6 +767,7 @@ impl Core {
         self.snap.parts = self.part_health();
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
+        self.snap.model_use.no_change = self.no_model_change();
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

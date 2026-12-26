@@ -27,6 +27,26 @@ pub struct ToolsPanelSettings {
     pub updates: UpdateTexts,
     pub activities: ActivityTexts,
     pub actions: ActionTexts,
+    pub model: ModelTexts,
+}
+
+/// The section of the model, above the tools.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTexts {
+    pub title: String,
+    /// `{model}` and `{address}`: what EVY calls.
+    pub evys: String,
+    /// `{agent}` and `{model}`: the profile of one agent names another.
+    pub one: String,
+    /// `{model}`: the profiles of both name it.
+    pub both: String,
+    /// `{model}`, on this computer.
+    pub own_copy: String,
+    /// `{model}`, on another computer.
+    pub own_model: String,
+    /// The button that puts EVY's in both profiles.
+    pub use_evys: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -104,6 +124,8 @@ impl ToolsPanelSettings {
             ("action remove", &actions.remove),
             ("action confirm remove", &actions.confirm_remove),
             ("action cancel", &actions.cancel),
+            ("model title", &self.model.title),
+            ("model button", &self.model.use_evys),
         ];
         for (what, text) in texts {
             ensure!(!text.is_empty(), "the tools panel {what} text is empty");
@@ -114,7 +136,7 @@ impl ToolsPanelSettings {
                 "the tools panel purpose {purpose} text is empty"
             );
         }
-        let templates: [(&str, &String, &[&str]); 7] = [
+        let templates: [(&str, &String, &[&str]); 12] = [
             ("last checked", &self.last_checked, &["ago"]),
             ("version", &self.version, &["version"]),
             ("update available", &updates.available, &["latest"]),
@@ -126,6 +148,11 @@ impl ToolsPanelSettings {
             ("activity installing", &activities.installing, &["step"]),
             ("activity updating", &activities.updating, &["step"]),
             ("activity going back", &activities.going_back, &["step"]),
+            ("model", &self.model.evys, &["model", "address"]),
+            ("model of one", &self.model.one, &["agent", "model"]),
+            ("model of both", &self.model.both, &["model"]),
+            ("model copy", &self.model.own_copy, &["model"]),
+            ("model elsewhere", &self.model.own_model, &["model"]),
         ];
         for (what, template, names) in templates {
             placeholders(template, names)

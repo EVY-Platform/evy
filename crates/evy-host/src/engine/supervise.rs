@@ -330,6 +330,7 @@ impl Core {
     /// A preparation ended, and may have installed tools.
     pub(super) fn on_programs(&mut self) {
         self.describe_runtime();
+        self.read_profiles();
         self.tools.ask_look();
     }
 
@@ -533,6 +534,7 @@ impl Core {
             }
         }
         self.note_model(agents);
+        self.read_profiles();
     }
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {

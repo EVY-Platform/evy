@@ -37,6 +37,7 @@ impl Core {
             let other = self.snap.runtime.other_model.take();
             self.note_model(&other.map_or(was, |other| other.agents));
         }
+        self.read_profiles();
     }
 
     /// Shows the model of the running agent when it is not EVY's.

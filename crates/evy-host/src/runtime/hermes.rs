@@ -45,11 +45,11 @@ use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
-use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
+use crate::runtime::profile_files::{FileRules, Format, ProfileFile, ProfileSet, read_tree};
 use crate::runtime::programs::ToolPrograms;
 use crate::runtime::{
-    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
-    valid_session_id,
+    HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
+    profiles, valid_session_id,
 };
 use cli::{Cli, Dependencies, ImportSources};
 
@@ -313,32 +313,39 @@ impl HermesAdapter {
             rules: &rules.env,
             evys: profiles::hermes_env(tools),
         };
-        self.settle(&rules.config, config, Some(env), || {
+        self.settle(&self.profile_set(&rules.config, config, Some(env)), || {
             native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
         })
     }
 
-    /// Applies `rules` to `config.yaml`, of which `evys` is EVY's copy, together with `env`.
-    /// `accepted` runs once the profile passed every check, before its files are written.
-    fn settle(
+    /// `config.yaml`, of which `evys` is EVY's copy, together with `env`.
+    fn profile_set<'a>(
         &self,
-        rules: &FileRules,
+        rules: &'a FileRules,
         evys: String,
-        env: Option<ProfileFile<'_>>,
-        accepted: impl Fn() -> Result<()>,
-    ) -> Result<ModelBinding> {
-        let path = self.config_path();
+        env: Option<ProfileFile<'a>>,
+    ) -> ProfileSet<'a> {
         let config = ProfileFile {
-            path: path.clone(),
+            path: self.config_path(),
             rules,
             evys,
         };
-        let set = ProfileSet {
+        ProfileSet {
             agent: RuntimeKind::Hermes.display_name(),
             files: [config].into_iter().chain(env).collect(),
-        };
+        }
+    }
+
+    /// Applies the rules of a [`Self::profile_set`]. `accepted` runs once the profile passed every
+    /// check, before its files are written.
+    fn settle(
+        &self,
+        set: &ProfileSet<'_>,
+        accepted: impl Fn() -> Result<()>,
+    ) -> Result<ModelBinding> {
+        let path = &set.files[0].path;
         set.settle(|trees| {
-            let model = profiles::check_hermes_profile(&path, &trees[0], &self.timing)?;
+            let model = profiles::check_hermes_profile(path, &trees[0], &self.timing)?;
             accepted()?;
             Ok(model)
         })
@@ -632,14 +639,22 @@ impl RuntimeAdapter for HermesAdapter {
         *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        let path = self.config_path();
+        let config = read_tree(&path, Format::Yaml)?;
+        (config.map(|config| profiles::check_hermes_profile(&path, &config, &self.timing)))
+            .transpose()
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
         let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
-        if self.config_path().exists() {
-            let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
-            let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
-            self.settle(&rules, evys, None, || Ok(()))?;
+        if !self.config_path().exists() {
+            return Ok(Box::new(|| Ok(())));
         }
-        Ok(())
+        let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
+        let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
+        let set = self.profile_set(&rules, evys, None);
+        set.undoable(|| self.settle(&set, || Ok(())).map(drop))
     }
 
     fn install_holds(&self) -> InstallHolds {

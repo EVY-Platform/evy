@@ -246,7 +246,7 @@ impl ModelSettings {
     /// The same settings, which call the model they name.
     #[cfg(feature = "test-support")]
     #[must_use]
-    pub(crate) fn without_copy(mut self) -> ModelSettings {
+    pub fn without_copy(mut self) -> ModelSettings {
         self.copy = None;
         self
     }

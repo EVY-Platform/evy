@@ -5,6 +5,8 @@
 //! [`crate::engine::EngineHandle`] made of channel ends, so view tests can drive them with a fake
 //! engine.
 
+pub mod model;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
+use model::ModelUse;
 
 /// Where the app sends its [`Command`]s. The engine runs while a clone is left.
 #[derive(Clone, Debug)]
@@ -63,6 +66,9 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// Put EVY's model in the profiles of both agents, and start the running one again on it. Refused
+    /// for the reason in [`ModelUse::no_change`].
+    UseEvysModel,
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
@@ -618,6 +624,8 @@ pub struct HostSnapshot {
     pub selected_runtime: RuntimeKind,
     pub runtime: RuntimeStatus,
     pub model: ModelStatus,
+    /// Which model the agents use, next to EVY's.
+    pub model_use: ModelUse,
     pub peers: Vec<PeerStatus>,
     /// origin host ID → last contiguous seq held locally.
     pub cursors: BTreeMap<String, u64>,
@@ -676,6 +684,7 @@ impl HostSnapshot {
             selected_runtime,
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),
+            model_use: ModelUse::default(),
             peers: Vec::new(),
             cursors: BTreeMap::new(),
             counts: StoreCounts::default(),
