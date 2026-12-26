@@ -10,6 +10,10 @@
     "prompt": "Reply with exactly: pong",
     "reply": "pong"
   },
+  "time": {
+    "prompt": "What time is it?",
+    "tool": "evy_time"
+  },
   "held": {
     "prompt": "Write a story of about 800 words about a ferry crossing the sea at night.",
     "start": "The ferry left the harbour at dusk. ",

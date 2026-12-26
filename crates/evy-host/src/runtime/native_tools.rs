@@ -53,8 +53,18 @@ pub(crate) struct HermesRules {
     pub approvals_mode: String,
     /// `terminal.home_mode` the profile must keep: commands get the owner's real home.
     pub home_mode: String,
-    /// The profile key of saved "always allow" command exceptions, emptied on every render.
+    /// The profile key of saved "always allow" command exceptions, emptied at every launch.
     pub allowlist_key: String,
+    pub tools_env: ToolsEnv,
+}
+
+/// The variables of the profile's `.env` that hold this host start's tool server, which the
+/// profile's config refers to.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolsEnv {
+    pub url: String,
+    pub authorization: String,
 }
 
 #[derive(Debug, Deserialize)]

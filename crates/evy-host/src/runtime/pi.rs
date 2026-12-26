@@ -4,7 +4,8 @@
 //! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
 //! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
 //! while `PI_CODING_AGENT_DIR` keeps Pi's settings, sessions and sign-ins in EVY's data folder.
-//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]).
+//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]). The
+//! owner's edits of the profile there are kept.
 //!
 //! To stop a turn, send `session/cancel` and wait for `stopReason: "cancelled"` before closing
 //! stdin: closing it mid-turn leaves an unanswered user message in Pi's file.
@@ -15,7 +16,7 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{PI_SESSION, embedded, fill};
 use serde::Deserialize;
 use serde_json::Value;
@@ -26,7 +27,7 @@ use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
-use crate::disk::{path_text, write_atomic, write_atomic_private};
+use crate::disk::{path_text, write_atomic};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
@@ -34,6 +35,7 @@ use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
+use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
 use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
@@ -72,6 +74,7 @@ struct PiLaunch {
 struct Launch {
     spec: LaunchSpec,
     first_step: FirstStep,
+    model: ModelBinding,
 }
 
 static LAUNCH: LazyLock<PiLaunch> =
@@ -96,6 +99,9 @@ pub struct PiAdapter {
     /// lines.
     log: Mutex<LogSink>,
     group: Mutex<Option<u32>>,
+    /// The model of the profile the last launch left on disk. Held while the profile is read and
+    /// written.
+    profile: Mutex<Option<profiles::PiModel>>,
 }
 
 impl PiAdapter {
@@ -117,6 +123,7 @@ impl PiAdapter {
             tools: None,
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
+            profile: Mutex::new(None),
         }
     }
 
@@ -134,7 +141,7 @@ impl PiAdapter {
         let owner_path = self.owner_path()?;
         let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
         let command_prefix = super::commands::prefix(&owner_path, &mark);
-        self.write_config(groups, Some(&command_prefix))?;
+        let model = self.write_config(groups, Some(&command_prefix))?;
         native_tools::write_pi_launcher(
             &self.launcher_path(),
             &self.data_home().join(&LAUNCH.node),
@@ -142,6 +149,7 @@ impl PiAdapter {
         Ok(Launch {
             spec: self.spec(programs, &owner_path, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
+            model,
         })
     }
 
@@ -283,22 +291,23 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and Pi's profile, over whatever is there. In `settings.json`, `!skills/**`
-    /// keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from loading anything
-    /// but EVY's hook, and `defaultTools` turns on the built-in tools of the enabled groups and no
-    /// other. `mcp.json` supplies EVY's tools and the browser's server.
+    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`,
+    /// `!skills/**` keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from
+    /// loading what is in its own extensions folder, and `defaultTools` turns on the built-in
+    /// tools of the enabled groups; an extension or a tool the owner named there stays. `mcp.json`
+    /// supplies EVY's tools and the browser's server. In a new profile,
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
     /// placeholder `apiKey`.
-    fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
+    ///
+    /// Returns the model the profile names.
+    fn write_config(
+        &self,
+        launch: &LaunchGroups,
+        command_prefix: Option<&str>,
+    ) -> Result<ModelBinding> {
+        let mut written = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let agent = self.agent_dir();
-        for dir in [
-            agent
-                .join(&PI_SESSION.layout.sessions_dir)
-                .join(&LAUNCH.import_dir),
-            self.workspace(),
-        ] {
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
+        create_folder(&self.workspace())?;
         let hook = native_tools::write_pi_hook(&self.layout)?;
         let profile = profiles::render_pi(
             &self.model,
@@ -307,25 +316,33 @@ impl PiAdapter {
             &hook,
             command_prefix,
         )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.models),
-            profile.models_json.as_bytes(),
-        )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.settings),
-            profile.settings_json.as_bytes(),
-        )?;
+        let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
+        let file = |name: &str, rules, evys| ProfileFile {
+            path: agent.join(name),
+            rules,
+            evys,
+        };
         // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
-        // goes in Pi's own profile. The file holds this launch's credential and nothing older.
-        write_atomic_private(
-            &agent.join(&PI_SESSION.layout.mcp),
-            profile.mcp_json.as_bytes(),
-        )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.system_prompt),
-            profile.system_md.as_bytes(),
-        )?;
-        Ok(())
+        // goes in Pi's own profile.
+        let set = ProfileSet {
+            agent: RuntimeKind::Pi.display_name(),
+            files: vec![
+                file(&names.models, &rules.models, profile.models_json),
+                file(&names.settings, &rules.settings, profile.settings_json),
+                file(&names.mcp, &rules.mcp, profile.mcp_json),
+                file(
+                    &names.system_prompt,
+                    &rules.system_prompt,
+                    profile.system_md.to_owned(),
+                ),
+            ],
+        };
+        let model = settle(&set)?;
+        // Only in a folder the set accepted: one that is a link may lead to the owner's own profile.
+        let sessions = agent.join(&PI_SESSION.layout.sessions_dir);
+        create_folder(&sessions.join(&LAUNCH.import_dir))?;
+        *written = Some(model.clone());
+        Ok(model.binding)
     }
 
     async fn end_group(&self) {
@@ -346,6 +363,16 @@ impl PiAdapter {
             );
         }
     }
+}
+
+fn create_folder(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
+}
+
+/// Settles a set whose first two files are `models.json` and `settings.json`.
+fn settle(set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
+    let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
+    set.settle(|trees| profiles::check_pi_profile((models, &trees[0]), (settings, &trees[1])))
 }
 
 fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
@@ -424,7 +451,31 @@ impl RuntimeAdapter for PiAdapter {
         self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.ensure(progress).await?;
         progress.report("writing Pi settings…");
-        self.write_config(&groups, None)
+        self.write_config(&groups, None).map(drop)
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
+        let [models, settings] = [&rules.models, &rules.settings].map(FileRules::of_a_model_change);
+        let file = |name: &str, rules, evys: &Value| -> Result<_> {
+            Ok(ProfileFile {
+                path: self.agent_dir().join(name),
+                rules,
+                evys: serde_json::to_string_pretty(evys)?,
+            })
+        };
+        let set = ProfileSet {
+            agent: RuntimeKind::Pi.display_name(),
+            files: vec![
+                file(&names.models, &models, &profiles::pi_models(model))?,
+                file(&names.settings, &settings, &profiles::pi_settings(model))?,
+            ],
+        };
+        if set.files.iter().any(|file| file.path.exists()) {
+            settle(&set)?;
+        }
+        Ok(())
     }
 
     fn programs(&self) -> Vec<Resolved> {
@@ -446,7 +497,7 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.for_start().await?;
         let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start().await?;
-        // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
+        // `prepare` has no command prefix, and the owner may have edited the profile since.
         let launch = self.launch_from(&programs, &hook, &groups)?;
         log.info(
             RuntimeKind::Pi.as_str(),
@@ -477,6 +528,7 @@ impl RuntimeAdapter for PiAdapter {
         Ok(StartedRuntime {
             conn,
             info,
+            model: launch.model,
             first_step: launch.first_step,
         })
     }
@@ -489,11 +541,14 @@ impl RuntimeAdapter for PiAdapter {
             "unsupported session id {session_id:?}"
         );
         let path = self.import_path(session_id);
-        let provider = profiles::pi_provider();
+        let selected = (self.profile.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .context("no launch has read Pi's profile")?;
         let model = pi_session::SessionModel {
-            provider: &provider.name,
-            api: &provider.api,
-            model: self.model.id(),
+            provider: &selected.binding.provider,
+            api: &selected.api,
+            model: &selected.binding.model,
         };
         let workspace = self.workspace().display().to_string();
         let contents = pi_session::render(session_id, &workspace, model, turns, now_ms());

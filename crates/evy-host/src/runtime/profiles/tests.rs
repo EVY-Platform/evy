@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{Environment, Settings};
+use crate::runtime::profile_files::{Launches, Managed, Owns, apply};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::ToolGroup;
 
@@ -18,6 +19,7 @@ struct ToolCase {
     pi: Value,
     hermes_acp: Value,
     hermes_mcp_servers: Value,
+    hermes_env: String,
 }
 
 /// Both profiles with the files and the browser group on.
@@ -37,8 +39,8 @@ struct Fixture {
     tool_server: ToolCase,
     other_model: String,
     reasoning_effort: String,
-    /// Context overrides that change rendered profiles but never a runtime's identity.
-    presentation_only: Vec<std::collections::BTreeMap<String, String>>,
+    /// Settings that change what a runtime plans for, and with it its identity.
+    other_contexts: Vec<std::collections::BTreeMap<String, String>>,
 }
 
 fn fixture() -> Fixture {
@@ -69,7 +71,7 @@ fn parse_yaml(text: &str) -> Value {
 fn launch(groups: &[ToolGroup]) -> LaunchGroups {
     LaunchGroups {
         groups: groups.to_vec(),
-        browser: crate::runtime::browser::fixture_server(std::path::Path::new("installs")),
+        browser: crate::runtime::browser::fixture_server(Path::new("installs")),
     }
 }
 
@@ -98,10 +100,11 @@ fn both_profiles_name_their_provider_and_the_browser_alone() {
     let model = settings.model();
     let pi = plain_pi(model, None).unwrap();
     let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-    let provider = &models["providers"][&pi_provider().name];
-    assert_eq!(provider["api"], json!(pi_provider().api));
+    let provider = &models["providers"][&TEMPLATES.pi_provider];
+    let template = &TEMPLATES.pi_models["providers"][&TEMPLATES.pi_provider];
+    assert_eq!(provider["api"], template["api"]);
     let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
-    assert_eq!(pi_settings["defaultProvider"], json!(pi_provider().name));
+    assert_eq!(pi_settings["defaultProvider"], json!(TEMPLATES.pi_provider));
     assert_eq!(pi_settings["defaultTools"], json!([]));
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let browser = launch(&[]).browser.name;
@@ -124,7 +127,7 @@ fn overrides_reach_both_profiles() {
     let settings = settings(&want.env);
     let pi = plain_pi(settings.model(), None).unwrap();
     let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-    let provider = &models["providers"][&pi_provider().name];
+    let provider = &models["providers"][&TEMPLATES.pi_provider];
     assert_eq!(provider["baseUrl"], json!(want.base_url));
     assert_eq!(provider["models"][0]["id"], json!(want.model));
     assert_eq!(
@@ -152,7 +155,7 @@ fn model_names_with_punctuation_round_trip() {
         .unwrap();
         let pi = plain_pi(settings.model(), None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-        let entry = &models["providers"][&pi_provider().name]["models"][0];
+        let entry = &models["providers"][&TEMPLATES.pi_provider]["models"][0];
         assert_eq!(entry["id"], json!(id));
         // A custom model is never shown under the packaged model's label.
         assert_eq!(entry["name"], json!(id));
@@ -190,6 +193,18 @@ fn writes_the_tool_server_into_both_profiles() {
     assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
     others(&mut hermes["mcp_servers"]);
     assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
+    assert_eq!(hermes_env(Some(&tools)), f.hermes_env);
+    assert_eq!(hermes_env(None), "");
+}
+
+/// The rules take out of an old `.env` exactly the lines a launch writes.
+#[test]
+fn the_rules_own_the_lines_of_hermes_environment() {
+    let rules = &PROFILE_RULES.hermes.env;
+    let last = hermes_env(Some(&ToolEndpoint::rotated_fixture()));
+    let evys = hermes_env(Some(&ToolEndpoint::fixture()));
+    assert_eq!(apply(Some(&json!(last)), &json!(evys), rules), evys);
+    assert_eq!(apply(Some(&json!(last)), &json!(""), rules), "");
 }
 
 #[test]
@@ -280,8 +295,10 @@ fn both_runtimes_accept_the_packaged_settings() {
 /// plus the reply margin.
 #[test]
 fn hermes_timeouts_outlast_the_check_wait() {
+    let approvals = &TEMPLATES.hermes["approvals"]["timeout"];
+    let timeouts = |tools: &ToolSettings| check_hermes_timeouts("config.yaml", approvals, tools);
     let tools = Settings::defaults().tools();
-    check_hermes_timeouts(&tools).unwrap();
+    timeouts(&tools).unwrap();
     assert!(
         std::time::Duration::from_secs(hermes_hook_timeout(&tools))
             >= tools.body_wait + tools.check_wait + tools.reply_margin
@@ -289,53 +306,167 @@ fn hermes_timeouts_outlast_the_check_wait() {
     let mut slower = tools;
     slower.body_wait += tools.body_wait;
     assert!(hermes_hook_timeout(&slower) > hermes_hook_timeout(&tools));
-    let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
+    let seconds = approvals.as_u64().unwrap();
     let mut longer = tools;
     longer.check_wait = std::time::Duration::from_secs(seconds);
-    assert!(check_hermes_timeouts(&longer).is_err());
+    assert!(timeouts(&longer).is_err());
     // A wait that, with the reply margin, is a hook timeout Hermes would refuse.
     let mut beyond = tools;
     beyond.check_wait = std::time::Duration::from_secs(native_tools::hermes_max_hook_timeout_s());
-    let error = check_hermes_timeouts(&beyond).unwrap_err();
+    let error = timeouts(&beyond).unwrap_err();
     assert!(format!("{error:#}").contains("maximum"), "{error:#}");
 }
 
-/// The display label and context windows are presentation: changing them keeps every
-/// identity, so cached sessions survive.
 #[test]
-fn identity_digests_survive_display_and_context_changes() {
-    let defaults = Settings::defaults_for(Os::Macos);
-    for env in &fixture().presentation_only {
-        let changed = settings(env);
-        assert_ne!(
-            plain_pi(changed.model(), None).unwrap(),
-            plain_pi(defaults.model(), None).unwrap(),
-            "{env:?} should change the rendered profile"
-        );
-        for kind in RuntimeKind::ALL {
-            assert_eq!(
-                identity(kind, changed.model()).digest(kind),
-                identity(kind, defaults.model()).digest(kind),
-                "{kind} {env:?}"
-            );
-        }
+fn a_hermes_profile_that_answers_for_me_too_early_is_refused() {
+    let tools = Settings::defaults().tools();
+    let path = Path::new("/profile/config.yaml");
+    let check = |timeout: Value| {
+        let model = json!({"provider": "custom", "default": "x:1b"});
+        let config = json!({"model": model, "approvals": {"timeout": timeout}});
+        check_hermes_profile(path, &config, &tools)
+    };
+    let wait = tools.check_wait.as_secs();
+    check(json!(wait + 1)).unwrap();
+    for timeout in [json!(wait), json!("300"), json!(null), json!(-1)] {
+        let error = check(timeout.clone()).unwrap_err().to_string();
+        let start = format!("/profile/config.yaml: approvals.timeout ({timeout} s)");
+        assert!(error.starts_with(&start), "{error}");
     }
 }
 
 #[test]
-fn identities_follow_the_model_and_provider() {
+fn a_pi_profile_whose_model_is_missing_or_too_small_is_refused() {
+    let pi = plain_pi(Settings::defaults().model(), None).unwrap();
+    let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+    let settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+    let paths = ["/agent/models.json", "/agent/settings.json"].map(Path::new);
+    let check = |models: &Value, settings: &Value| {
+        check_pi_profile((paths[0], models), (paths[1], settings)).map_err(|e| format!("{e:#}"))
+    };
+    check(&models, &settings).unwrap();
+
+    let other = |key: &str, value: Value| {
+        let mut settings = settings.clone();
+        settings[key] = value;
+        check(&models, &settings).unwrap_err()
+    };
+    let (provider, id) = (&settings["defaultProvider"], &settings["defaultModel"]);
+    let [provider, id] = [provider, id].map(|name| name.as_str().unwrap());
+    let says = |selected: String| {
+        format!("Pi's settings.json selects {selected}, which models.json does not define.")
+    };
+    assert_eq!(
+        other("defaultModel", json!("x:1b")),
+        says(format!("{provider}/x:1b"))
+    );
+    assert_eq!(
+        other("defaultProvider", json!("mine")),
+        says(format!("mine/{id}"))
+    );
+    assert_eq!(
+        other("defaultModel", json!(null)),
+        says(format!("{provider}/null"))
+    );
+
+    let entry = format!("/providers/{provider}/models/0");
+    let with = |key: &str, value: Value| {
+        let mut models = models.clone();
+        models.pointer_mut(&entry).unwrap()[key] = value;
+        check(&models, &settings).unwrap_err()
+    };
+    let small = with("contextWindow", json!(pi_budget().keep_recent));
+    assert!(
+        small.starts_with("/agent/models.json and /agent/settings.json: "),
+        "{small}"
+    );
+    assert!(small.contains("leave no room"), "{small}");
+    let output = with(
+        "maxTokens",
+        models.pointer(&entry).unwrap()["contextWindow"].clone(),
+    );
+    assert!(output.contains("does not fit"), "{output}");
+    let text = with("contextWindow", json!("65536"));
+    assert_eq!(
+        text,
+        "/agent/models.json: contextWindow must be a token count"
+    );
+    let compaction = other("compaction", json!({"reserveTokens": 1}));
+    assert_eq!(
+        compaction,
+        "/agent/settings.json: keepRecentTokens must be a token count"
+    );
+}
+
+/// What a profile EVY rendered names is what EVY's settings say, so that a difference is an edit.
+#[test]
+fn a_new_profile_names_the_model_of_the_settings() {
+    for settings in [
+        Settings::defaults_for(Os::Macos),
+        other_model(),
+        settings(&fixture().overridden.env),
+    ] {
+        let model = settings.model();
+        let path = Path::new("file");
+        let (models, own) = (pi_models(model), pi_settings(model));
+        let pi = check_pi_profile((path, &models), (path, &own)).unwrap();
+        assert_eq!(pi.binding, binding(RuntimeKind::Pi, model));
+        let provider = &models["providers"][&TEMPLATES.pi_provider];
+        assert_eq!(json!(pi.api), provider["api"]);
+        let config = hermes_config(model);
+        let hermes = check_hermes_profile(path, &config, &settings.tools()).unwrap();
+        assert_eq!(hermes, binding(RuntimeKind::Hermes, model));
+    }
+}
+
+/// A session is kept only for the same model, at the same address, with the same context.
+#[test]
+fn a_change_of_any_part_of_the_binding_changes_the_identity() {
     let defaults = Settings::defaults_for(Os::Macos);
-    let [pi, hermes] =
-        [RuntimeKind::Pi, RuntimeKind::Hermes].map(|kind| identity(kind, defaults.model()));
-    assert_eq!(pi.model, hermes.model);
-    assert_ne!(pi.provider, hermes.provider);
-    let other = other_model();
-    for kind in RuntimeKind::ALL {
+    let pi = binding(RuntimeKind::Pi, defaults.model());
+    let digest = identity_digest(RuntimeKind::Pi, &pi);
+    assert_ne!(digest, identity_digest(RuntimeKind::Hermes, &pi));
+    let mut other = [(); 4].map(|()| pi.clone());
+    other[0].provider.push('x');
+    other[1].model.push('x');
+    other[2].address = None;
+    other[3].context = None;
+    for other in other {
         assert_ne!(
-            identity(kind, other.model()).digest(kind),
-            identity(kind, defaults.model()).digest(kind),
-            "{kind}"
+            identity_digest(RuntimeKind::Pi, &other),
+            digest,
+            "{other:?}"
         );
+    }
+    for (env, kind) in (fixture().other_contexts.iter()).zip(RuntimeKind::ALL) {
+        let changed = settings(env);
+        let [changed, before] = [&changed, &defaults].map(|s| binding(kind, s.model()));
+        assert_ne!(
+            identity_digest(kind, &changed),
+            identity_digest(kind, &before),
+            "{kind} {env:?}"
+        );
+    }
+}
+
+/// Hermes may leave the address and the context to its own defaults, but not which model it runs.
+#[test]
+fn a_hermes_profile_that_names_no_model_is_refused() {
+    let tools = Settings::defaults().tools();
+    let path = Path::new("/profile/config.yaml");
+    let check = |model: Value| {
+        let config = json!({"model": model, "approvals": {"timeout": 300}});
+        check_hermes_profile(path, &config, &tools).map_err(|e| e.to_string())
+    };
+    let named = check(json!({"provider": "custom", "default": "x:1b"})).unwrap();
+    assert_eq!((named.address, named.context), (None, None));
+    for (model, key) in [
+        (json!({"provider": "custom", "default": null}), "default"),
+        (json!({"provider": 1, "default": "x:1b"}), "provider"),
+        (json!("x:1b"), "provider"),
+    ] {
+        let why = format!("/profile/config.yaml: model.{key} must be a name");
+        assert_eq!(check(model).unwrap_err(), why);
     }
 }
 
@@ -346,7 +477,7 @@ fn both_profiles_request_the_shared_reasoning_effort() {
         assert_eq!(settings.model().reasoning_effort(), f.reasoning_effort);
         let pi = plain_pi(settings.model(), None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-        let entry = &models["providers"][&pi_provider().name]["models"][0];
+        let entry = &models["providers"][&TEMPLATES.pi_provider]["models"][0];
         assert_eq!(
             entry["samplingParams"]["reasoning_effort"],
             json!(f.reasoning_effort)
@@ -360,5 +491,113 @@ fn both_profiles_request_the_shared_reasoning_effort() {
             hermes["agent"]["reasoning_effort"],
             json!(f.reasoning_effort)
         );
+    }
+}
+
+/// Each profile file with its rules, as EVY's copy of a launch has it.
+fn rendered(
+    tools: Option<&ToolEndpoint>,
+    groups: &[ToolGroup],
+    prefix: Option<&str>,
+) -> [(&'static FileRules, Value); 4] {
+    let settings = Settings::defaults();
+    let launch = launch(groups);
+    let pi = render_pi(settings.model(), tools, &launch, &fixture().hook, prefix).unwrap();
+    let hermes = render_hermes(settings.model(), tools, &launch, &settings.tools()).unwrap();
+    let json = |text: &str| serde_json::from_str(text).unwrap();
+    let rules = &*PROFILE_RULES;
+    [
+        (&rules.pi.models, json(&pi.models_json)),
+        (&rules.pi.settings, json(&pi.settings_json)),
+        (&rules.pi.mcp, json(&pi.mcp_json)),
+        (&rules.hermes.config, parse_yaml(&hermes)),
+    ]
+}
+
+const EVERY_GROUP: [ToolGroup; 3] = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
+
+/// The rules name every entry EVY can own, and no other: with every part of a launch there, EVY's
+/// lists and servers are exactly theirs.
+#[test]
+fn every_rule_path_is_one_a_render_can_produce() {
+    let hook = fixture().hook;
+    let tools = ToolEndpoint::fixture();
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    for (rules, evys) in rendered(Some(&tools), &EVERY_GROUP, Some("prefix")) {
+        for path in &rules.required {
+            assert!(path.get(&evys).is_some(), "{path:?}");
+        }
+        for Managed { path, owns, .. } in rules.managed.iter().chain(&rules.model) {
+            let value = path.get(&evys).unwrap_or_else(|| panic!("{path:?}"));
+            let (owned, there) = match owns {
+                Owns::Whole => continue,
+                Owns::Fields { by, fields } => {
+                    for field in fields.iter().chain([by]) {
+                        assert!(value[0].get(field).is_some(), "{path:?} {field}");
+                    }
+                    continue;
+                }
+                Owns::Entries(owned) => {
+                    let list = value.as_array().unwrap().iter();
+                    let list = list.map(|entry| entry.as_str().unwrap().to_owned());
+                    (owned, list.collect())
+                }
+                Owns::Names(owned) => {
+                    let names = value.as_object().unwrap().keys();
+                    (owned, names.cloned().collect())
+                }
+            };
+            // The hook's folder is this computer's.
+            let owned = owned.iter().map(|entry| match entry.strip_prefix('*') {
+                Some(end) if hook.to_str().unwrap().ends_with(end) => hook.display().to_string(),
+                _ => entry.clone(),
+            });
+            assert_eq!(sorted(there), sorted(owned.collect()), "{path:?}");
+        }
+    }
+}
+
+/// `prepare` has no command prefix, and a host without the tool server no endpoint.
+#[test]
+fn the_rules_say_which_values_every_launch_has() {
+    for (rules, evys) in rendered(None, &[ToolGroup::Browser], None) {
+        for managed in rules.managed.iter().filter(|m| m.launches == Launches::All) {
+            assert!(managed.path.get(&evys).is_some(), "{:?}", managed.path);
+        }
+    }
+}
+
+/// Whatever the owner did to the values the hook relies on, the next launch has EVY's.
+#[test]
+fn the_managed_paths_cover_what_the_hook_relies_on() {
+    let tools = ToolEndpoint::fixture();
+    let hermes = native_tools::hermes();
+    let relied_on = [
+        &[][..],
+        &["/extensions", "/defaultTools", "/shellCommandPrefix"],
+        &["/mcpServers"],
+        &[
+            "/approvals/mode",
+            "/command_allowlist",
+            "/plugins/enabled",
+            "/plugins/hook_callback_timeout",
+            "/platform_toolsets/acp",
+            "/mcp_servers",
+        ],
+    ];
+    assert!(relied_on[3].contains(&format!("/{}", hermes.allowlist_key).as_str()));
+    let copies = rendered(Some(&tools), &EVERY_GROUP, Some("prefix"));
+    for ((rules, evys), relied_on) in copies.iter().zip(relied_on) {
+        for at in relied_on {
+            for broken in [json!("mine"), json!(null)] {
+                let mut mine = evys.clone();
+                *mine.pointer_mut(at).unwrap() = broken;
+                assert_eq!(&apply(Some(&mine), evys, rules), evys, "{at}");
+            }
+        }
+        assert_eq!(rules.managed.len(), relied_on.len());
     }
 }

@@ -39,16 +39,17 @@
     ],
     "hermes_mcp_servers": {
       "evy-schedule": {
-        "url": "http://127.0.0.1:4321/mcp",
+        "url": "${EVY_TOOLS_URL}",
         "headers": {
-          "Authorization": "Bearer fixture-token"
+          "Authorization": "${EVY_TOOLS_AUTH}"
         }
       }
-    }
+    },
+    "hermes_env": "EVY_TOOLS_URL=http://127.0.0.1:4321/mcp\nEVY_TOOLS_AUTH=Bearer fixture-token\n"
   },
   "other_model": "x:1b",
   "reasoning_effort": "none",
-  "presentation_only": [
+  "other_contexts": [
     {
       "EVY_PI_CONTEXT_LENGTH": "24576"
     },

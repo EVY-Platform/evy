@@ -16,11 +16,11 @@
     "settings": "settings.json",
     "models": "models.json"
   },
-  "private_mode": "600",
-  "stale_files": {
-    "mcp": "not json",
-    "settings": "{}"
+  "mine": {
+    "address": "http://mine.test/v1",
+    "model": "mine:1b"
   },
+  "private_mode": "600",
   "model_override": {
     "variable": "EVY_MODEL",
     "model": "evy-test/other:1b",

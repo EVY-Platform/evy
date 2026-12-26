@@ -13,10 +13,12 @@ use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
 use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
-use crate::runtime::tests::{KillsGroup, started};
+use crate::runtime::tests::{KillsGroup, assert_refuses_a_linked_folder, started};
 use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
+
+mod profile;
 
 impl HermesAdapter {
     fn launch_now(&self) -> LaunchGroups {
@@ -30,13 +32,14 @@ impl HermesAdapter {
 struct Fixture {
     host: HostFixture,
     config_path: String,
-    /// What the profile folder holds after a launch: the config and the plugin folder.
+    /// What the profile folder holds after a launch: its environment, the config and the plugin
+    /// folder.
     profile_files: Vec<String>,
     plugins_dir: String,
     workspace_dir: String,
-    stale_config: String,
     /// Octal permission bits of the owner-only config.
     private_mode: String,
+    mine: Mine,
     import_spec: ImportSpecFixture,
     message_uids: MessageUids,
     staging: Staging,
@@ -46,6 +49,14 @@ struct Fixture {
     fake_bin: FakeBin,
     readiness: Readiness,
     not_ready: String,
+}
+
+/// A model of the owner's own, in the profile.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mine {
+    address: String,
+    model: String,
 }
 
 #[derive(Deserialize)]
@@ -288,47 +299,6 @@ async fn a_hermes_i_installed_myself_is_run_as_it_is() {
     assert_eq!(desc.command, command);
     assert_eq!(desc.versions[HERMES], HOME.versions[HERMES]);
     assert_eq!(std::fs::read(&program).unwrap(), before);
-}
-
-#[test]
-fn write_files_adds_the_tool_server_to_an_owner_only_config() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let endpoint = ToolEndpoint::fixture();
-    let a = adapter(tmp.path()).with_tools(endpoint.clone());
-    a.write_files(&a.launch_now()).unwrap();
-    let yaml = std::fs::read_to_string(a.config_path()).unwrap();
-    assert_eq!(yaml, rendered(&a, Some(&endpoint)));
-    let mode = a.config_path().metadata().unwrap().permissions().mode();
-    let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
-    assert_eq!(mode & 0o777, private);
-    let rotated = ToolEndpoint::rotated_fixture();
-    let a = adapter(tmp.path()).with_tools(rotated.clone());
-    a.write_files(&a.launch_now()).unwrap();
-    let yaml = std::fs::read_to_string(a.config_path()).unwrap();
-    assert!(!yaml.contains(&endpoint.authorization()));
-    assert!(yaml.contains(&rotated.authorization()));
-}
-
-#[test]
-fn write_files_creates_folders_and_overwrites_the_config() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = adapter(tmp.path());
-    let expected = rendered(&a, None);
-    a.write_files(&a.launch_now()).unwrap();
-    assert!(tmp.path().join(&FX.workspace_dir).is_dir());
-    assert!(tmp.path().join(&FX.launch.locks).is_dir());
-    assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
-    std::fs::write(a.config_path(), &FX.stale_config).unwrap();
-    a.write_files(&a.launch_now()).unwrap();
-    assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
-    let mut names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names, FX.profile_files);
 }
 
 #[test]

@@ -4,6 +4,7 @@
   "layout": {
     "profiles_dir": "profiles",
     "config": "config.yaml",
+    "env": ".env",
     "import_extension": "json"
   },
   "acp_command": ["hermes", "-p", "{profile}", "acp"],

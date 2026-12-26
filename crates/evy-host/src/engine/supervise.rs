@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -26,7 +26,7 @@ use super::texts::TEXT;
 use super::turn_state::TurnEnd;
 use super::{Core, Exit, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::RuntimeState;
+use crate::api::{OtherModel, RuntimeState};
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::deps::installs::MESSAGES;
@@ -35,7 +35,7 @@ use crate::deps::provider::Resolved;
 use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
-use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime};
+use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime, profiles};
 use crate::store::{Store, settings_keys};
 
 pub(super) enum Runtime {
@@ -130,6 +130,7 @@ impl Core {
         }
         let status = &mut self.snap.runtime;
         status.agent = None;
+        status.other_model = None;
         status.session_id = None;
         status.context_used = None;
         status.context_size = None;
@@ -265,6 +266,7 @@ impl Core {
                 .start(log, hook)
                 .await
                 .with_context(|| format!("starting {kind}"));
+            let result = result.map(Box::new);
             TaskMsg::Started { op, result }
         };
         self.spawn_task(work, move |panic| TaskMsg::Started {
@@ -443,6 +445,36 @@ impl Core {
         self.runtime = Runtime::Failed { error };
     }
 
+    /// Settles which model the agent's cached sessions are for, before any is used: another than
+    /// the last launch's marks them dirty, so its chats are imported again.
+    fn settle_model(&mut self, agents: &ModelBinding) {
+        let kind = self.kind;
+        let (key, digest) = (
+            profiles::identity_key(kind),
+            profiles::identity_digest(kind, agents),
+        );
+        match (self.store).reconcile_runtime_identity(kind, &key, &digest) {
+            Ok(false) => {}
+            Ok(true) => self.log.info(
+                Component::Engine,
+                format!(
+                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                    agents.model, agents.provider
+                ),
+            ),
+            Err(e) => {
+                let error = format!("recording the {kind} model identity: {e:#}");
+                self.log.error(Component::Engine, error);
+                self.stop = Some(Exit::Abort("the agent's model could not be saved"));
+            }
+        }
+        let evys = profiles::binding(kind, self.config.settings.model());
+        self.snap.runtime.other_model = (evys != *agents).then(|| OtherModel {
+            agents: agents.clone(),
+            evys,
+        });
+    }
+
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
         self.forget_reinstall();
         // A start that nothing prepared looked for the programs itself.
@@ -450,10 +482,13 @@ impl Core {
         let StartedRuntime {
             conn,
             info,
+            model,
             first_step,
         } = started;
+        self.settle_model(&model);
         if let Some(launched) = self.launched.as_mut() {
             launched.first_step = Some(first_step);
+            launched.model = Some(model.model);
         }
         self.log.info(
             Component::Engine,

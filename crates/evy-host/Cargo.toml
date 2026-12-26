@@ -29,8 +29,8 @@ rustix.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 # Correctly rounded float parsing: classifier thresholds and golden vectors written by Python must
-# read back bit for bit.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# read back bit for bit. A profile file EVY writes keeps the owner's key order.
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
 sha2.workspace = true
 sysinfo.workspace = true
 tokio.workspace = true

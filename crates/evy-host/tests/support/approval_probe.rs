@@ -29,8 +29,8 @@ use axum::{Json, Router};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{PREFLIGHT, Verb};
 use evy_host::acp::AcpConnection;
-use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
+use evy_host::config::{HostConfig, ModelSettings};
 use evy_host::deps::progress::ProgressSink;
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
@@ -161,6 +161,10 @@ impl RuntimeAdapter for Hooked {
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         self.inner.prepare(progress).await
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+        self.inner.write_model(model)
     }
 
     fn programs(&self) -> Vec<Resolved> {

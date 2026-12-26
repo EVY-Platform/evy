@@ -88,7 +88,7 @@ use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
 use crate::runtime::process::LeftRunning;
-use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
+use crate::runtime::{RuntimeAdapter, StartedRuntime};
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{HookRequest, PermissionReceiver};
@@ -221,32 +221,10 @@ fn saved_runtime(store: &Store) -> Result<Option<RuntimeKind>> {
     Ok(Some(kind))
 }
 
-/// Records each runtime's model identity. A change marks its cached sessions dirty, so its chats
-/// are imported again.
-fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Result<()> {
-    for kind in RuntimeKind::ALL {
-        let current = profiles::identity(kind, config.settings.model());
-        let invalidated = store
-            .reconcile_runtime_identity(kind, &profiles::identity_key(kind), &current.digest(kind))
-            .with_context(|| format!("recording the {kind} model identity"))?;
-        if invalidated {
-            log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    current.model, current.provider
-                ),
-            );
-        }
-    }
-    Ok(())
-}
-
 /// Starts the engine on the parts `make_parts` builds, and returns what else it built.
 ///
 /// In order: validate the configuration, take the lock, open the store, load or create the secret
-/// key. A model identity change marks each runtime's cached sessions dirty before any can be
-/// reused. The rest of the start is [`Core::startup`], on the loop's task.
+/// key. The rest of the start is [`Core::startup`], on the loop's task.
 fn start_inner<T>(
     mut config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
@@ -281,7 +259,6 @@ fn start_inner<T>(
         .or(saved)
         .unwrap_or(config.settings.host().runtime_fallback());
 
-    reconcile_identities(&store, &config, &log)?;
     if let Some(kind) = config.runtime
         && saved != Some(kind)
         && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
@@ -406,7 +383,7 @@ enum TaskMsg {
     Programs,
     Started {
         op: u64,
-        result: Result<StartedRuntime>,
+        result: Result<Box<StartedRuntime>>,
     },
     SwitchPrepared {
         op: u64,
@@ -760,7 +737,7 @@ impl Core {
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
-            TaskMsg::Started { op, result } => self.on_started(op, result),
+            TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
             TaskMsg::Intent(reading) => self.on_intent(reading),

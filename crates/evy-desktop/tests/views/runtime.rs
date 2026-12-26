@@ -1,11 +1,11 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness, the
 //! classifier and missed runs.
 
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    ClassifierStatus, Command, MissedSchedule, ModelState, PromptRefusal, RuntimeState,
+    ClassifierStatus, Command, MissedSchedule, ModelState, OtherModel, PromptRefusal, RuntimeState,
     SwitchStatus, SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -84,6 +84,48 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.sent_in_new_chat(), ["draft"]);
+}
+
+#[gpui::test]
+fn a_different_agent_model_is_shown(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let evys = ModelBinding {
+        provider: "ollama".into(),
+        model: "gemma3:4b".into(),
+        address: Some("here".into()),
+        context: Some(65_536),
+    };
+    let another = ModelBinding {
+        model: "qwen3:8b".into(),
+        address: Some("there".into()),
+        ..evys.clone()
+    };
+    let shorter = ModelBinding {
+        context: Some(32_768),
+        ..evys.clone()
+    };
+    for (runtime, agents, says) in [
+        (
+            RuntimeKind::Hermes,
+            another,
+            "Hermes' profile uses qwen3:8b at there. EVY's settings say gemma3:4b at here",
+        ),
+        (
+            RuntimeKind::Pi,
+            shorter,
+            "Pi's profile uses gemma3:4b at here with 32,768 tokens. \
+             EVY's settings say gemma3:4b with 65,536 tokens",
+        ),
+    ] {
+        let evys = evys.clone();
+        fx.set_snapshot(|s| {
+            s.runtime.kind = runtime;
+            s.runtime.other_model = Some(OtherModel { agents, evys });
+        });
+        cx.run_until_parked();
+        let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
+        assert_eq!(status.as_ref(), format!("Ready · {says}"));
+    }
 }
 
 #[gpui::test]

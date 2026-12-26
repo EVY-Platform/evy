@@ -21,8 +21,7 @@ use serde::Serialize;
 
 use crate::runtime::HistoryTurn;
 
-/// The model a session file records: Pi's provider key and `api` (from
-/// `config/runtimes/pi/models.json`) and the model id from the settings.
+/// The model a session file records: the one Pi's profile selects, with its provider and `api`.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionModel<'a> {
     pub provider: &'a str,
