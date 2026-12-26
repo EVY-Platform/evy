@@ -1,6 +1,6 @@
 //! What the composer says when EVY takes no message, or gave one back.
 
-use evy_contracts::parts::{Blocked, PartStatus};
+use evy_contracts::parts::{Blocked, PartId, PartStatus};
 use evy_host::api::{HostSnapshot, PromptRefusal};
 
 use crate::settings::{AppAction, DesktopSettings};
@@ -35,8 +35,10 @@ pub(super) fn refusal(
         },
         PromptRefusal::RuntimeFailed => {
             let hint = debug_hint(settings);
-            match held_by(snapshot).and_then(PartStatus::trouble) {
-                Some(trouble) => {
+            match held_by(snapshot).and_then(|part| Some((part.id, part.trouble()?))) {
+                // Its reason ends with what I can do.
+                Some((PartId::Classifier, trouble)) => format!("{trouble}."),
+                Some((_, trouble)) => {
                     format!("{trouble}. Have it checked again from the debug panel ({hint}).")
                 }
                 None => {

@@ -255,7 +255,10 @@ fn a_failed_part_is_named_with_its_reason(cx: &mut TestAppContext) {
     let models = "The model is not working: it is gone";
     assert_eq!(status(&app, cx), format!("{models}. {pis}"));
     let why = reason(&app, cx);
-    assert!(why.starts_with(models), "{why}");
+    assert!(
+        why.starts_with(&format!("{models}. Have it checked again")),
+        "{why}"
+    );
 
     have_parts(&fx, cx, vec![model(PartHealth::Checking)]);
     let why = reason(&app, cx);
@@ -323,16 +326,14 @@ fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
     // The step checker gives its reason as whole sentences.
-    let why = "its library is missing. Run `fetch` and start EVY again";
+    let why = "its library is missing. Run `fetch`. Start EVY again";
     have_parts(&fx, cx, checker(failed(&format!("{why}."))));
     let trouble = format!("The part that checks each step is not working: {why}");
     assert_eq!(status(&app, cx), trouble);
     let refused = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
     let refused = refused.expect("a message is refused");
-    assert!(
-        refused.starts_with(&format!("{trouble}. Have it")),
-        "{refused}"
-    );
+    // Its reason ends with what to do: a check from the debug panel does not bring it back.
+    assert_eq!(refused, format!("{trouble}."));
     have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
 }

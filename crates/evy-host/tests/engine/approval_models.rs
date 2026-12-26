@@ -382,7 +382,7 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
         (TestClassifier::Starting(Box::pin(scripted)), "scripted"),
         (
             TestClassifier::Packaged(missing.path().to_owned()),
-            &format!("Run `scripts/fetch-classifier.sh \"{folder}\"` and start EVY again."),
+            &format!("Run `scripts/fetch-classifier.sh \"{folder}\"`."),
         ),
     ] {
         let opts = Opts {
@@ -400,6 +400,7 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
             unreachable!()
         };
         assert!(why.contains(says), "{why}");
+        assert!(why.ends_with(". Start EVY again."), "{why}");
         let refused = host.refused(None, &FX.approvals.prompt).await;
         assert!(refused.contains(&why), "{refused}");
         assert!(
@@ -429,9 +430,12 @@ async fn a_classifier_timeout_is_retried_then_stops_the_task() {
         assert_eq!(calls.load(Ordering::SeqCst), 2, "{how:?}");
         let status = host.snap().classifier;
         assert!(
-            matches!(&status, ClassifierStatus::Failed(why) if why.contains("failed twice")),
+            matches!(&status, ClassifierStatus::Failed(why)
+                if why.contains("failed twice") && why.ends_with("). Start EVY again.")),
             "{how:?}: {status:?}"
         );
+        // Nothing but a new start brings it back, so the chat promises no other try.
+        assert!(unchecked("score").ends_with("until I start EVY again."));
         host.shutdown().await;
     }
 }

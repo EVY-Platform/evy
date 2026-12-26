@@ -119,7 +119,7 @@ impl fmt::Display for LoadError {
             LoadError::Library(e) => write!(f, "native classifier library: {e}"),
             LoadError::NoLibrary { script, folder } => write!(
                 f,
-                "the step checker’s library is missing. Run `{script} \"{}\"` and start EVY again.",
+                "the step checker’s library is missing. Run `{script} \"{}\"`.",
                 folder.display()
             ),
             LoadError::Native(head, e) => write!(f, "the {head} model did not load: {e}"),

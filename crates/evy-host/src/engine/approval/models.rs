@@ -354,17 +354,20 @@ impl Core {
                 self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
             }
-            Err(reason) => self.classifier_failed(reason),
+            Err(reason) => self.classifier_failed(&reason),
         }
     }
 
-    fn classifier_failed(&mut self, reason: String) {
+    /// It stays failed until EVY starts again, so the reason ends with that.
+    fn classifier_failed(&mut self, reason: &str) {
         self.log.warn(
             Component::Engine,
             format!("the local permission model failed, so no step can run: {reason}"),
         );
         self.approvals.classifier = None;
-        self.snap.classifier = ClassifierStatus::Failed(reason);
+        let values = [("reason", reason.trim_end_matches('.'))];
+        let why = fill(&TEXT.unchecked.no_checker, &values);
+        self.snap.classifier = ClassifierStatus::Failed(why);
     }
 
     /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
@@ -475,7 +478,7 @@ impl Core {
             format!("no answer from the local permission model for operation {id} ({reason})"),
         );
         if attempt > 1 {
-            self.classifier_failed(fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
+            self.classifier_failed(&fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
             self.refuse_unchecked(Unmade::Score, CLASSIFIER);
         } else if in_time {
             self.start_scoring(&id, attempt + 1);

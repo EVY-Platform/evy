@@ -116,8 +116,10 @@ pub(super) struct Unchecked {
     pub request: String,
     /// `{why}`: the parts that are not ready.
     pub blocked: String,
-    /// Why no step can be checked any more, with `{reason}`.
+    /// Why the classifier failed during a task, with `{reason}`.
     pub failed_twice: String,
+    /// Why no step can be checked, for `{reason}`, and what I can do about it.
+    pub no_checker: String,
 }
 
 /// Why EVY stopped a runtime itself.
