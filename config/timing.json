@@ -68,6 +68,11 @@
     "stop_wait_ms": 5000,
     "stop_poll_ms": 100
   },
+  "checks": {
+    "server_answer_ms": 1000,
+    "model_load_ms": 15000,
+    "agent_session_ms": 10000
+  },
   "install": {
     "connect_timeout_ms": 2000,
     "read_timeout_ms": 120000,

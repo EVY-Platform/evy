@@ -46,6 +46,7 @@ pub struct Timing {
     pub tools: ToolTiming,
     pub sync: SyncTiming,
     pub model: ModelTiming,
+    pub checks: CheckTiming,
     pub install: InstallTiming,
     pub tool_updates: ToolUpdateTiming,
     pub pi: PiTiming,
@@ -232,6 +233,22 @@ pub struct ToolUpdateTiming {
     pub first_check_after: Duration,
     #[serde(rename = "check_every_ms", with = "ms")]
     pub check_every: Duration,
+}
+
+/// How long a check of a part (`config/parts.json`) may take. A part that works answers far
+/// sooner (`docs/dev_notes.md` has the times), so a limit is how long a broken one shows as checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckTiming {
+    /// A model server on this computer answers `/api/version` and `/api/tags`.
+    #[serde(rename = "server_answer_ms", with = "ms")]
+    pub server_answer: Duration,
+    /// The model is read into memory.
+    #[serde(rename = "model_load_ms", with = "ms")]
+    pub model_load: Duration,
+    /// A session opens on a running agent and EVY's hook attaches from it.
+    #[serde(rename = "agent_session_ms", with = "ms")]
+    pub agent_session: Duration,
 }
 
 /// The durations of [`InstallSettings`](super::operational::InstallSettings).
