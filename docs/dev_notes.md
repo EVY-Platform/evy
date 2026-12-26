@@ -145,7 +145,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **The slow checks.** What is too slow for CI runs on your computer: [`scripts/pre-push.sh`](../scripts/pre-push.sh), the last pre-push hook, runs each of these when your branch changes something it covers, and stops the push when one fails:
 
-- Clippy, then the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
+- Clippy, and beside it the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
 - The cost of the classifier, after a change to what the classifier is made of.
 
 `scripts/pre-push.sh --live` also runs the live tests on the scripted model (below), and the repeats of the changed ones: after a change to `config/`, `runtimes/`, `.github/` or `crates/` (but not only `crates/evy-desktop/`). They take about 20 minutes, so no push runs them: run them when you want them.

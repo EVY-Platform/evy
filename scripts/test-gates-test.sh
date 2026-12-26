@@ -321,6 +321,15 @@ cat >"$TMP/check.sh" <<'END'
 #!/usr/bin/env bash
 cat >/dev/null
 echo "${EVY_LIVE_PROFILE:+$EVY_LIVE_PROFILE }$*" >>"$STUB/ran"
+# until_there <pattern>: waits for a file.
+until_there() {
+    for _ in $(seq 300); do
+        if compgen -G "$1" >/dev/null; then return; fi
+        sleep 0.1
+    done
+    echo "no $1 after 30 seconds"
+    exit 1
+}
 . "$STUB/check"
 END
 chmod +x "$TMP/check.sh"
@@ -336,15 +345,17 @@ to_push() {
     echo '// changed' >>"$1"
     git add -A
 }
-# pushed <what> <exit status> <the runs of check.sh, one a line> [<option of pre-push.sh>]
+# pushed <what> <exit status> <the runs of check.sh, one a line> [<option of pre-push.sh>]. Clippy runs
+# beside the tests, so either may start first.
 pushed() {
     local status=0
     tests=$((tests + 1))
     : >"$STUB/ran"
     scripts/pre-push.sh ${4:+"$4"} >"$TMP/out" 2>&1 || status=$?
     [ "$status" = "$2" ] || flunk "$1: exit status $status: $(cat "$TMP/out")"
-    [ "$(cat "$STUB/ran")" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
+    [ "$(clippy_first)" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
 }
+clippy_first() { awk '$2 == "clippy"' "$STUB/ran" && awk '$2 != "clippy"' "$STUB/ran"; }
 # says <what> <text>: the last run printed it.
 says() { grep -qF -- "$2" "$TMP/out" || flunk "$1 is not reported: $(cat "$TMP/out")"; }
 rust="--only clippy
@@ -392,9 +403,37 @@ to_push config/classifier/a.json
 pushed "a change to the classifier" 0 "$rust
 --only classifier-cost"
 
+# Clippy fails once the tests run, and the tests wait for Clippy: they do run beside each other. The
+# tests would then go on for a minute.
 to_push crates/evy-desktop/src/a.rs
 cat >"$STUB/check" <<'END'
-[ "$2" != tests-host ]
+if [ "$2" = clippy ]; then
+    touch "$STUB/clippy-began"
+    until_there "$STUB/tests-pid"
+    echo "a lint"
+    exit 1
+fi
+until_there "$STUB/clippy-began"
+sleep 60 &
+echo "$!" >"$STUB/tests-pid.new"
+mv "$STUB/tests-pid.new" "$STUB/tests-pid"
+wait
+END
+pushed "Clippy failing beside the tests" 1 "$rust"
+says "what Clippy found" "a lint"
+says "that Clippy failed" "pre-push: clippy failed"
+for _ in $(seq 50); do
+    kill -0 "$(cat "$STUB/tests-pid")" 2>/dev/null || break
+    sleep 0.1
+done
+if kill -0 "$(cat "$STUB/tests-pid")" 2>/dev/null; then flunk "the tests go on after Clippy failed"; fi
+
+to_push crates/evy-desktop/src/a.rs
+cat >"$STUB/check" <<'END'
+if [ "$2" = tests-host ]; then
+    until_there 'target/check/passed/clippy-*'
+    exit 1
+fi
 END
 pushed "a check that fails" 1 "$rust"
 echo : >"$STUB/check"
@@ -402,7 +441,10 @@ pushed "what is left after a failure" 0 "$(tail -n 1 <<<"$rust")"
 
 to_push crates/evy-desktop/src/a.rs
 cat >"$STUB/check" <<'END'
-if [ "$2" = tests-host ]; then echo '// edited' >>crates/evy-desktop/src/a.rs; fi
+if [ "$2" = tests-host ]; then
+    until_there 'target/check/passed/clippy-*'
+    echo '// edited' >>crates/evy-desktop/src/a.rs
+fi
 END
 pushed "an edit during the last check" 0 "$rust"
 says "the edit" 'its files changed while it ran'
