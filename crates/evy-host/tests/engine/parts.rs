@@ -13,6 +13,7 @@ use evy_host::config::parts::{Limit, packaged};
 use evy_host::engine::{CheckFault, Checked};
 use evy_host::model::check::ModelFault;
 
+use super::approval_models::{held_intent, next_call};
 use super::tools::{Computer, NEW};
 use super::*;
 
@@ -950,21 +951,25 @@ async fn a_check_for_a_held_call_ends_at_the_calls_deadline() {
     host.shutdown().await;
 }
 
-/// A reading that failed may only mean that the model was busy with the task.
+/// A reading that failed may only mean that the model was busy with the task, which goes on when the
+/// second one answers.
 #[tokio::test]
 async fn a_failed_reading_of_a_request_has_the_model_checked_after_the_task() {
     let fixture = HostFixture::new();
     fixture.fakes.pi.hold_turns().unwrap();
     let (script, _asks) = Script::holding(&[]);
-    let (intent, read) = counted_intent(|_| None);
+    let (intent, mut readings) = held_intent();
     let opts = Opts {
         intent,
         ..checked_by(&script)
     };
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
-    hook.run("write", call("workspace_write")).await;
-    assert_eq!(read.load(Ordering::SeqCst), 1);
+    let write = hook.ask("write", call("workspace_write"));
+    drop(next_call(&mut readings).await);
+    let nothing = neutral_intent()(&FX.prompts.greeting).await.unwrap();
+    next_call(&mut readings).await.send(nothing).unwrap();
+    assert!(allowed(&write.await.unwrap().unwrap()));
     assert_eq!(script.checks(Of::Model), 1, "the task runs");
     host.stop(&chat).await;
     waits::until("the check", TIMING.timeout(), || {

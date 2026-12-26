@@ -123,6 +123,8 @@
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
+    "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box.",
+    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it.",
     "blocked": "The step didn’t run and EVY stopped this task. {why}.",
     "failed_twice": "the step checker failed twice ({reason})",
     "no_checker": "{reason}. Start EVY again."

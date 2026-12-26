@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use evy_contracts::{fill, load, placeholders};
 use serde::Deserialize;
 
+use super::Failure;
 use super::contract::{Chat, IntentOptions, IntentRoles, options_in_shared_context};
-use super::{Failure, Unavailable};
 
 evy_contracts::wire_enum! {
     /// What a message sent during a task is about.
@@ -69,13 +69,6 @@ impl From<Result<SteerAbout, Failure>> for SteerReading {
 #[async_trait]
 pub(crate) trait SteerReader: Send + Sync {
     async fn read(&self, question: SteerQuestion) -> SteerReading;
-}
-
-#[async_trait]
-impl SteerReader for Unavailable {
-    async fn read(&self, _question: SteerQuestion) -> SteerReading {
-        Err(Failure::Unreachable).into()
-    }
 }
 
 const STEER_JSON: &str = include_str!("../../../../../config/contracts/steer.json");

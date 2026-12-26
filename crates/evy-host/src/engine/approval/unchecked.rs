@@ -20,7 +20,7 @@ pub(super) enum Unmade {
     Page,
     /// Its page's subject, before the step's deadline.
     PageInTime,
-    /// The reading of my request.
+    /// The reading of my request, after a second try or before the step's deadline.
     Request,
     /// None was begun, since a part EVY needs is not ready, as these words say.
     Blocked(String),
@@ -28,7 +28,7 @@ pub(super) enum Unmade {
 
 impl Unmade {
     /// What the chat says of the task that ended.
-    pub(super) fn told(self) -> Cow<'static, str> {
+    pub(super) fn told(self, cause: Cause) -> Cow<'static, str> {
         let texts = &TEXT.unchecked;
         let text = match self {
             Unmade::Score => &texts.score,
@@ -36,7 +36,11 @@ impl Unmade {
             Unmade::Inputs => &texts.inputs,
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
-            Unmade::Request => &texts.request,
+            Unmade::Request => match cause {
+                Cause::Prerequisite(_) => &texts.request_unanswered,
+                Cause::Elsewhere => &texts.request_not_asked,
+                Cause::Unusable | Cause::Blocked => &texts.request,
+            },
             Unmade::Blocked(why) => return fill(&texts.blocked, &[("why", &why)]).into(),
         };
         text.into()
@@ -56,6 +60,8 @@ pub(super) enum Part {
 pub(super) enum Cause {
     /// The part itself did not answer.
     Prerequisite(Part),
+    /// The model's address is not this computer's, so it was not asked.
+    Elsewhere,
     /// Nothing is wrong with the part: what it was asked or what it answered cannot be used.
     Unusable,
     /// A part EVY needs is not ready.
@@ -66,10 +72,10 @@ pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(Part::Classifier);
 
 impl From<Failure> for Cause {
     fn from(failure: Failure) -> Cause {
-        if failure.is_of_the_model() {
-            Cause::Prerequisite(Part::Model)
-        } else {
-            Cause::Unusable
+        match failure {
+            Failure::NotLoopback => Cause::Elsewhere,
+            failure if failure.is_of_the_model() => Cause::Prerequisite(Part::Model),
+            _ => Cause::Unusable,
         }
     }
 }
@@ -80,6 +86,7 @@ impl Cause {
         match self {
             Cause::Prerequisite(Part::Classifier) => "the classifier did not answer",
             Cause::Prerequisite(Part::Model) => "the model did not answer",
+            Cause::Elsewhere => "the model's address is not this computer's",
             Cause::Blocked => "a part EVY needs is not ready",
             Cause::Unusable => "what the check needs cannot be used",
         }

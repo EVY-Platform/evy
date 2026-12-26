@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 use super::native::answer_native;
 use super::unchecked::{CLASSIFIER, Cause, Part, Unmade};
-use super::{Asks, Intent, OpState, deny};
+use super::{Asks, OpState, deny};
 use crate::acp::PermissionReply;
 use crate::config::Component;
 use crate::engine::Core;
@@ -24,7 +24,8 @@ use crate::tools::permissions::CheckReply;
 impl Core {
     /// The one way to refuse a step because a check of it could not be made. It ends the task: every
     /// call the turn holds is denied, those with their checks made included, so none runs afterwards.
-    /// When no part of EVY is at fault, all I asked for in the turn comes back with its end.
+    /// All I asked for in the turn comes back with its end when no part of EVY is at fault, and always
+    /// when EVY could not read it.
     pub(super) fn refuse_unchecked(&mut self, unmade: Unmade, cause: Cause) {
         self.log.warn(
             Component::Engine,
@@ -34,12 +35,16 @@ impl Core {
             ),
         );
         if let Some(turn) = self.turn.as_mut()
-            && matches!(cause, Cause::Unusable)
+            && (matches!(cause, Cause::Unusable) || matches!(unmade, Unmade::Request))
             && turn.scheduled.is_none()
         {
             turn.approvals.returned = Some(turn.said());
         }
-        self.stop_turn(&unmade.told(), Denial::Unavailable, Denial::Unavailable);
+        self.stop_turn(
+            &unmade.told(cause),
+            Denial::Unavailable,
+            Denial::Unavailable,
+        );
         if matches!(cause, Cause::Prerequisite(Part::Model)) {
             self.request_full_check(PartId::LocalModel, Asker::Health);
         }
@@ -194,9 +199,7 @@ impl Core {
         let approvals = &mut turn.approvals;
         // A name that failed once is not tried again for steps that are gone.
         (self.approvals.naming).retain(|_, naming| naming.failed.is_none());
-        // Cancel the calls and discard any result already queued.
-        approvals.extraction = None;
-        approvals.intent = Intent::None;
+        approvals.intent.cancel();
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;
         }

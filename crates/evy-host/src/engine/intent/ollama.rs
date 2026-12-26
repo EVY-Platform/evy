@@ -234,8 +234,8 @@ impl OllamaExtractor {
     }
 
     /// Extract the owner's request. A message that cannot be sent whole is a failure
-    /// ([`Failure::OversizedRequest`]) and is never shortened. Every piece of evidence in the reply must be the owner's own
-    /// words. Any other failure is its reason code: no candidates, and so no inferred coverage.
+    /// ([`Failure::OversizedRequest`]) and is never shortened. Every piece of evidence in the reply must
+    /// be the owner's own words. A failure is its reason code only.
     pub(crate) async fn run(&self, message: &str) -> Result<Candidates, Failure> {
         let chat = INTENT.chat();
         let request = self.request(&chat, user_turn(message), self.limits.max_request_bytes)?;
