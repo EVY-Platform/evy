@@ -99,13 +99,29 @@ pub enum AfterFailure {
     Lost(anyhow::Error),
 }
 
+/// An update that ended and is not judged yet: the version before it is kept until then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// Of this update alone.
+    pub id: String,
+    /// The version it brought.
+    pub version: String,
+}
+
+/// The versions of an update that was put back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WentBack {
+    pub new: String,
+    pub old: String,
+}
+
 /// Brings one tool to this computer. `needs` are the folders of the programs the tool needs: they
 /// lead the `PATH` of its commands.
 #[async_trait]
 pub trait Provider: fmt::Debug + Send + Sync {
     /// Where the tool is now, if it is there. Changes nothing, except that it puts back the version
-    /// before an update that never ended. The error says that this failed, or that the program I named
-    /// is not the tool.
+    /// before an update that never ended: one that is pending stays. The error says that this failed,
+    /// or that the program I named is not the tool.
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
 
     /// Where the tool is now, as [`Provider::locate`] says it, from reading alone. An update that
@@ -133,7 +149,8 @@ pub trait Maintained: Provider {
     fn update_way(&self, current: &Resolved) -> Result<UpdateWay>;
 
     /// Installs the latest version over the copy `current`, which [`Provider::locate`] just found, and
-    /// checks that it works, else puts `current` back. The caller adds the version of a server, which
+    /// checks that it works, else puts `current` back. The update is [`Self::pending`] then, and no
+    /// other may begin before it is accepted or put back. The caller adds the version of a server, which
     /// the look does not say, when it knows it. Nothing may run from the copy meanwhile, except a
     /// server the tool's own spec restarts. Whoever installed the copy stays its [`Source`].
     async fn update(
@@ -142,6 +159,22 @@ pub trait Maintained: Provider {
         needs: &[PathBuf],
         progress: &UpdateProgress,
     ) -> Result<Resolved, FailedUpdate>;
+
+    /// The update of `current` that is not judged yet, whichever of my hosts made it. `None` for
+    /// `current` stands for a copy that no look finds. Changes nothing.
+    fn pending(&self, current: Option<&Resolved>) -> Result<Option<Pending>>;
+
+    /// Drops the version before the pending update `id`. Does nothing when that one is settled.
+    async fn accept(&self, id: &str) -> Result<()>;
+
+    /// Puts back the version before the pending update `id`, and checks that it is there. `None`: that
+    /// one is settled, and nothing was done.
+    async fn put_back(
+        &self,
+        id: &str,
+        needs: &[PathBuf],
+        progress: &ProgressSink,
+    ) -> Result<Option<WentBack>>;
 
     /// Removes `program`, which EVY installed, with all its installer put there. The error says that
     /// EVY did not install it.

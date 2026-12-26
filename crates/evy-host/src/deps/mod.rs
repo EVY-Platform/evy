@@ -17,6 +17,7 @@ pub(crate) mod system;
 pub mod toolset;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -89,6 +90,9 @@ evy_contracts::wire_enum! {
 struct Dependencies {
     /// The file a host locks while it runs an official installer. `{home}` is the owner's home.
     lock: PerOs<String>,
+    /// The folder of the versions that updates replaced, for as long as the new ones are not judged.
+    /// My hosts share it as they do the programs.
+    kept: PerOs<String>,
     purposes: BTreeMap<Purpose, Choice>,
     /// The tool that runs as each runtime.
     runtimes: BTreeMap<RuntimeKind, String>,
@@ -143,6 +147,7 @@ struct Tool {
 #[derive(Debug)]
 pub struct Registry {
     lock: PerOs<String>,
+    kept: PerOs<String>,
     purposes: BTreeMap<Purpose, Choice>,
     runtimes: BTreeMap<RuntimeKind, String>,
     tools: BTreeMap<String, Tool>,
@@ -162,6 +167,7 @@ impl Registry {
     fn new(text: &str) -> Result<Registry> {
         let Dependencies {
             lock,
+            kept,
             purposes,
             runtimes,
             tools,
@@ -171,6 +177,7 @@ impl Registry {
             .collect::<Result<_>>()?;
         let registry = Registry {
             lock,
+            kept,
             purposes,
             runtimes,
             tools,
@@ -242,7 +249,8 @@ impl Registry {
         values: Vec<(String, String)>,
     ) -> Result<SystemTool> {
         let Tool { spec, named_by, .. } = self.tool(tool)?;
-        let place = Place::for_host(config, owner, tool, named_by.as_deref(), values)?;
+        let kept = shared(&self.kept, config, owner)?.join(tool);
+        let place = Place::for_host(config, owner, (tool, named_by.as_deref()), kept, values)?;
         Ok(SystemTool::new(tool, spec.clone(), place))
     }
 
@@ -252,9 +260,8 @@ impl Registry {
         config: &HostConfig,
         owner: &HostEnvironment,
     ) -> Result<InstallLock> {
-        let home = system::home(config.install_home.as_deref(), owner)?;
-        let file = evy_contracts::fill(self.lock.get(Os::current()?), &[("home", &home)]);
-        Ok(InstallLock::new(file.into(), config.settings.install()))
+        let file = shared(&self.lock, config, owner)?;
+        Ok(InstallLock::new(file, config.settings.install()))
     }
 
     /// `tool` after everything it needs, each once.
@@ -345,6 +352,12 @@ impl Tool {
             named_by: entry.named_by,
         })
     }
+}
+
+/// The `place` that my hosts on the computer of `config` share.
+fn shared(place: &PerOs<String>, config: &HostConfig, owner: &HostEnvironment) -> Result<PathBuf> {
+    let home = system::home(config.install_home.as_deref(), owner)?;
+    Ok(evy_contracts::fill(place.get(Os::current()?), &[("home", &home)]).into())
 }
 
 /// The spec file `path`, which `tool` names.

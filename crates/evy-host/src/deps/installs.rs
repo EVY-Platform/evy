@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use super::download::Unreached;
 use super::elevate::Refused;
 use super::progress::ProgressSink;
-use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved};
+use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved, WentBack};
 use crate::config::InstallSettings;
 use crate::config::timing::Backoff;
 use crate::disk::{is_locked, try_lock};
@@ -64,6 +64,12 @@ pub(crate) struct Messages {
     pub(super) keeping: String,
     pub(super) going_back: String,
     pub(super) not_updated: NotUpdated,
+    /// Why no update begins on a tool whose last one is pending.
+    pub(super) unjudged: String,
+    /// `{tool}` was put back from the version `{new}` to `{old}`.
+    went_back: String,
+    /// `{tool}` was not, for `{reason}`.
+    pub(super) not_put_back: String,
     /// `{tool}` and the `{step}` of its update, for which the runtime is stopped.
     pub(crate) updating: String,
     /// `{tool}` and the `{reason}`, for each of these.
@@ -120,6 +126,17 @@ impl FailedUpdate {
         fill(
             template,
             &[("tool", label), ("reason", &reason), ("lost", &lost)],
+        )
+    }
+}
+
+impl WentBack {
+    /// What to tell me. `label` is the name messages use for the tool.
+    pub fn message(&self, label: &str) -> String {
+        let WentBack { new, old } = self;
+        fill(
+            &MESSAGES.went_back,
+            &[("tool", label), ("new", new), ("old", old)],
         )
     }
 }

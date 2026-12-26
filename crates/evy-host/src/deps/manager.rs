@@ -15,7 +15,7 @@ use super::environment::HostEnvironment;
 use super::installs::{InstallLock, MESSAGES, held_by, labelled};
 use super::progress::ProgressSink;
 use super::provider::{
-    AfterFailure, FailedUpdate, Maintained, Resolved, UpdateProgress, UpdateWay,
+    AfterFailure, FailedUpdate, Maintained, Pending, Resolved, UpdateProgress, UpdateWay, WentBack,
 };
 use super::toolset::Programs;
 use super::{Purpose, Registry};
@@ -63,6 +63,8 @@ pub struct Looked {
     pub program: Option<Resolved>,
     /// Whether and how the program can be updated.
     pub way: Option<UpdateWay>,
+    /// Its update that is not judged yet.
+    pub pending: Option<Pending>,
     /// Why it could not be looked at, to tell me.
     pub failure: Option<String>,
 }
@@ -91,10 +93,10 @@ pub struct FailedChange {
     pub held: Option<HoldReason>,
 }
 
-/// How a change of a tool ended.
+/// How a change of a tool ended, and what came of it.
 #[derive(Debug)]
-pub struct Changed {
-    pub result: Result<(), FailedChange>,
+pub struct Changed<T = ()> {
+    pub result: Result<T, FailedChange>,
     /// The tool, and what it needs where that was installed too, as they are now.
     pub now: Vec<Looked>,
 }
@@ -265,6 +267,13 @@ impl ToolManager {
                 now: vec![before],
             };
         }
+        if before.pending.is_some() {
+            let error = anyhow!(MESSAGES.unjudged.clone());
+            return Changed {
+                now: vec![before],
+                ..Changed::not_updated(&tool.label, error)
+            };
+        }
         before.know(&wanted.current);
         let current = match before.wanted(&wanted.current) {
             Ok(current) => current,
@@ -278,10 +287,11 @@ impl ToolManager {
         let updated = tool.update(current, &there, progress).await;
         let failed = match updated {
             Ok(updated) => {
-                before.program = Some(updated);
+                let mut now = tool.look(&there).await;
+                now.know(&updated);
                 return Changed {
                     result: Ok(()),
-                    now: vec![before],
+                    now: vec![now],
                 };
             }
             Err(failed) => failed,
@@ -299,6 +309,55 @@ impl ToolManager {
         Changed {
             now: vec![now],
             ..Changed::failed(error, message)
+        }
+    }
+
+    /// Drops the version of `name` before its pending update `id`, which works. Another update, or
+    /// one that is settled, stays as it is.
+    pub async fn accept(&self, name: &str, id: &str) -> Changed {
+        let held = match self.begin(name, &ProgressSink::discard()).await {
+            Ok(held) => held,
+            Err(error) => return Changed::not_begun(error),
+        };
+        let tool = held.tool;
+        let accepted = tool.provider.accept(id).await;
+        let mut there = look_at(self.chain(tool)).await;
+        let result = accepted.map_err(|error| {
+            let message = format!("{error:#}");
+            FailedChange::new(error, message)
+        });
+        Changed {
+            result,
+            now: there.pop().into_iter().collect(),
+        }
+    }
+
+    /// Puts back the version of `name` before its pending update `id`, which does not work. `None`:
+    /// that one is settled, and nothing was done.
+    pub async fn put_back(
+        &self,
+        name: &str,
+        id: &str,
+        progress: &ProgressSink,
+    ) -> Changed<Option<WentBack>> {
+        let held = match self.begin(name, progress).await {
+            Ok(held) => held,
+            Err(error) => return Changed::not_begun(error),
+        };
+        let tool = held.tool;
+        let needs = self.chain(tool).filter(|other| other.name != tool.name);
+        let there = look_at(needs).await;
+        let back = match tool.folders(&there) {
+            Ok(needs) => tool.provider.put_back(id, &needs, progress).await,
+            Err(error) => Err(error),
+        };
+        let result = back.map_err(|error| {
+            let message = tool.says(&MESSAGES.not_put_back, &error);
+            FailedChange::new(error, message)
+        });
+        Changed {
+            result,
+            now: vec![tool.look(&there).await],
         }
     }
 
@@ -373,17 +432,25 @@ impl ManagedTool {
                 LookBy::Reading => self.provider.observe(&needs).await?,
             };
             let way = (program.as_ref()).map(|program| self.provider.update_way(program));
-            anyhow::Ok((program, way.transpose()?))
+            let pending = self.provider.pending(program.as_ref())?;
+            anyhow::Ok((program, way.transpose()?, pending))
         };
-        let (program, way, failure) = match looked.await {
-            Ok((program, way)) => (program, way, None),
-            Err(error) => (None, None, Some(format!("{error:#}"))),
-        };
-        Looked {
-            tool: self.name.clone(),
-            program,
-            way,
-            failure,
+        let tool = self.name.clone();
+        match looked.await {
+            Ok((program, way, pending)) => Looked {
+                tool,
+                program,
+                way,
+                pending,
+                failure: None,
+            },
+            Err(error) => Looked {
+                tool,
+                program: None,
+                way: None,
+                pending: None,
+                failure: Some(format!("{error:#}")),
+            },
         }
     }
 
@@ -437,22 +504,22 @@ impl Looked {
     }
 }
 
-impl Changed {
+impl<T> Changed<T> {
     /// It failed before any tool was looked at.
-    pub fn failed(error: anyhow::Error, message: String) -> Changed {
+    pub fn failed(error: anyhow::Error, message: String) -> Changed<T> {
         Changed {
             result: Err(FailedChange::new(error, message)),
             now: Vec::new(),
         }
     }
 
-    fn not_begun(error: anyhow::Error) -> Changed {
+    fn not_begun(error: anyhow::Error) -> Changed<T> {
         let message = format!("{error:#}");
         Changed::failed(error, message)
     }
 
     /// `error` kept an update of the tool that messages name `label` from beginning.
-    pub fn not_updated(label: &str, error: anyhow::Error) -> Changed {
+    pub fn not_updated(label: &str, error: anyhow::Error) -> Changed<T> {
         let reason = format!("{error:#}");
         let values = [("tool", label), ("reason", &reason)];
         let message = fill(&MESSAGES.not_updated.unchanged, &values);

@@ -327,16 +327,39 @@ impl Computer {
 
     /// `tool` alone, as its provider.
     pub(super) fn tool(&self, tool: &str) -> SystemTool {
+        self.tool_of(tool, &self.config)
+    }
+
+    /// `tool` alone, for the host `config` is for.
+    pub(super) fn tool_of(&self, tool: &str, config: &HostConfig) -> SystemTool {
         let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
         (self.registry)
-            .system_tool(tool, &self.config, &self.owner(&path), Vec::new())
+            .system_tool(tool, config, &self.owner(&path), Vec::new())
             .unwrap()
     }
 
     /// Every tool of this computer, whose model server is elsewhere.
     pub(super) fn manager(&self) -> ToolManager {
+        self.manager_of(&self.config)
+    }
+
+    /// [`Self::manager`] of the host `config` is for.
+    pub(super) fn manager_of(&self, config: &HostConfig) -> ToolManager {
         let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
-        ToolManager::for_host(&self.registry, &self.config, &self.owner(&path), None).unwrap()
+        ToolManager::for_host(&self.registry, config, &self.owner(&path), None).unwrap()
+    }
+
+    /// Another host of the same owner.
+    pub(super) fn other_host(&self) -> HostConfig {
+        let mut other = self.config.clone();
+        other.data_dir = self.path("other-data");
+        other
+    }
+
+    /// Where every host keeps the version of `tool` before an update.
+    pub(super) fn kept(&self, tool: &str) -> PathBuf {
+        let kept = crate::deps::shared(&self.registry.kept, &self.config, &self.owner(""));
+        kept.unwrap().join(tool)
     }
 
     pub(super) fn toolset(&self, tool: &str) -> Toolset {

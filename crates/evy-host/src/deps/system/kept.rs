@@ -6,19 +6,48 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::create_private_dir;
-use crate::deps::provider::Resolved;
+use crate::deps::provider::{Pending, Resolved};
 use crate::disk::{copy_path, remove_path, sync_paths};
 
-/// What a host that ends before the update does needs to go back. It is saved once everything is
-/// kept, and removed once the update or the way back ended well.
+/// What any of my hosts needs to go back. It is saved once everything is kept, and removed once the
+/// new version is accepted or the way back ended well.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Kept {
+    /// Made new by each update, so that what was found out of one never settles another.
+    pub(super) id: String,
     /// With the version that was there, as far as it is known, and who installed it.
     pub(super) program: Resolved,
     pub(super) by: KeptBy,
-    /// The way back was tried and failed. The owner may repair the tool then.
-    pub(super) failed: bool,
+    /// The data folder of the host that made the update. Only that one knows whether the copy is its
+    /// own.
+    pub(super) host: PathBuf,
+    pub(super) state: KeptState,
+}
+
+impl Kept {
+    pub(super) fn pending(&self) -> Option<Pending> {
+        match &self.state {
+            KeptState::Pending { version } => Some(Pending {
+                id: self.id.clone(),
+                version: version.clone(),
+            }),
+            KeptState::Changing | KeptState::Failed { .. } => None,
+        }
+    }
+}
+
+/// How far an update came.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum KeptState {
+    /// Its steps run. Once no host holds the lock, it is one that never ended.
+    Changing,
+    /// `version` is there and passed the check of its spec. It is not judged yet.
+    Pending { version: String },
+    /// The way back was tried and failed. The owner may repair the tool then. `version` is the one it
+    /// was to go back from, when that one was there.
+    Failed { version: Option<String> },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

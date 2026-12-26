@@ -63,6 +63,9 @@ pub(crate) struct Place {
     pub data: PathBuf,
     /// Holds the downloads. Exists only while the installer runs.
     pub work: PathBuf,
+    /// Holds the version an update replaces, until the new one is judged. Beside it, as `.json`, is
+    /// what that update is.
+    pub kept: PathBuf,
     /// The only program that will do, when I name one.
     pub named: Option<NamedProgram>,
     /// Folders to look in before the spec's own.
@@ -74,13 +77,14 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// Where the host `config` is for has `tool`, which I can name with the variable `named_by`. In a
-    /// folder that stands for this computer, the folders of the real one's `PATH` do not count.
+    /// Where the host `config` is for has `tool`, which I can name with the variable `named_by`, and
+    /// where all of my hosts have the version of it that is `kept`. In a folder that stands for this
+    /// computer, the folders of the real one's `PATH` do not count.
     pub(super) fn for_host(
         config: &HostConfig,
         owner: &HostEnvironment,
-        tool: &str,
-        named_by: Option<&str>,
+        (tool, named_by): (&str, Option<&str>),
+        kept: PathBuf,
         values: Vec<(String, String)>,
     ) -> Result<Place> {
         let programs = config.settings.programs();
@@ -99,6 +103,7 @@ impl Place {
             root: config.install_home.clone(),
             data: std::path::absolute(&config.data_dir)?,
             work: config.layout().system_install_dir(tool),
+            kept,
             named,
             search_path,
             values,

@@ -241,7 +241,7 @@ impl Core {
         let label = self.tools.label(tool).to_owned();
         self.change_tool(op, async move {
             let Some(model) = model else {
-                return manager.update(&wanted, &progress).await;
+                return updated_for_good(&manager, &wanted, &progress).await;
             };
             model.pause(MESSAGES.beginning.clone()).await;
             let program = &wanted.current.program;
@@ -250,7 +250,7 @@ impl Core {
             {
                 return Changed::not_updated(&label, error);
             }
-            let mut changed = manager.update(&wanted, &progress).await;
+            let mut changed = updated_for_good(&manager, &wanted, &progress).await;
             if servers == Some(Servers::EndAfter)
                 && changed.result.is_ok()
                 && let Err(error) = model.end_servers(program).await
@@ -469,4 +469,21 @@ impl Core {
         let values = [("tool", label), ("step", running.step.as_str())];
         Some(fill(&MESSAGES.updating, &values))
     }
+}
+
+/// Makes the update `wanted` and accepts it: the check of the tool's own spec, which it passed, is the
+/// whole of its judgement.
+async fn updated_for_good(
+    manager: &ToolManager,
+    wanted: &WantedUpdate,
+    progress: &UpdateProgress,
+) -> Changed {
+    let mut changed = manager.update(wanted, progress).await;
+    if changed.result.is_ok()
+        && let Some(now) = changed.now.last_mut()
+        && let Some(pending) = now.pending.take()
+    {
+        changed.result = (manager.accept(&wanted.current.tool, &pending.id).await).result;
+    }
+    changed
 }

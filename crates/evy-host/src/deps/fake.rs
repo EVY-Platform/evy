@@ -14,9 +14,11 @@ use super::installs::InstallLock;
 use super::manager::ToolManager;
 use super::progress::ProgressSink;
 use super::provider::{
-    AfterFailure, FailedUpdate, Maintained, Provider, Resolved, Servers, UpdateProgress, UpdateWay,
+    AfterFailure, FailedUpdate, Maintained, Pending, Provider, Resolved, Servers, UpdateProgress,
+    UpdateWay, WentBack,
 };
 use crate::config::Settings;
+use crate::fresh::new_id;
 
 /// How the updates of a [`FakeTool`] fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,13 @@ pub enum FakeFailure {
 /// What a [`FakeTool`] calls when it is changed.
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// How the pending updates of a [`FakeTool`] were settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeSettled {
+    Accepted(String),
+    PutBack(WentBack),
+}
+
 struct State {
     found: Option<Resolved>,
     /// Only its running server says its version.
@@ -39,6 +48,11 @@ struct State {
     held: Option<Arc<Notify>>,
     on_update: Option<OnChange>,
     on_install: Option<OnChange>,
+    on_put_back: Option<OnChange>,
+    /// With the copy that was there before.
+    pending: Option<(Pending, Resolved)>,
+    settled: Vec<FakeSettled>,
+    fail_put_back: Option<String>,
     newest_asked: usize,
     updates: usize,
     installs: usize,
@@ -48,6 +62,20 @@ struct State {
     unreadable: Option<String>,
     /// The looks that may change something.
     locates: usize,
+}
+
+impl State {
+    fn pend(&mut self, new: &str, old: Resolved) {
+        let pending = Pending {
+            id: new_id(),
+            version: new.to_owned(),
+        };
+        self.pending = Some((pending, old));
+    }
+
+    fn take_pending(&mut self, id: &str) -> Option<(Pending, Resolved)> {
+        self.pending.take_if(|(pending, _)| pending.id == id)
+    }
 }
 
 /// One tool of the [`ToolManager`] that [`FakeTool::manager`] makes.
@@ -78,6 +106,10 @@ impl FakeTool {
                 held: None,
                 on_update: None,
                 on_install: None,
+                on_put_back: None,
+                pending: None,
+                settled: Vec::new(),
+                fail_put_back: None,
                 newest_asked: 0,
                 updates: 0,
                 installs: 0,
@@ -165,6 +197,33 @@ impl FakeTool {
     /// Called as each install that does not fail puts the tool there.
     pub fn on_install(&self, f: impl Fn() + Send + Sync + 'static) {
         self.state().on_install = Some(Arc::new(f));
+    }
+
+    /// Called as each version before an update is there again.
+    pub fn on_put_back(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.state().on_put_back = Some(Arc::new(f));
+    }
+
+    /// The next version before an update cannot be put back, for `why`.
+    pub fn fail_next_put_back(&self, why: &str) {
+        self.state().fail_put_back = Some(why.to_owned());
+    }
+
+    /// An update from `old` to `new` is not judged yet, as another host or an earlier start left it.
+    pub fn leave_pending(&self, old: &str, new: &str, source: Source) {
+        let old = self.at(old, source);
+        self.put(new, source);
+        self.state().pend(new, old);
+    }
+
+    pub fn pending_version(&self) -> Option<String> {
+        let state = self.state();
+        (state.pending.as_ref()).map(|(pending, _)| pending.version.clone())
+    }
+
+    /// How its pending updates were settled, in order.
+    pub fn settled(&self) -> Vec<FakeSettled> {
+        self.state().settled.clone()
     }
 
     /// How often its latest version was asked for.
@@ -299,13 +358,58 @@ impl Maintained for FakeTool {
                 let newest = self.state().newest.clone();
                 let newest = newest.or(current.version.clone()).unwrap_or_default();
                 self.put(&newest, current.source);
+                self.state().pend(&newest, current.clone());
                 Ok(self.at(&newest, current.source))
             }
         }
     }
 
+    fn pending(&self, _current: Option<&Resolved>) -> Result<Option<Pending>> {
+        let state = self.state();
+        Ok(state.pending.as_ref().map(|(pending, _)| pending.clone()))
+    }
+
+    async fn accept(&self, id: &str) -> Result<()> {
+        let mut state = self.state();
+        if let Some((pending, _)) = state.take_pending(id) {
+            state.settled.push(FakeSettled::Accepted(pending.version));
+        }
+        Ok(())
+    }
+
+    async fn put_back(
+        &self,
+        id: &str,
+        _needs: &[PathBuf],
+        progress: &ProgressSink,
+    ) -> Result<Option<WentBack>> {
+        let (back, on_put_back) = {
+            let mut state = self.state();
+            let Some((pending, old)) = state.take_pending(id) else {
+                return Ok(None);
+            };
+            if let Some(why) = state.fail_put_back.take() {
+                bail!("{why}");
+            }
+            let back = WentBack {
+                new: pending.version,
+                old: old.version.clone().unwrap_or_default(),
+            };
+            state.found = Some(old);
+            state.settled.push(FakeSettled::PutBack(back.clone()));
+            (back, state.on_put_back.clone())
+        };
+        progress.report("putting it back");
+        if let Some(on_put_back) = on_put_back {
+            on_put_back();
+        }
+        Ok(Some(back))
+    }
+
     async fn remove(&self, _program: &Resolved) -> Result<()> {
-        self.state().found = None;
+        let mut state = self.state();
+        state.found = None;
+        state.pending = None;
         Ok(())
     }
 }

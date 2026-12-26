@@ -574,6 +574,7 @@ mod tests {
                 source: Source::InstalledByEvy,
             }),
             way: None,
+            pending: None,
             failure: None,
         }]);
         tools.end();
@@ -605,6 +606,7 @@ mod tests {
                 tool: "catboost".to_owned(),
                 program,
                 way: None,
+                pending: None,
                 failure: None,
             }]);
             let uses = Uses {
