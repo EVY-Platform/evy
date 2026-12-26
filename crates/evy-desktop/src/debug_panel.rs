@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use evy_contracts::parts::{PartHealth, PartStatus};
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_host::api::{
@@ -553,6 +554,60 @@ impl DebugPanel {
     }
 
     /// Counts only: no question, effect, details or grant subject.
+    fn parts_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.settings;
+        let parts = &self.snapshot.parts;
+        let mut body = v_flex().gap(ui.theme.spacing.md);
+        if parts.is_empty() {
+            body = body.child(kv(ui, "parts", "none"));
+        }
+        let parts = parts.iter().map(|part| self.part_rows(part, cx));
+        section_with(ui, "Parts", body.children(parts)).into_any_element()
+    }
+
+    /// How a part is, what its last full check was asked for, and what it can do without.
+    fn part_rows(&self, part: &PartStatus, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let ui = self.settings;
+        let palette = &ui.theme.palette;
+        let (id, name) = (part.id, part.id.as_str());
+        let (health, color) = match &part.health {
+            PartHealth::Ready => ("ready".to_owned(), palette.green),
+            PartHealth::Failed { reason } => (format!("failed: {reason}"), palette.red),
+            PartHealth::Checking => {
+                let waits_for = part
+                    .waits_for
+                    .map(|other| format!("waits for {}", other.as_str()));
+                let why = waits_for.or_else(|| part.step.clone());
+                let why = why.map_or_else(String::new, |why| format!(": {why}"));
+                (format!("checking{why}"), palette.yellow)
+            }
+        };
+        let sub_checks = part.sub_checks.iter().map(|sub| match &sub.failure {
+            None => kv(ui, sub.name.clone(), "works"),
+            Some(why) => kv_colored(ui, sub.name.clone(), why.clone(), palette.yellow),
+        });
+        let again = Button::new(SharedString::from(format!("check-{name}")))
+            .ghost()
+            .xsmall()
+            .label("Check again")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.send(Command::CheckPart(id), cx);
+            }));
+        v_flex()
+            .id(SharedString::from(format!("debug-part-{name}")))
+            .test_support()
+            .aria_label(format!("{name} {health}"))
+            .gap(ui.theme.spacing.xs)
+            .child(
+                h_flex()
+                    .items_start()
+                    .child(kv_colored(ui, name, health, color).flex_1().min_w_0())
+                    .child(again),
+            )
+            .children(part.checked.clone().map(|what| kv(ui, "checked", what)))
+            .children(sub_checks)
+    }
+
     fn permissions_section(&self) -> AnyElement {
         let ui = self.settings;
         let s = &self.snapshot;
@@ -694,6 +749,7 @@ impl Render for DebugPanel {
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
                     .child(self.features_section())
+                    .child(self.parts_section(cx))
                     .child(self.store_section())
                     .child(self.permissions_section())
                     .child(self.switch_section(now))

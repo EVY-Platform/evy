@@ -14,6 +14,17 @@
     "downloading": "downloading",
     "downloading_part": "downloading, {percent}%"
   },
+  "status_line": {
+    "counting": "Getting ready · {passed} of {total} checks passed",
+    "starting": "Getting ready…"
+  },
+  "list": {
+    "line": "{name} · {state}",
+    "ready": "Ready",
+    "checking": "Checking",
+    "waiting": "Waiting for {name}",
+    "failed": "Not working: {reason}"
+  },
   "states": {
     "not_working": "{name} is not working: {reason}",
     "not_ready": "{name} is not ready yet"

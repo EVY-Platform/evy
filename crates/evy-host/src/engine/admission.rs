@@ -1,18 +1,12 @@
 //! Whether EVY takes a message now, and what happens to one it does not take.
 
-use evy_contracts::parts::{Blocked, PartStatus};
+use evy_contracts::parts::{Blocked, troubles};
 
 use super::Core;
 use super::switch_state::Held;
 use super::turn_state::Origin;
 use crate::api::{Event, PromptRefusal};
 use crate::config::Component;
-
-/// What is wrong with each of `parts`.
-pub(super) fn troubles(parts: &[PartStatus]) -> String {
-    let each: Vec<String> = parts.iter().filter_map(PartStatus::trouble).collect();
-    each.join(". ")
-}
 
 impl Core {
     pub(super) fn held_by(&self) -> Option<Held<'_>> {

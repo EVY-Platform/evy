@@ -1,6 +1,6 @@
 //! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
 //! messages and the composer, and the header opens the permissions panel. This module holds the
-//! chat's state and the composer; `header`, `transcript`, `reply`, `waiting`, `approval` and
+//! chat's state and the composer; `header`, `parts`, `transcript`, `reply`, `waiting`, `approval` and
 //! `permissions` draw the rest.
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
@@ -34,6 +34,7 @@ use tokio::sync::mpsc::UnboundedSender;
 mod approval;
 mod header;
 mod notices;
+mod parts;
 mod permissions;
 mod question;
 mod reply;
@@ -46,7 +47,7 @@ pub use state::{Row, Waiting};
 
 use notices::{CLOSING, not_sent};
 use question::Approvals;
-use state::{ActiveReply, EndedReply, Permissions};
+use state::{ActiveReply, EndedReply, PartsList, Permissions};
 
 use crate::chrome::WindowChrome as _;
 use crate::composer;
@@ -113,6 +114,7 @@ pub struct ChatView {
     load_error: Option<String>,
     engine: EngineLink,
     debug_open: bool,
+    parts_list: PartsList,
     rows: Vec<Row>,
     /// How many of `rows`, from the start, show turns that ended; the active reply's and the waiting
     /// messages' follow.
@@ -169,6 +171,7 @@ impl ChatView {
             load_error: None,
             engine: EngineLink::Open,
             debug_open: false,
+            parts_list: PartsList::Closed,
             rows: Vec::new(),
             saved_rows: 0,
             approvals: Approvals::default(),
@@ -239,7 +242,7 @@ impl ChatView {
     }
 
     fn refusal(&self, reason: PromptRefusal) -> String {
-        notices::refusal(reason, self.snapshot.runtime.kind, self.settings)
+        notices::refusal(reason, &self.snapshot, self.settings)
     }
 
     fn can_send(&self) -> bool {
@@ -803,6 +806,7 @@ impl Render for ChatView {
             .h_full()
             .bg(t.palette.background)
             .child(self.render_header(window, cx))
+            .children(self.render_parts())
             .children(self.render_permissions(cx))
             .children(self.render_missed_schedule())
             .child(messages)

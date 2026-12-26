@@ -1,7 +1,8 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
+use evy_contracts::parts::{Blocked, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
-use evy_host::api::{ClassifierStatus, Command, ModelState, OtherModel, RuntimeState, SwitchStep};
+use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{
     App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -26,70 +27,59 @@ impl ChatView {
             return "EVY closed".into();
         }
         let s = &self.snapshot;
-        if let Some(switch) = &s.switch {
+        if let Some(switch) = s.switch.as_ref().filter(|switch| switch.error.is_none()) {
             let to = switch.to;
-            let text = match (&switch.error, switch.step) {
-                (Some(error), _) => {
-                    format!("Couldn't switch to {to}: {error}. Still on {}", switch.from)
-                }
-                (None, SwitchStep::Prepare) => match &s.runtime.state {
+            let text = match switch.step {
+                SwitchStep::Prepare => match &s.runtime.state {
                     RuntimeState::Preparing { step } => format!("Preparing {to}: {step}"),
                     _ => format!("Preparing {to}…"),
                 },
-                (None, SwitchStep::Drain) => {
-                    format!("Switching to {to} after this reply…")
-                }
-                (None, SwitchStep::Start | SwitchStep::Commit) => format!("Switching to {to}…"),
-                (None, SwitchStep::RollBack) => {
+                SwitchStep::Drain => format!("Switching to {to} after this reply…"),
+                SwitchStep::Start | SwitchStep::Commit => format!("Switching to {to}…"),
+                SwitchStep::RollBack => {
                     format!("Couldn't switch to {to}. Going back to {}…", switch.from)
                 }
             };
             return text.into();
         }
+        match &s.blocked {
+            Some(Blocked::Failed { parts }) => return troubles(parts).into(),
+            Some(Blocked::GettingReady { .. }) => return progress(&s.parts).into(),
+            _ => {}
+        }
+        if let Some((switch, error)) =
+            (s.switch.as_ref()).and_then(|switch| Some((switch, switch.error.as_ref()?)))
+        {
+            let SwitchStatus { from, to, .. } = switch;
+            return format!("Couldn't switch to {to}: {error}. Still on {from}").into();
+        }
+        self.working_line().into()
+    }
+
+    /// The status line while no part holds the work back.
+    fn working_line(&self) -> String {
+        let s = &self.snapshot;
         let runtime = s.runtime.kind;
-        let text = match &s.runtime.state {
+        if let ModelState::Updating { step } = &s.model.state {
+            return format!("Updating Ollama · {step}");
+        }
+        let model = || match &s.runtime.other_model {
+            Some(other) => other_model(runtime, other),
+            None => s.model.model.clone(),
+        };
+        let scheduled = s.active_turn.as_ref().is_some_and(|turn| turn.scheduled);
+        match &s.runtime.state {
             RuntimeState::Stopped => format!("{runtime} is stopped"),
             RuntimeState::Preparing { step } => format!("Preparing {runtime}: {step}"),
             RuntimeState::Starting => format!("Starting {runtime}…"),
-            RuntimeState::Ready | RuntimeState::Busy => match &s.model.state {
-                ModelState::Ready | ModelState::Checking => {
-                    let model = match &s.runtime.other_model {
-                        Some(other) => other_model(runtime, other),
-                        None => s.model.model.clone(),
-                    };
-                    if s.active_turn.as_ref().is_some_and(|turn| turn.scheduled) {
-                        format!("Running scheduled prompt · {model}")
-                    } else if matches!(s.runtime.state, RuntimeState::Busy) {
-                        format!("Replying · {model}")
-                    } else {
-                        format!("Ready · {model}")
-                    }
-                }
-                ModelState::Installing { step } => format!("Installing Ollama · {step}"),
-                ModelState::Updating { step } => format!("Updating Ollama · {step}"),
-                ModelState::Starting => "Starting the local model…".into(),
-                ModelState::Pulling {
-                    completed: Some(done),
-                    total: Some(total),
-                    ..
-                } if *total > 0 => format!(
-                    "Downloading {}: {}%",
-                    s.model.model,
-                    done.saturating_mul(100) / total
-                ),
-                ModelState::Pulling { .. } => format!("Downloading {}…", s.model.model),
-                ModelState::Failed(e) => e.clone(),
-            },
+            RuntimeState::Ready | RuntimeState::Busy if scheduled => {
+                format!("Running scheduled prompt · {}", model())
+            }
+            RuntimeState::Busy => format!("Replying · {}", model()),
+            RuntimeState::Ready => format!("Ready · {}", model()),
             RuntimeState::Draining => "Finishing the current reply…".into(),
             RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
-        };
-        let text = match (&s.runtime.state, &s.classifier) {
-            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Failed(reason)) => {
-                format!("EVY can’t check steps, so no task can use a tool: {reason}")
-            }
-            _ => text,
-        };
-        text.into()
+        }
     }
 
     fn status_color(&self) -> Hsla {
@@ -101,24 +91,20 @@ impl ChatView {
         if self.engine == EngineLink::Gone {
             return t.palette.subtle_foreground;
         }
-        match &s.switch {
-            Some(sw) if sw.error.is_some() => return t.palette.red,
-            // The status line says "Preparing/Switching to …": not ready, whatever the old
-            // runtime's state.
+        // The status line says "Preparing/Switching to …": not ready, whatever the old runtime's state.
+        if s.switch.as_ref().is_some_and(|sw| sw.error.is_none()) {
+            return t.palette.yellow;
+        }
+        match &s.blocked {
+            Some(Blocked::Failed { .. }) => return t.palette.red,
             Some(_) => return t.palette.yellow,
             None => {}
         }
+        if s.switch.is_some() {
+            return t.palette.red;
+        }
         match &s.runtime.state {
-            RuntimeState::Ready | RuntimeState::Busy
-                if matches!(s.classifier, ClassifierStatus::Failed(_)) =>
-            {
-                t.palette.red
-            }
-            RuntimeState::Ready => match s.model.state {
-                ModelState::Failed(_) => t.palette.red,
-                ModelState::Ready | ModelState::Checking => t.palette.green,
-                _ => t.palette.yellow,
-            },
+            RuntimeState::Ready => t.palette.green,
             RuntimeState::Busy => t.palette.accent,
             RuntimeState::Failed { .. } => t.palette.red,
             RuntimeState::Stopped => t.palette.subtle_foreground,
@@ -227,8 +213,14 @@ impl ChatView {
                     .child(
                         h_flex()
                             .id("status-line")
+                            .block_mouse_except_scroll()
+                            .self_start()
+                            .max_w_full()
                             .gap(t.spacing.md)
                             .min_w_0()
+                            .cursor_pointer()
+                            .aria_label(self.status_line())
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_parts(cx)))
                             .child(
                                 div()
                                     .flex_none()
@@ -242,7 +234,8 @@ impl ChatView {
                                     .text_size(t.text.small)
                                     .text_color(t.palette.muted_foreground)
                                     .child(self.status_line()),
-                            ),
+                            )
+                            .test_support(),
                     ),
             )
             .child(self.render_switcher(cx))

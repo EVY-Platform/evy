@@ -3,7 +3,7 @@
 //! [`Core::refuse_unchecked`].
 
 use evy_contracts::Denial;
-use evy_contracts::parts::{Blocked, PartId};
+use evy_contracts::parts::{Blocked, PartId, troubles};
 use tokio::sync::oneshot;
 
 use super::native::answer_native;
@@ -12,7 +12,6 @@ use super::{Asks, Intent, OpState, deny};
 use crate::acp::PermissionReply;
 use crate::config::Component;
 use crate::engine::Core;
-use crate::engine::admission::troubles;
 use crate::engine::audit::{AuditReason, Code};
 use crate::engine::facts::OWN_TOOLS;
 use crate::engine::health_state::Asker;

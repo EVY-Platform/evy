@@ -57,6 +57,10 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 
 The Ollama EVY installs runs as the system service `ollama`, with the context length in `/etc/systemd/system/ollama.service.d/evy.conf`. A service that was there before keeps its own: set `OLLAMA_CONTEXT_LENGTH=65536` for it, or stop it and let EVY start Ollama.
 
+## The parts EVY needs
+
+[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, EVY takes no message: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again.
+
 ## Permissions
 
 Pi and Hermes start with EVY's time and schedule tools and their [native file, command and browser tools](architecture.html#native-tools). `native_tools.pi` and `native_tools.hermes` in [config/host.json](../config/host.json) are `["files", "shell", "browser"]` by default.

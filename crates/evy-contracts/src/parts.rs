@@ -20,6 +20,8 @@ pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
 pub struct RepairText {
     pub reasons: Reasons,
     pub steps: Steps,
+    pub status_line: StatusLine,
+    pub list: PartList,
     pub states: States,
 }
 
@@ -44,6 +46,30 @@ pub struct Reasons {
     pub agents_model: String,
     /// An agent refused to open a session, with this `{error}`.
     pub session: String,
+}
+
+/// The status line while the parts are checked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusLine {
+    /// `{passed}` of `{total}` required parts are ready.
+    pub counting: String,
+    /// The engine has not said yet which parts are required.
+    pub starting: String,
+}
+
+/// The list behind the status line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartList {
+    /// A part's `{name}` and its `{state}`: one of the others, or the step that runs for it.
+    pub line: String,
+    pub ready: String,
+    pub checking: String,
+    /// For the part called `{name}`.
+    pub waiting: String,
+    /// For `{reason}`.
+    pub failed: String,
 }
 
 /// How a part is, in a sentence that begins with its `{name}`.
@@ -153,12 +179,33 @@ pub struct PartStatus {
     pub checked: Option<String>,
 }
 
+/// `text` with a capital first letter, as a sentence or a line begins.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 impl PartStatus {
     /// Its name as a sentence or a line begins with it.
     pub fn title(&self) -> String {
-        let mut letters = self.name.chars();
-        let first = letters.next().into_iter().flat_map(char::to_uppercase);
-        first.chain(letters).collect()
+        capitalized(&self.name)
+    }
+
+    /// Its line in the list of `parts`, which has the part it waits for.
+    pub fn line(&self, parts: &[PartStatus]) -> String {
+        let list = &REPAIR_TEXT.list;
+        let needed = |id| parts.iter().find(|part| part.id == id);
+        let state = match (&self.health, &self.step, self.waits_for.and_then(needed)) {
+            (PartHealth::Ready, ..) => list.ready.clone(),
+            (PartHealth::Failed { reason }, ..) => fill(&list.failed, &[("reason", reason)]),
+            (PartHealth::Checking, Some(step), _) => capitalized(step),
+            (PartHealth::Checking, None, Some(other)) => {
+                fill(&list.waiting, &[("name", &other.name)])
+            }
+            (PartHealth::Checking, None, None) => list.checking.clone(),
+        };
+        fill(&list.line, &[("name", &self.title()), ("state", &state)])
     }
 
     /// Why it holds the work back, in a sentence without its full stop. `None` when it is ready.
@@ -174,6 +221,24 @@ impl PartStatus {
             }
         }
     }
+}
+
+/// What is wrong with each of `parts`.
+pub fn troubles(parts: &[PartStatus]) -> String {
+    let each: Vec<String> = parts.iter().filter_map(PartStatus::trouble).collect();
+    each.join(". ")
+}
+
+/// How far the checks of `parts` are, for the status line.
+pub fn progress(parts: &[PartStatus]) -> String {
+    let texts = &REPAIR_TEXT.status_line;
+    if parts.is_empty() {
+        return texts.starting.clone();
+    }
+    let ready = |part: &&PartStatus| part.health == PartHealth::Ready;
+    let passed = parts.iter().filter(ready).count().to_string();
+    let total = parts.len().to_string();
+    fill(&texts.counting, &[("passed", &passed), ("total", &total)])
 }
 
 /// Why nothing goes out to an agent. When several hold, it is the first in this order.
