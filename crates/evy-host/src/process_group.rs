@@ -146,8 +146,11 @@ pub(crate) mod tests {
                          next $(($1 + 1)) & }; next 0";
     /// One signal in a round is not enough in most rounds, so it is never enough in all.
     pub(crate) const ROUNDS: usize = 8;
+
     /// Looks so often that one signal reaches the chain well within a short limit.
-    pub(crate) const OFTEN: Duration = Duration::from_millis(1);
+    pub(crate) fn often() -> Duration {
+        TIMING.poll() / 100
+    }
 
     /// A folder, and a script that starts a chain of processes in it and waits. It ignores SIGTERM, and
     /// so do they.

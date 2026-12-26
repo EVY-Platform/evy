@@ -12,7 +12,7 @@ use evy_test_support::waits;
 use super::*;
 use crate::config::Settings;
 use crate::process_group::group_alive;
-use crate::process_group::tests::{OFTEN, ROUNDS, chain};
+use crate::process_group::tests::{ROUNDS, chain, often};
 use crate::runtime::browser::macos_app;
 
 /// `config/fixtures/host/app_install.json`.
@@ -448,7 +448,7 @@ fn a_cleanup_command_is_waited_for_and_bounded() {
     assert!(!group_alive(group), "it still runs");
 
     settings.cleanup_timeout /= 4;
-    settings.cleanup_poll = OFTEN;
+    settings.cleanup_poll = often();
     for _ in 0..ROUNDS {
         let (folder, script) = chain();
         run(settings, &script).unwrap_err();

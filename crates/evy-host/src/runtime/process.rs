@@ -283,7 +283,7 @@ mod tests {
     use evy_test_support::waits;
 
     use super::*;
-    use crate::process_group::tests::{OFTEN, ROUNDS, chain, started};
+    use crate::process_group::tests::{ROUNDS, chain, often, started};
     use crate::runtime::tests::{KillsGroup, grace, poll, start_child};
     use evy_contracts::fill;
 
@@ -354,7 +354,7 @@ mod tests {
             let (folder, script) = chain();
             start(&script);
             let group = started(folder.path()).await;
-            assert!(!stop_group(group, Duration::from_millis(F.short_grace_ms), OFTEN).await);
+            assert!(!stop_group(group, Duration::from_millis(F.short_grace_ms), often()).await);
             assert!(!group_alive(group), "it still runs");
         }
     }
