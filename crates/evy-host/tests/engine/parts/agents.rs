@@ -107,18 +107,8 @@ async fn the_checks_session_is_closed_when_the_agent_can_close_one() {
     }
 }
 
-/// The agent opened the session of its check, and the engine knows: it has the agent's answer by the
-/// time it answers the second of these. The hook's own time counts from there.
-async fn checks_session_opened(fixture: &HostFixture, host: &Host) {
-    waits::until("the check's session", TIMING.timeout(), || {
-        opened(fixture).is_some()
-    })
-    .await;
-    let other = json!({ "verb": WIRE["attach"]["verb"], "session_id": new_id() });
-    for _ in 0..2 {
-        assert_eq!(host.ask_hook(&other).await.0, 200);
-    }
-}
+/// The engine logs it once it has the agent's answer: the session's file is there before that.
+const WAITS_FOR_HOOK: &str = "waits for its hook";
 
 #[tokio::test]
 async fn an_agent_whose_hook_never_attaches_is_failed() {
@@ -126,9 +116,7 @@ async fn an_agent_whose_hook_never_attaches_is_failed() {
     let pi = &fixture.fakes.pi;
     pi.skip_check_attach();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, limited(PI, Opts::default()));
-    checks_session_opened(&fixture, &host).await;
-    host.wait_snap("Pi runs", |s| s.runtime.state == RuntimeState::Ready)
-        .await;
+    host.wait_logged(WAITS_FOR_HOOK).await;
     host.clock.advance(limit(PI));
     let snap = host
         .wait_snap("Pi failed", |s| {
@@ -170,7 +158,7 @@ async fn a_hook_has_what_the_open_left_of_the_checks_time() {
     let rest = Settings::defaults().engine().approvals.attach_wait / 2;
     host.clock.advance(limit(PI).checked_sub(rest).unwrap());
     pi.release_check().unwrap();
-    checks_session_opened(&fixture, &host).await;
+    host.wait_logged(WAITS_FOR_HOOK).await;
     host.clock.advance(rest);
     // The engine's clock also runs by itself, so a limit of the hook's own would end soon after.
     timeout(rest / 2, host.wait_broken(&[PI]))

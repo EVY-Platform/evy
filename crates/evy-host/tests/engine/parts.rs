@@ -15,12 +15,14 @@ use evy_host::model::check::ModelFault;
 
 use super::approval_models::{held_intent, next_call, unchecked};
 use super::schedules::asked;
-use super::settings::{check_limit, limited};
+use super::settings::{check_limit, limited, limited_to};
 use super::tools::{Computer, NEW};
 use super::*;
 
 #[path = "parts/agents.rs"]
 mod agents;
+#[path = "parts/late.rs"]
+mod late;
 #[path = "parts/steps.rs"]
 mod steps;
 
@@ -165,7 +167,7 @@ fn checked_by(script: &Arc<Script>) -> Opts {
 /// How long the full check of `part` may take, on a host that is [`limited`] to it.
 fn limit(part: PartId) -> Duration {
     let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
-    Limit::total(&entry.full.limit, &Settings::defaults())
+    Limit::total(&entry.full.limit, &limited_to(part))
 }
 
 fn silent() -> CheckFault {
@@ -423,26 +425,6 @@ async fn the_loop_takes_commands_while_checks_run() {
     );
     assert!(host.list().await.is_empty());
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_check_that_runs_out_of_time_is_failed() {
-    let late = CheckFault::from(ModelFault::Late).reason();
-    let model = (Of::Model, PartId::LocalModel);
-    for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
-        let fixture = HostFixture::new();
-        let (script, mut asks) = Script::holding(&[held]);
-        let opts = limited(id, checked_by(&script));
-        let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
-        let mut slow = asks.of(held).await;
-        host.clock.advance(limit(id));
-        let snap = host.wait_broken(&[id]).await;
-        assert_eq!(part(&snap, id).health, failed(&late));
-        timeout(TIMING.timeout(), slow.closed())
-            .await
-            .expect("still checking");
-        host.shutdown().await;
-    }
 }
 
 #[tokio::test]
