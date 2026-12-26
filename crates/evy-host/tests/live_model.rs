@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use evy_contracts::OLLAMA;
 use evy_contracts::os::{Os, PerOs};
+use evy_contracts::parts::PartId;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
 use evy_host::config::DataLayout;
@@ -202,6 +203,11 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
         if kind != RuntimeKind::Pi {
             host.switch(kind).await;
         }
+        // The check ends with the reading of a request: the agent asks the model right after that.
+        host.send(Command::CheckPart(PartId::LocalModel));
+        let checked = |event: &Event| matches!(event, Event::PartChecked(_));
+        (host.wait_event("the model's check", TIMING.live(), checked)).await;
+        host.wait_ready(kind).await;
         let began = Instant::now();
         host.send_prompt(conv.as_deref(), &LIVE.held.prompt);
         let (c, runtime, start) = host.wait_started().await;

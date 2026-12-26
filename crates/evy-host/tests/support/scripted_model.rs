@@ -79,8 +79,6 @@ struct Routes {
     /// Ollama's native chat, which EVY itself uses to read the owner's request and to name a
     /// page's subject.
     chat: String,
-    /// Loads the model.
-    generate: String,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +103,13 @@ static SERVER: LazyLock<Server> = LazyLock::new(|| {
 static PLAIN_QUESTION: LazyLock<Value> = LazyLock::new(|| {
     let model: Value = serde_json::from_str(include_str!("../../../../config/model.json")).unwrap();
     model["plain_question"].clone()
+});
+
+/// The message whose reading the full check asks for: `check` of `config/contracts/intent.json`.
+static CHECKED_MESSAGE: LazyLock<String> = LazyLock::new(|| {
+    let json = include_str!("../../../../config/contracts/intent.json");
+    let intent: Value = serde_json::from_str(json).unwrap();
+    intent["check"]["message"].as_str().unwrap().to_owned()
 });
 
 fn env_name(target: &str) -> String {
@@ -366,7 +371,6 @@ impl ModelFixture {
             .route(&routes.models, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"data": [{"id": s.model, "object": "model", "created": SERVER.ollama.created, "owned_by": SERVER.ollama.owned_by}]})) }))
             .route(&routes.completions, post(completion))
             .route(&routes.chat, post(native_chat))
-            .route(&routes.generate, post(|| async { Json(json!({"done": true})) }))
             .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
@@ -467,6 +471,11 @@ async fn completion(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
+    if request["messages"][0]["content"] == PLAIN_QUESTION["ask"] {
+        // The warm-up of the model's check.
+        let answer = json!({"role": "assistant", "content": PLAIN_QUESTION["answer"]});
+        return openai_reply(&request, &state.model, &answer, "stop");
+    }
     state.completions.fetch_add(1, Ordering::SeqCst);
     state.bodies.lock().unwrap().push(request.to_string());
     let model = state.model.as_str();
@@ -541,16 +550,19 @@ pub(crate) fn finds_nothing() -> String {
     SERVER.reading.nothing.to_string()
 }
 
-/// EVY's own call: answered from the script, as Ollama's native chat answers. The question of the
-/// model's check is no script's, and a reading the script does not answer finds nothing.
+/// EVY's own call: answered from the script, as Ollama's native chat answers. The questions of the
+/// model's check are no script's, and a reading the script does not answer finds nothing.
 async fn native_chat(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
     let checked = request["messages"][0]["content"] == PLAIN_QUESTION["ask"];
     let reads = request.pointer(&SERVER.reading.schema).is_some();
+    let asked = request["messages"][1]["content"].as_str();
     let content = if checked {
         PLAIN_QUESTION["answer"].as_str().map(str::to_owned)
+    } else if reads && asked.is_some_and(|asked| asked.contains(&*CHECKED_MESSAGE)) {
+        Some(finds_nothing())
     } else {
         (state.script.chat(&request)).or_else(|| reads.then(finds_nothing))
     };

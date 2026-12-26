@@ -450,12 +450,14 @@ async fn a_remote_pair_reads_my_requests_and_names_pages() {
         let endpoint = serve(fake.clone()).await;
         let settings = settings(&endpoint, None);
         let origin = if remote {
-            OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap())
+            crate::config::endpoints::OllamaOrigin::external_for_tests(
+                url::Url::parse(&endpoint).unwrap(),
+            )
         } else {
             settings.model().ollama().clone()
         };
         let extractor = OllamaExtractor::with(
-            origin,
+            origin.base(),
             (settings.model().id(), settings.model().ollama_context()),
             settings.engine(),
             settings.model().timing(),

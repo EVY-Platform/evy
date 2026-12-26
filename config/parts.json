@@ -98,8 +98,13 @@
     "full": {
       "check": "model",
       "limit": [
-        "checks.model_load_ms",
-        "page_subject.timeout_ms"
+        "checks.server_answer_ms",
+        "model.warm_timeout_ms",
+        "checks.server_answer_ms",
+        "model.check_ceiling_ms",
+        "model.check_ceiling_ms",
+        "model.check_ceiling_ms",
+        "model.check_ceiling_ms"
       ]
     },
     "fixes": [

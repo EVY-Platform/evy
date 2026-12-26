@@ -415,10 +415,6 @@ impl RuntimeAdapter for PiAdapter {
         native_tools::owner_home(self.programs.owner())
     }
 
-    fn context_window(&self) -> u64 {
-        self.model().pi_context()
-    }
-
     fn check_settings(&self) -> Result<()> {
         profiles::check_pi_settings(&self.model())
     }

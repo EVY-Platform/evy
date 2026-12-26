@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use evy_contracts::MCP;
-use evy_contracts::parts::{PartHealth, PartStatus, SubCheck};
+use evy_contracts::model_failure::ModelQuestion;
+use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, Reasons, SubCheck};
 use evy_contracts::runtime_names::mcp_tool_name;
 use evy_host::api::ModelState;
 use evy_host::config::Settings;
 use evy_host::config::parts::{Limit, packaged};
 use evy_host::engine::{CheckFault, Checked};
-use evy_host::model::check::ModelFault;
 
 use super::approval_models::{held_intent, next_call, unchecked};
 use super::schedules::asked;
@@ -23,6 +23,8 @@ use super::*;
 mod agents;
 #[path = "parts/late.rs"]
 mod late;
+#[path = "parts/model.rs"]
+mod model;
 #[path = "parts/steps.rs"]
 mod steps;
 
@@ -41,7 +43,7 @@ fn of(checked: &Checked) -> Of {
     match checked {
         Checked::Server { .. } => Of::Server,
         Checked::Agent { .. } => Of::Agent,
-        Checked::Model(target) if target.model == Settings::defaults().model().id() => Of::Model,
+        Checked::EvysModel(_) => Of::Model,
         Checked::Model(_) => Of::AgentsModel,
     }
 }
@@ -170,15 +172,36 @@ fn limit(part: PartId) -> Duration {
     Limit::total(&entry.full.limit, &limited_to(part))
 }
 
+fn texts() -> &'static Reasons {
+    &REPAIR_TEXT.reasons
+}
+
+fn unreachable(why: impl Into<String>) -> ModelFailure {
+    ModelFailure::ServerUnreachable { why: why.into() }
+}
+
+/// The model answered, and not what it was asked.
+fn wrong() -> CheckFault {
+    let why = texts().wrong_shape.clone();
+    let to = ModelQuestion::Plain;
+    ModelFailure::WrongAnswer { to, why }.into()
+}
+
 fn silent() -> CheckFault {
     let address = Settings::defaults().model().ollama().base();
-    ModelFault::Silent { address }.into()
+    unreachable(fill(&texts().silent, &[("address", &address)])).into()
 }
 
 fn not_listed() -> CheckFault {
     let model = Settings::defaults().model().id().to_owned();
     let address = Settings::defaults().model().ollama().base();
-    ModelFault::NotListed { address, model }.into()
+    let download = None;
+    let missing = ModelFailure::ModelMissing {
+        address,
+        model,
+        download,
+    };
+    missing.into()
 }
 
 fn part(snap: &HostSnapshot, id: PartId) -> &PartStatus {
@@ -555,8 +578,7 @@ async fn only_a_full_check_makes_a_part_ready() {
     // What no look can see is not tried again by itself.
     script.hold(&[Of::Model]);
     host.send(Command::CheckPart(PartId::LocalModel));
-    let wrong = CheckFault::from(ModelFault::WrongAnswer);
-    asks.of(Of::Model).await.send(Err(wrong)).unwrap();
+    asks.of(Of::Model).await.send(Err(wrong())).unwrap();
     host.wait_broken(&[PartId::LocalModel]).await;
     let looked = script.looked();
     host.look();
@@ -641,7 +663,8 @@ async fn a_model_that_answers_late_is_too_slow_not_broken() {
     let (script, mut asks) = Script::holding(&[Of::Model]);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
     let limit = Settings::defaults().engine().page_subject.timeout;
-    let slow = CheckFault::from(ModelFault::TooSlow {
+    let slow = CheckFault::from(ModelFailure::TooSlow {
+        to: ModelQuestion::Plain,
         took: limit * 2,
         limit,
     });
@@ -651,10 +674,9 @@ async fn a_model_that_answers_late_is_too_slow_not_broken() {
         part(&snap, PartId::LocalModel).health,
         failed(slow.reason())
     );
-    let took = format!("{:.1} s", (limit * 2).as_secs_f64());
+    let took = format!("{} seconds", (limit * 2).as_secs());
     assert!(slow.reason().contains(&took), "{}", slow.reason());
-    let broken = CheckFault::from(ModelFault::WrongAnswer).reason();
-    assert_ne!(slow.reason(), broken);
+    assert_ne!(slow.reason(), wrong().reason());
     host.shutdown().await;
 }
 
@@ -685,7 +707,7 @@ async fn a_server_that_does_not_answer_fails_ollama_and_the_model_waits() {
     let (script, mut asks) = Script::holding(&[Of::Server]);
     let model = Arc::new(NoopModelManager::new());
     let why = "Ollama did not start: port taken";
-    model.say(|s| s.state = ModelState::Failed(why.to_owned()));
+    model.say(|s| s.state = ModelState::Failed(unreachable(why)));
     let opts = Opts {
         model: model.clone(),
         ..checked_by(&script)
@@ -718,8 +740,11 @@ async fn a_model_that_fails_its_check_leaves_ollama_ready() {
 
     // Nor does what its manager says of the model, while the server answers.
     let model = Arc::new(NoopModelManager::new());
-    let why = "the download failed";
-    model.say(|s| s.state = ModelState::Failed(why.to_owned()));
+    let failure = ModelFailure::CopyNotMade {
+        why: "no space".to_owned(),
+    };
+    let why = failure.text();
+    model.say(|s| s.state = ModelState::Failed(failure));
     let opts = Opts {
         model,
         ..Opts::default()

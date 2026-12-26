@@ -13,6 +13,7 @@
 
 pub mod installs;
 pub mod messages;
+pub mod model_failure;
 pub mod os;
 pub mod parts;
 pub mod record;
@@ -478,8 +479,8 @@ pub struct OllamaPaths {
     pub ps: &'static str,
     /// Native chat, for local intent extraction.
     pub chat: &'static str,
-    /// Without a prompt, only loads the model.
-    pub generate: &'static str,
+    /// The chat the agents use, below the path of their API. It has no field for a context.
+    pub completions: &'static str,
     /// A model's details, including the least Ollama version it runs on.
     pub show: &'static str,
     /// Makes a model from another, with settings of its own.
@@ -493,7 +494,7 @@ pub static OLLAMA: OllamaContract = OllamaContract {
         pull: "/api/pull",
         ps: "/api/ps",
         chat: "/api/chat",
-        generate: "/api/generate",
+        completions: "/chat/completions",
         show: "/api/show",
         create: "/api/create",
     },

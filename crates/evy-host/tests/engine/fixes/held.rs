@@ -415,7 +415,9 @@ async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
 async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
     let mut bench = Bench::new(&[(MODEL, FixKind::Install)]);
     let model = bench.model.clone();
-    model.say(|s| s.state = ModelState::Failed("no answer".to_owned()));
+    let why = "no answer".to_owned();
+    let failure = ModelFailure::ServerUnreachable { why };
+    model.say(|s| s.state = ModelState::Failed(failure));
     let mut host = bench.start();
     let gate = model.hold_next_pause();
     bench.run().await.succeeds();

@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::SteerSettings;
-use crate::config::endpoints::OllamaOrigin;
 use crate::config::limits::IntentLimits;
 use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
@@ -30,6 +29,7 @@ use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReadi
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
 use crate::model::answers::TagsResponse;
+use crate::model::check::ModelTarget;
 use crate::text::head;
 
 /// Whether the model can run here, without loading or pulling it.
@@ -45,7 +45,8 @@ pub struct Probe {
 }
 
 pub(crate) struct OllamaExtractor {
-    origin: OllamaOrigin,
+    /// The server's, without the path of any of its APIs.
+    address: String,
     model: String,
     /// In tokens. A request that could exceed it is never sent.
     context: u64,
@@ -129,17 +130,34 @@ impl OllamaExtractor {
     pub(crate) fn new(settings: &Settings) -> OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
-            model.ollama().clone(),
+            model.ollama().base(),
             (model.id(), model.ollama_context()),
             settings.engine(),
             model.timing(),
         )
     }
 
+    /// Asks `target` for its full check, and waits for `ceiling`.
+    pub(crate) fn for_check(
+        settings: &Settings,
+        target: &ModelTarget,
+        ceiling: Duration,
+    ) -> OllamaExtractor {
+        OllamaExtractor {
+            timeout: ceiling,
+            ..OllamaExtractor::with(
+                target.address.clone(),
+                (&target.model, target.context),
+                settings.engine(),
+                settings.model().timing(),
+            )
+        }
+    }
+
     /// The client uses no proxy and follows no redirect, so a request reaches the configured origin
     /// and nothing else.
     fn with(
-        origin: OllamaOrigin,
+        address: String,
         (model, context): (&str, u64),
         engine: &EngineSettings,
         timing: ModelTiming,
@@ -151,7 +169,7 @@ impl OllamaExtractor {
             .build()
             .expect("reqwest client");
         OllamaExtractor {
-            origin,
+            address,
             model: model.to_owned(),
             context,
             timeout: engine.intent.timeout,
@@ -165,7 +183,7 @@ impl OllamaExtractor {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.origin.base())
+        format!("{}{path}", self.address)
     }
 
     /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and

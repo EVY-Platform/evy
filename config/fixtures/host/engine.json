@@ -112,7 +112,6 @@
       "peer_grace_ms": 1
     }
   },
-  "short_context_tokens": 32768,
   "invalid_peer_ids": {
     "garbage": "not-a-host-id",
     "blank": "   "

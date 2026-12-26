@@ -74,7 +74,7 @@ wire_enum! {
         /// EVY started: a part that does not open stops the start.
         Start => "start",
         Ollama => "ollama",
-        /// The model answers a plain question in time.
+        /// The model is loaded with its context, and answers both of its questions in time.
         Model => "model",
         /// Its load, which proves its library and its answers.
         Classifier => "classifier",
@@ -91,9 +91,9 @@ wire_enum! {
         AgentSession => "checks.agent_session_ms",
         ProgramAnswers => "install.check_timeout_ms",
         ServerAnswers => "checks.server_answer_ms",
-        ModelLoads => "checks.model_load_ms",
-        /// The slowest answer EVY can work with: the limit of the call that names a page.
-        ModelAnswers => "page_subject.timeout_ms",
+        ModelLoads => "model.warm_timeout_ms",
+        /// The longest a check waits for one answer. It asks two questions, each twice when it is late.
+        ModelAnswers => "model.check_ceiling_ms",
     }
 }
 
@@ -111,8 +111,8 @@ impl Limit {
             Limit::AgentSession => checks.agent_session,
             Limit::ProgramAnswers => settings.install().check_timeout,
             Limit::ServerAnswers => checks.server_answer,
-            Limit::ModelLoads => checks.model_load,
-            Limit::ModelAnswers => settings.engine().page_subject.timeout,
+            Limit::ModelLoads => settings.timing().model.warm_timeout,
+            Limit::ModelAnswers => settings.timing().model.check_ceiling,
         }
     }
 

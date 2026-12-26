@@ -74,11 +74,15 @@ EVY and new agent profiles call EVY's own copy of the model, `evy-qwen3.5:9b-mlx
 | Check | Slowest seen (Apple M4 Pro, 26 December 2026) | Limit |
 | --- | --- | --- |
 | Ollama answers | 3.5 ms | 1 s |
-| The model loads, then answers a plain question | 2.95 s from cold, 0.14 s loaded | 20 s: 15 s to load, and the 5 s a page's naming gets |
+| The model loads | 2.95 s from cold | 3 min |
+| It answers a plain question | 0.14 s | 5 s, which is what a page's naming gets |
+| It reads a request | 12.2 s from cold | 30 s, which is what each message of yours gets |
 | A session opens on Pi and its hook attaches | 0.56 s | 10 s |
 | A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
 
 A computer that needs longer than this fails the check. Raise the limit there, and send the times.
+
+**The model's check** first loads the model the way the agents do, however cold it is, and looks at the context Ollama gave it. Then it asks two questions with fixed texts: a plain one, and to read a request. EVY waits up to 90 seconds for an answer whose limit is over, to say how long it takes, and asks once more before it calls the model too slow. The model an agent's own profile names gets the same check without the request. EVY checks its model again when Ollama loaded it anew, but never while a task runs.
 
 ## Permissions
 

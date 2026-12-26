@@ -477,9 +477,10 @@ async fn a_failed_pull_is_reported() {
     let (log, mut log_rx) = LogSink::channel();
     m.start(log);
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(msg) = s.state else {
+    let ModelState::Failed(failure) = s.state else {
         unreachable!()
     };
+    let msg = failure.text();
     assert!(msg.contains("file does not exist"), "{msg}");
 
     pull_attempts(&fake, scenario.attempts).await;
@@ -530,16 +531,14 @@ async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
         let started = Instant::now();
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-        let ModelState::Failed(msg) = s.state else {
-            unreachable!()
+        let stalled = ModelFailure::ModelMissing {
+            address: endpoint,
+            model: model_name(),
+            download: Some(format!("no progress for {} s", idle.as_secs())),
         };
         assert_eq!(
-            msg,
-            format!(
-                "Could not download {}: no progress for {} s",
-                model_name(),
-                idle.as_secs()
-            ),
+            s.state,
+            ModelState::Failed(stalled),
             "stall after {stall_after} lines"
         );
         assert!(started.elapsed() < FX.timing.stall_bound);
@@ -589,10 +588,10 @@ async fn an_unreachable_external_origin_is_never_started() {
     let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(message) = s.state else {
-        unreachable!()
+    let ModelState::Failed(ModelFailure::ServerUnreachable { why }) = s.state else {
+        panic!("{:?}", s.state)
     };
-    assert!(message.contains("unavailable"), "{message}");
+    assert!(why.contains("unavailable"), "{why}");
     assert!(!s.managed);
     let spawned = tmp.path().join(&FX.serve.spawned);
     waits::never("a serve is spawned", || spawned.exists()).await;
@@ -615,10 +614,12 @@ async fn an_external_origin_without_the_model_is_never_pulled_into() {
     let m = manager(config, tmp.path(), None);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(message) = s.state else {
-        unreachable!()
+    let missing = ModelFailure::ModelMissing {
+        address: endpoint,
+        model: model_name(),
+        download: None,
     };
-    assert!(message.contains("not available"), "{message}");
+    assert_eq!(s.state, ModelState::Failed(missing));
     assert!(fake.pull_bodies.lock().unwrap().is_empty());
     m.shutdown().await;
 }
@@ -745,19 +746,21 @@ async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
     m.start(LogSink::discard());
 
     // Only the failed pull: a serve too slow to start is `Failed` too, and not managed.
-    let s = wait_for(
-        &m,
-        "Failed pull",
-        |s| matches!(&s.state, ModelState::Failed(msg) if !msg.starts_with("Ollama did not start")),
-    )
+    let s = wait_for(&m, "Failed pull", |s| {
+        matches!(
+            s.state,
+            ModelState::Failed(ModelFailure::ModelMissing { .. })
+        )
+    })
     .await;
     assert!(s.managed, "{s:?}");
     wait_for(&m, "not managed", |s| !s.managed).await;
-    let s = wait_for(
-        &m,
-        "the replacement failed",
-        |s| matches!(&s.state, ModelState::Failed(msg) if msg.starts_with("Ollama did not start")),
-    )
+    let s = wait_for(&m, "the replacement failed", |s| {
+        matches!(
+            s.state,
+            ModelState::Failed(ModelFailure::ServerUnreachable { .. })
+        )
+    })
     .await;
     assert!(!s.managed, "{s:?}");
     m.shutdown().await;

@@ -316,6 +316,8 @@ pub struct MessageTexts {
 pub struct Reasons {
     /// Its check ran out of time.
     pub late: String,
+    /// `{error}`: its check ended with none.
+    pub broke: String,
     /// `{program}` was found there before.
     pub gone: String,
     /// `{address}`
@@ -324,9 +326,31 @@ pub struct Reasons {
     pub refused: String,
     /// `{model}` and the `{address}` that does not have it.
     pub not_listed: String,
+    /// [`Self::not_listed`], and its download failed with `{error}`.
+    pub not_downloaded: String,
+    /// `{why}` EVY could not make its own copy of the model.
+    pub copy_not_made: String,
+    /// `{why}` the model could not be read into memory.
+    pub not_loaded: String,
+    /// The server does not say how much context it gave the model.
+    pub no_context: String,
+    /// `{got}` of the `{want}` tokens EVY asks for.
+    pub context_too_small: String,
+    /// `{why}` it failed at a plain question.
     pub wrong_answer: String,
-    /// `{took}` and `{limit}`, in seconds.
+    /// `{why}` it failed at reading a request.
+    pub wrong_reading: String,
+    /// It answered `{said}`.
+    pub said: String,
+    /// It answered nothing EVY can read.
+    pub wrong_shape: String,
+    /// It said nothing for `{limit}` seconds.
+    pub no_answer: String,
+    /// `{doing}` took `{took}`, longer than `{limit}`, both in seconds.
     pub too_slow: String,
+    /// What it did too slowly.
+    pub answering: String,
+    pub reading: String,
     /// The `{model}` only the agent's profile names does not work, for `{reason}`.
     pub agents_model: String,
     /// An agent refused to open a session, with this `{error}`.

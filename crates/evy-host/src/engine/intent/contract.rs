@@ -63,9 +63,17 @@ pub(crate) struct IntentContract {
     /// The system prompt, one line per entry.
     pub system: Vec<String>,
     pub user: IntentUser,
+    pub check: IntentCheck,
     pub matching: IntentMatching,
     /// The JSON schema of a reply, sent as Ollama's `format`.
     pub schema: serde_json::Value,
+}
+
+/// The message whose reading shows that the model can read mine.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentCheck {
+    pub message: String,
 }
 
 /// How the host reads the exclusions of a reply. The model is not sent these.

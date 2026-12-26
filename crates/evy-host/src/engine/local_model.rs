@@ -1,5 +1,4 @@
-//! When the engine has the model server managed, which model it calls, and what it checks of the
-//! context it serves.
+//! When the engine has the model server managed, and which model it calls.
 
 use std::sync::Arc;
 
@@ -7,7 +6,7 @@ use evy_contracts::runtime_names::ModelBinding;
 
 use super::Core;
 use crate::api::OtherModel;
-use crate::config::{Component, ModelSettings, Settings};
+use crate::config::{ModelSettings, Settings};
 use crate::runtime::profiles;
 
 impl Core {
@@ -59,26 +58,5 @@ impl Core {
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();
         self.model_rx = Some(model);
-        self.check_model_context();
-    }
-
-    /// Logs a warning when the model serves less context than the selected runtime plans for: the
-    /// model manager does not know which runtime is selected.
-    pub(super) fn check_model_context(&mut self) {
-        let expected = self.adapter(self.selected).context_window();
-        if let Some(len) = self.snap.model.context_length
-            && len < expected
-            && self.context_warned != Some(len)
-        {
-            self.context_warned = Some(len);
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "the model serves a {len}-token context but {} expects {expected}; \
-                     long chats may be cut short",
-                    self.selected.display_name()
-                ),
-            );
-        }
     }
 }

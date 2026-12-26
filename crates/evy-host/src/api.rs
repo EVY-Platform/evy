@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
@@ -849,8 +850,8 @@ pub enum ModelState {
         total: Option<u64>,
     },
     Ready,
-    /// e.g. `Ollama at <address> is unavailable: …`. The app still opens.
-    Failed(String),
+    /// The app still opens.
+    Failed(ModelFailure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

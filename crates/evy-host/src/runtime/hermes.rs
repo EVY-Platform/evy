@@ -600,10 +600,6 @@ impl RuntimeAdapter for HermesAdapter {
         None
     }
 
-    fn context_window(&self) -> u64 {
-        self.model().ollama_context()
-    }
-
     fn check_settings(&self) -> Result<()> {
         profiles::check_hermes_settings(&self.model(), &self.timing)
     }

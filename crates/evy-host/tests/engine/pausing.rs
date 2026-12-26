@@ -40,7 +40,9 @@ pub(super) struct Model(pub(super) Arc<NoopModelManager>);
 
 impl Model {
     pub(super) fn breaks(&self) {
-        (self.0).say(|s| s.state = ModelState::Failed("the model is gone".to_owned()));
+        let why = "the model is gone".to_owned();
+        let failure = ModelFailure::ServerUnreachable { why };
+        (self.0).say(|s| s.state = ModelState::Failed(failure));
     }
 
     pub(super) fn works(&self) {

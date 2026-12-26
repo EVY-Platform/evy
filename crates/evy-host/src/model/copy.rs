@@ -73,7 +73,7 @@ fn vacant_name(base: &str, tags: &TagsResponse) -> String {
 }
 
 impl Worker {
-    async fn tags(&self) -> Result<TagsResponse> {
+    pub(super) async fn tags(&self) -> Result<TagsResponse> {
         let tags = self.get_json(OLLAMA.paths.tags).await;
         tags.context("listing the models")
     }

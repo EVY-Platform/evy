@@ -65,12 +65,13 @@
     "start_poll_ms": 250,
     "poll_interval_ms": 5000,
     "start_timeout_ms": 15000,
+    "warm_timeout_ms": 180000,
+    "check_ceiling_ms": 90000,
     "stop_wait_ms": 5000,
     "stop_poll_ms": 100
   },
   "checks": {
     "server_answer_ms": 1000,
-    "model_load_ms": 15000,
     "agent_session_ms": 10000
   },
   "install": {

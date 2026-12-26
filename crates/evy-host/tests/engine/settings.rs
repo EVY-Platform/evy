@@ -39,10 +39,10 @@ pub(super) fn limited_to(part: PartId) -> Settings {
 
 fn unhurried_but(kept: &[Limit], adjust: impl FnOnce(&mut Operational)) -> Settings {
     Settings::defaults_with(|o| {
-        let checks = &mut o.timing.checks;
+        let (checks, model) = (&mut o.timing.checks, &mut o.timing.model);
         let limits = [
             (Limit::ServerAnswers, &mut checks.server_answer),
-            (Limit::ModelLoads, &mut checks.model_load),
+            (Limit::ModelLoads, &mut model.warm_timeout),
             (Limit::AgentSession, &mut checks.agent_session),
         ];
         for (limit, of) in limits {

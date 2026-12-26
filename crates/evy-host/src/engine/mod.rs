@@ -336,8 +336,6 @@ pub(crate) struct Core {
     commands_closed: bool,
     refresh_at: Option<Instant>,
     store_changed: bool,
-    /// Context length the warning of a short one was last logged for.
-    context_warned: Option<u64>,
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tools: Tools,
@@ -542,9 +540,10 @@ impl Core {
             }
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {
+                    let was_loaded = self.snap.model.loaded;
                     self.snap.model = rx.borrow_and_update().clone();
                     self.follow_copy();
-                    self.check_model_context();
+                    self.note_loaded(was_loaded);
                 }
                 _ => self.model_rx = None,
             },

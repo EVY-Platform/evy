@@ -629,7 +629,6 @@ fn open<T>(
         commands_closed: false,
         refresh_at: None,
         store_changed: false,
-        context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
         health: Health::new(parts.checks, first_look),

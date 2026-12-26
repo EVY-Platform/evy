@@ -372,7 +372,7 @@ impl DebugPanel {
                 (format!("pulling: {status}{progress}"), t.palette.yellow)
             }
             ModelState::Ready => ("ready".into(), t.palette.green),
-            ModelState::Failed(e) => (format!("failed: {e}"), t.palette.red),
+            ModelState::Failed(e) => (format!("failed: {}", e.text()), t.palette.red),
         };
         section(
             ui,

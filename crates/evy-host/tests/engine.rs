@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartId};
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
@@ -140,7 +141,6 @@ struct Fixture {
     remote_turn: RemoteTurn,
     schedule: ScheduleData,
     scheduling: Scheduling,
-    short_context_tokens: u64,
     invalid_peer_ids: InvalidPeerIds,
     tool_request_id: u64,
     tools: Tools,

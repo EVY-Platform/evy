@@ -18,10 +18,12 @@ mod servers;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
+use evy_contracts::model_failure::ModelFailure;
 use futures::StreamExt as _;
 use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
@@ -180,7 +182,11 @@ impl OllamaManager {
             tool: self.tool.clone(),
             tx: self.tx.clone(),
             log,
-            http: http_client(&self.config.timing, self.config.use_proxy),
+            http: http_client(
+                &self.config.timing,
+                self.config.timing.pull_idle_timeout,
+                self.config.use_proxy,
+            ),
             tag_runner: None,
             last_error: None,
             pull_failed: false,
@@ -277,16 +283,16 @@ impl ModelManager for OllamaManager {
     }
 }
 
-/// The read timeout (`pull_idle_timeout`) applies from the start of a request until its headers
+/// `read_timeout` applies from the start of a request until its headers
 /// arrive, then between body chunks (it restarts whenever data arrives). Redirects are followed
 /// only within the same origin.
 ///
 /// The dependency graph has two rustls crypto providers (iroh: ring, reqwest: aws-lc-rs);
 /// reqwest builds a client without a process-wide default being installed.
-fn http_client(timing: &ModelTiming, use_proxy: bool) -> reqwest::Client {
+fn http_client(timing: &ModelTiming, read_timeout: Duration, use_proxy: bool) -> reqwest::Client {
     let builder = reqwest::Client::builder()
         .connect_timeout(timing.connect_timeout)
-        .read_timeout(timing.pull_idle_timeout)
+        .read_timeout(read_timeout)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let same_origin = attempt
                 .previous()
@@ -316,7 +322,7 @@ struct Worker {
     tag_runner: Option<String>,
     /// The previous attempt's failure (`None` once Ollama is up): a failure is logged only when it
     /// differs from the previous one, so a retry every poll interval does not repeat it.
-    last_error: Option<String>,
+    last_error: Option<ModelFailure>,
     /// The previous attempt's pull failed: the retry downloads without logging the download notice
     /// and progress again (the status still shows the progress).
     pull_failed: bool,
@@ -335,13 +341,14 @@ impl Worker {
                     self.pull_failed = false;
                     self.poll().await;
                 }
-                Err(message) => {
-                    if self.last_error.as_ref() != Some(&message) {
-                        self.log.error(Component::Model, &message);
+                Err(failure) => {
+                    if self.last_error.as_ref() != Some(&failure) {
+                        let line = format!("the model server or its model: {}", failure.text());
+                        self.log.error(Component::Model, line);
                     }
-                    self.last_error = Some(message.clone());
+                    self.last_error = Some(failure.clone());
                     self.update(|s| {
-                        s.state = ModelState::Failed(message);
+                        s.state = ModelState::Failed(failure);
                         s.loaded = false;
                         s.context_length = None;
                     });
@@ -389,8 +396,7 @@ impl Worker {
     }
 
     /// Make sure Ollama answers and has the model. Keeps [`Worker::child`] up to date.
-    /// Errors are the `ModelState::Failed` text.
-    async fn bring_up(&mut self, first: bool) -> Result<(), String> {
+    async fn bring_up(&mut self, first: bool) -> Result<(), ModelFailure> {
         if first {
             self.update(|s| s.state = ModelState::Checking);
         }
@@ -410,12 +416,12 @@ impl Worker {
             }
             // Never start or reconfigure a service EVY does not manage.
             Err(err) if self.external() => {
-                return Err(format!(
+                return Err(unreachable(format!(
                     "Ollama at {} is unavailable: {err:#}",
                     self.config.endpoint()
-                ));
+                )));
             }
-            Err(err) => self.bring_server(&err).await?,
+            Err(err) => self.bring_server(&err).await.map_err(unreachable)?,
         };
         let managed = self.owns_ollama();
         self.update(|s| {
@@ -426,9 +432,10 @@ impl Worker {
         let called = if self.external() {
             self.config.model.clone()
         } else {
-            let base = &self.config.model;
             let copy = self.ensure_copy().await;
-            copy.map_err(|e| format!("Could not make EVY's own copy of {base}: {e:#}"))?
+            copy.map_err(|e| ModelFailure::CopyNotMade {
+                why: format!("{e:#}"),
+            })?
         };
         let runner = self.tag_runner.clone();
         self.update(|s| {
@@ -561,46 +568,48 @@ impl Worker {
         }
     }
 
-    async fn ensure_model(&mut self) -> Result<(), String> {
-        let model = self.config.model.clone();
-        let tags: TagsResponse = self
-            .get_json(OLLAMA.paths.tags)
-            .await
-            .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
-        if let Some(found) = tags.find(&model) {
-            self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
+    /// The base model, or the named one on another computer, as the server lists it now.
+    async fn find_model(&mut self) -> Result<Option<TagsResponse>, ModelFailure> {
+        let tags = self.tags().await;
+        let tags = tags.map_err(|e| unreachable(format!("{e:#}")))?;
+        let Some(found) = tags.find(&self.config.model) else {
+            return Ok(None);
+        };
+        self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
+        Ok(Some(tags))
+    }
+
+    fn missing(&self, download: Option<String>) -> ModelFailure {
+        ModelFailure::ModelMissing {
+            address: self.config.endpoint(),
+            model: self.config.model.clone(),
+            download,
+        }
+    }
+
+    async fn ensure_model(&mut self) -> Result<(), ModelFailure> {
+        if self.find_model().await?.is_some() {
             return Ok(());
         }
         if self.external() {
-            return Err(format!(
-                "{model} is not available at {}; EVY only downloads models into a local Ollama",
-                self.config.endpoint()
-            ));
+            return Err(self.missing(None));
         }
+        let model = self.config.model.clone();
         let quiet = self.pull_failed;
         if !quiet {
-            self.log.info(
-                Component::Model,
-                format!("{model} is missing; downloading it"),
-            );
+            let line = format!("{model} is missing; downloading it");
+            self.log.info(Component::Model, line);
         }
         let pulled = self.pull(quiet).await;
         self.pull_failed = pulled.is_err();
-        pulled.map_err(|e| format!("Could not download {model}: {e:#}"))?;
-        let tags: TagsResponse = self
-            .get_json(OLLAMA.paths.tags)
-            .await
-            .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
-        let found = tags
-            .find(&model)
-            .ok_or_else(|| format!("Could not download {model}: missing after the pull"))?;
-        self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
+        pulled.map_err(|e| self.missing(Some(format!("{e:#}"))))?;
+        let tags = self.find_model().await?;
+        let tags =
+            tags.ok_or_else(|| self.missing(Some("it is not there after that".to_owned())))?;
         self.remember_download(&tags)
-            .map_err(|e| format!("{e:#}"))?;
-        self.log.info(
-            Component::Model,
-            format!("{} downloaded", self.config.model),
-        );
+            .map_err(|e| self.missing(Some(format!("{e:#}"))))?;
+        self.log
+            .info(Component::Model, format!("{model} downloaded"));
         Ok(())
     }
 
@@ -687,10 +696,13 @@ impl Worker {
             let ps: PsResponse = match self.get_json(OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
                 Err(err) => {
-                    let message = format!("Ollama stopped answering: {err:#}");
-                    self.log.warn(Component::Model, &message);
+                    self.log.warn(
+                        Component::Model,
+                        format!("Ollama stopped answering: {err:#}"),
+                    );
+                    let failure = ModelFailure::silent(&self.config.endpoint());
                     self.update(|s| {
-                        s.state = ModelState::Failed("Ollama stopped answering".to_string());
+                        s.state = ModelState::Failed(failure);
                         s.loaded = false;
                         s.context_length = None;
                     });
@@ -721,6 +733,10 @@ impl Worker {
             });
         }
     }
+}
+
+fn unreachable(why: String) -> ModelFailure {
+    ModelFailure::ServerUnreachable { why }
 }
 
 /// Spawn `<binary> serve` in its own session so it outlives EVY (and a Ctrl-C to EVY's terminal).

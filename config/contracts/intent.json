@@ -100,6 +100,9 @@
     "no_selections": "Selected items:\n(none)",
     "none": "(none)"
   },
+  "check": {
+    "message": "Send an email to Anna that I will be ten minutes late."
+  },
   "matching": {
     "undistinguishing_words": [
       "about", "and", "any", "anything", "at", "by", "for", "from", "in", "of", "on", "or",

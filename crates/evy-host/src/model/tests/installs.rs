@@ -134,10 +134,10 @@ fn retried_after(wait: Duration) -> InstallSettings {
 async fn failure(m: &OllamaManager) -> String {
     let s = wait_for(m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     assert!(!s.managed);
-    let ModelState::Failed(message) = s.state else {
+    let ModelState::Failed(failure) = s.state else {
         unreachable!()
     };
-    message
+    failure.text()
 }
 
 #[tokio::test]

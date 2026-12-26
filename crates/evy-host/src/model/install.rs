@@ -39,7 +39,7 @@ pub(super) struct ServerTool {
 
 impl ServerTool {
     /// The program to use. One with a version was just installed, and its server answers. The error
-    /// is the `ModelState::Failed` text.
+    /// is for me.
     pub(super) async fn program(
         &mut self,
         progress: &ProgressSink,
@@ -71,7 +71,7 @@ impl ServerTool {
     }
 
     /// Saves which program is used, and who installed it. A failure of the database is the engine's,
-    /// which stops for it. The error is the `ModelState::Failed` text.
+    /// which stops for it.
     pub(super) fn remember(&self, program: Resolved) -> Result<(), String> {
         let saved = self.store.remember_program(program);
         saved.map(drop).map_err(|e| {

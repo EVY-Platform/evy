@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_check_that_runs_out_of_time_is_failed() {
-    let late = CheckFault::from(ModelFault::Late).reason();
+    let late = CheckFault::Late.reason();
     let model = (Of::Model, PartId::LocalModel);
     for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
         let fixture = HostFixture::new();
@@ -43,15 +43,15 @@ async fn a_late_server_is_checked_again_once_a_look_finds_it() {
 /// What a look asks a server again: that it answers at all, and that it lists the model.
 #[tokio::test]
 async fn what_a_look_asks_too_is_checked_again_once_it_passes() {
-    let refused = || ModelFault::Refused("it starts".to_owned());
+    let refused = unreachable("it starts");
     for (of, id, fault) in [
-        (Of::Server, PartId::Ollama, refused()),
-        (Of::Model, PartId::LocalModel, ModelFault::ServerLate),
+        (Of::Server, PartId::Ollama, refused.into()),
+        (Of::Model, PartId::LocalModel, not_listed()),
     ] {
         let fixture = HostFixture::new();
         let (script, mut asks) = Script::holding(&[of]);
         let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
-        asks.of(of).await.send(Err(fault.into())).unwrap();
+        asks.of(of).await.send(Err(fault)).unwrap();
         host.wait_broken(&[id]).await;
         host.look();
         asks.of(of).await.send(Ok(())).unwrap();

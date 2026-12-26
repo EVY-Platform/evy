@@ -7,7 +7,6 @@ use evy_contracts::parts::{FixKind, KindText, REPAIR_TEXT, SubCheck};
 use evy_host::config::Settings;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::engine::{Applies, CheckFault, Checked, FixFailed, FixHandler, FixWork};
-use evy_host::model::check::ModelFault;
 
 use super::*;
 
@@ -79,7 +78,7 @@ impl Checks {
 fn part_of(asked: &Checked) -> PartId {
     match asked {
         Checked::Server { .. } => OLLAMA,
-        Checked::Model(_) => MODEL,
+        Checked::EvysModel(_) | Checked::Model(_) => MODEL,
         Checked::Agent { .. } => PI,
     }
 }
@@ -385,7 +384,13 @@ fn failed(reason: &str) -> String {
 fn fault() -> CheckFault {
     let model = GONE.to_owned();
     let address = "the server".to_owned();
-    ModelFault::NotListed { address, model }.into()
+    let download = None;
+    let missing = ModelFailure::ModelMissing {
+        address,
+        model,
+        download,
+    };
+    missing.into()
 }
 
 /// Why a part whose check says [`fault`] does not work.
