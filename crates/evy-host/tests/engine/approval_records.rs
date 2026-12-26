@@ -430,7 +430,7 @@ async fn approval_turning_browser_only_and_on_keeps_grants_revocations_and_dupli
         settings: Some(
             RuntimeKind::ALL
                 .into_iter()
-                .fold(evy_host::config::Settings::defaults(), |settings, kind| {
+                .fold(settings::unhurried(|_| {}), |settings, kind| {
                     settings.with_native_tools(kind, groups).unwrap()
                 }),
         ),

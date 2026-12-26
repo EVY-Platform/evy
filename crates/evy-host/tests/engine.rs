@@ -93,6 +93,8 @@ mod peers;
 mod schedules;
 #[path = "engine/scripts.rs"]
 mod scripts;
+#[path = "engine/settings.rs"]
+mod settings;
 #[path = "engine/start.rs"]
 mod start;
 #[path = "engine/steer.rs"]
@@ -532,7 +534,7 @@ struct Opts {
     /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
-    /// Resolved configuration (packaged defaults when `None`).
+    /// Resolved configuration ([`settings::unhurried`] when `None`).
     settings: Option<evy_host::config::Settings>,
     /// Answers intent extraction: [`neutral_intent`] unless a test brings its own.
     intent: IntentScript,
@@ -555,10 +557,10 @@ impl Opts {
         }
     }
 
-    /// The packaged settings as `adjust` changes them.
+    /// The settings of a test host as `adjust` changes them.
     fn tuned(adjust: impl FnOnce(&mut Operational)) -> Opts {
         Opts {
-            settings: Some(evy_host::config::Settings::defaults_with(adjust).unwrap()),
+            settings: Some(settings::unhurried(adjust)),
             ..Opts::default()
         }
     }
@@ -610,10 +612,8 @@ impl Host {
     }
 
     fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> Result<Host, StartFailure> {
-        let mut config = HostConfig::new(opts.name, dir, idle_target(dir));
-        if let Some(settings) = opts.settings {
-            config = config.with_settings(settings);
-        }
+        let settings = opts.settings.unwrap_or_else(|| settings::unhurried(|_| {}));
+        let mut config = HostConfig::new(opts.name, dir, idle_target(dir)).with_settings(settings);
         config.runtime = opts.runtime;
         config.peers = opts.peers;
         config.peer_addrs = opts.peer_addrs;

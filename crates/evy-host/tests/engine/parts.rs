@@ -15,6 +15,7 @@ use evy_host::model::check::ModelFault;
 
 use super::approval_models::{held_intent, next_call, unchecked};
 use super::schedules::asked;
+use super::settings::{check_limit, limited};
 use super::tools::{Computer, NEW};
 use super::*;
 
@@ -161,7 +162,7 @@ fn checked_by(script: &Arc<Script>) -> Opts {
     }
 }
 
-/// How long the full check of `part` may take.
+/// How long the full check of `part` may take, on a host that is [`limited`] to it.
 fn limit(part: PartId) -> Duration {
     let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
     Limit::total(&entry.full.limit, &Settings::defaults())
@@ -431,7 +432,8 @@ async fn a_check_that_runs_out_of_time_is_failed() {
     for (held, id) in [(Of::Server, PartId::Ollama), model, (Of::Agent, PI)] {
         let fixture = HostFixture::new();
         let (script, mut asks) = Script::holding(&[held]);
-        let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
+        let opts = limited(id, checked_by(&script));
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
         let mut slow = asks.of(held).await;
         host.clock.advance(limit(id));
         let snap = host.wait_broken(&[id]).await;
@@ -459,7 +461,7 @@ async fn an_install_that_reports_progress_is_checking_not_failed() {
     assert_eq!(ollama.health, PartHealth::Checking);
     assert_eq!(ollama.step.as_deref(), Some(step.as_str()));
 
-    host.clock.advance(limit(PartId::Ollama));
+    host.clock.advance(check_limit());
     model.say(|s| {
         s.state = ModelState::Pulling {
             status: String::new(),

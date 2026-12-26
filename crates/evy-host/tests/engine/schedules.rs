@@ -448,10 +448,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.timing.scheduler.peer_startup_grace = g.grace;
-    })
-    .unwrap();
+    let settings = settings::unhurried(|o| o.timing.scheduler.peer_startup_grace = g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
     let mut host = Host::ready(

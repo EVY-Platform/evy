@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_tool_of_a_group_i_turned_off_is_still_refused() {
-    let settings = evy_host::config::Settings::defaults()
+    let settings = settings::unhurried(|_| {})
         .with_native_tools(RuntimeKind::Pi, &FX.rollback.browser_only)
         .unwrap();
     let opts = Opts {
