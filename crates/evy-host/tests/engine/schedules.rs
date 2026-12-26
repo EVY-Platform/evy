@@ -317,17 +317,47 @@ impl Host {
     }
 }
 
+/// A computer on my list, as the status of the sync has it.
+fn listed(name: &str, state: PeerState) -> PeerStatus {
+    PeerStatus {
+        name: Some(name.to_owned()),
+        state,
+        ..PeerStatus::new(name)
+    }
+}
+
+/// The status on the screen still has it as connected when EVY asks who can run schedules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_just_left_is_named_in_the_question() {
+    let (_status, read) = watch::channel(vec![listed("Desk", PeerState::Connected)]);
+    let opts = Opts {
+        hooks: EngineHooks {
+            sync_status: Some(read),
+            ..EngineHooks::default()
+        },
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.peer_startup_grace =
+                Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+        })
+    };
+    let fixture = HostFixture::new();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    assert!(question.text.contains("reach Desk to"), "{}", question.text);
+    assert_eq!(host.snap().peers[0].state, PeerState::Connected);
+    host.shutdown().await;
+    // Nothing else was said before it.
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
 /// Also before the next look at the schedules, when it is my answer that finds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_to_a_replaced_question_does_nothing() {
     let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
-    let peer = |name: &str, state| PeerStatus {
-        name: Some(name.to_owned()),
-        state,
-        ..PeerStatus::new(name)
-    };
-    let (gone, here) = (PeerState::Disconnected, PeerState::Connected);
-    let (status, read) = watch::channel(vec![peer("Attic", gone), peer("Desk", here)]);
+    let absent = |name| listed(name, PeerState::Disconnected);
+    let (status, read) = watch::channel(vec![absent("Attic")]);
     let opts = Opts {
         hooks: EngineHooks {
             sync_status: Some(read),
@@ -349,8 +379,8 @@ async fn an_answer_to_a_replaced_question_does_nothing() {
     let one = asked(&mut host).await;
     assert!(one.text.contains("reach Attic to"), "{}", one.text);
 
-    status.send_replace(vec![peer("Attic", gone), peer("Desk", gone)]);
-    host.wait_snap("both are gone", |s| s.peers[1].state == gone)
+    status.send_replace(vec![absent("Attic"), absent("Desk")]);
+    host.wait_snap("both are listed", |s| s.peers.len() == 2)
         .await;
     host.clock.advance(hour);
     let both = host.wait_snap("both are named", |s| {
@@ -362,11 +392,9 @@ async fn an_answer_to_a_replaced_question_does_nothing() {
     host.wait_logged("came too late: run").await;
     assert_eq!(host.snap().messages, std::slice::from_ref(&both));
 
-    status.send_replace(vec![peer("Attic", here), peer("Desk", here)]);
-    host.wait_snap("both are back", |s| {
-        s.peers.iter().all(|peer| peer.state == here)
-    })
-    .await;
+    status.send_replace(Vec::new());
+    host.wait_snap("none is listed", |s| s.peers.is_empty())
+        .await;
     host.send(answer(&both, "run"));
     let none = host.wait_snap("none is named", |s| {
         s.messages.iter().any(|message| message.id != both.id)

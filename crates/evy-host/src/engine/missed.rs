@@ -3,27 +3,20 @@
 
 use anyhow::Result;
 use evy_contracts::messages::{EvyMessage, MessageKind};
-use evy_contracts::record::short_id;
 
 use super::Core;
 use super::missed_state::{MissedChoice, Question, Wording};
-use crate::api::PeerState;
 use crate::config::Component;
 
 impl Core {
-    pub(super) fn missed_wording(&self) -> Wording {
+    /// `unreached`: the names of my computers that were not connected when the others said what they ran.
+    pub(super) fn missed_wording(&self, unreached: &[String]) -> Wording {
         let limits = &self.config.settings.engine().limits;
-        let unreached = (self.snap.peers.iter())
-            .filter(|peer| peer.state != PeerState::Connected)
-            .map(|peer| {
-                let name = peer.name.as_deref();
-                name.unwrap_or_else(|| short_id(&peer.id)).to_owned()
-            });
         Wording {
             prompt_chars: limits.title_chars,
             listed: self.scheduler.settings.limits.missed_listed,
             others: !self.snap.peers.is_empty(),
-            unreached: unreached.collect(),
+            unreached: unreached.to_vec(),
         }
     }
 
@@ -88,12 +81,13 @@ impl Core {
             return Ok(None);
         };
         // One connected since it was asked, and can have run it. It is asked again once that one answers.
-        if !self.peers_answered() {
+        let election = self.elect_scheduler();
+        if !election.answered {
             return Ok(None);
         }
         let now = self.clock.now_ms();
         let (missed, _) = self.scheduler.due(&self.store, schedule, now, false)?;
-        let question = self.missed_wording().question(schedule, &missed)?;
+        let question = (self.missed_wording(&election.unreached)).question(schedule, &missed)?;
         let Some(question) = question else {
             return Ok(None);
         };

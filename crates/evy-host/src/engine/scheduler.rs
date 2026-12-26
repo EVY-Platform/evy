@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use evy_contracts::record::ConversationBody;
+use evy_contracts::record::{ConversationBody, short_id};
 use evy_contracts::schedule::{
     Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
 };
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::recover_state::step_digest;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-use crate::api::{ScheduleRank, StoreName};
+use crate::api::{PeerStatus, ScheduleRank, StoreName};
 use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
@@ -37,12 +37,14 @@ pub(super) struct DueTurn {
     pub(super) turn: ScheduledTurn,
 }
 
-struct Election {
+pub(super) struct Election {
     /// Every peer acknowledged this host as the one that dispatches.
     elected: bool,
     /// This host is able, my other computers had the time to connect, and each connected one has
     /// answered since: what it ran is in the store.
-    answered: bool,
+    pub(super) answered: bool,
+    /// The names of my computers that had no part in it: none of them is connected.
+    pub(super) unreached: Vec<String>,
 }
 
 pub(super) struct Scheduler {
@@ -193,7 +195,7 @@ impl Core {
     ///
     /// A peer's offer comes after every run it held when it made it. So once it echoes an offer made
     /// since this host became able, the store has what it ran while this host was blocked.
-    fn elect_scheduler(&mut self) -> Election {
+    pub(super) fn elect_scheduler(&mut self) -> Election {
         let peers = self
             .sync
             .as_ref()
@@ -249,7 +251,11 @@ impl Core {
         if let Some(sync) = &self.sync {
             sync.advertise_scheduler(offer.clone());
         }
-        Election { elected, answered }
+        Election {
+            elected,
+            answered,
+            unreached: unreached(&self.snap.peers, &peers),
+        }
     }
 
     /// The scheduled turn that is due and can start now, if any.
@@ -282,7 +288,7 @@ impl Core {
         } else {
             Vec::new()
         };
-        let wording = self.missed_wording();
+        let wording = self.missed_wording(&election.unreached);
         let scheduler = &mut self.scheduler;
         let current: HashSet<_> = schedules.iter().map(|s| s.version.as_str()).collect();
         scheduler
@@ -401,11 +407,6 @@ impl Core {
                 false
             }
         }
-    }
-
-    /// Whether every connected peer has said, as of now, what it ran while this host was blocked.
-    pub(super) fn peers_answered(&mut self) -> bool {
-        self.elect_scheduler().answered
     }
 
     /// The question lists at most `missed_listed` occurrences. One answer settles every
@@ -623,6 +624,15 @@ fn scheduler_host<'a>(
         }
     });
     (winner, standing)
+}
+
+/// The names of the computers `listed` that are not among the `connected` ones. The list can be older
+/// than they are, so the state it has for each is not read.
+fn unreached(listed: &[PeerStatus], connected: &[(String, Option<SchedulerOffer>)]) -> Vec<String> {
+    (listed.iter())
+        .filter(|peer| connected.iter().all(|(id, _)| *id != peer.id))
+        .map(|peer| (peer.name.as_deref().unwrap_or_else(|| short_id(&peer.id))).to_owned())
+        .collect()
 }
 
 /// Which of the offers `made` by this host, oldest first, is the oldest that a connected peer echoes.
