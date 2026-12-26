@@ -25,6 +25,26 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub unchecked: Unchecked,
+    pub missed_run: MissedRunTexts,
+}
+
+/// The question about the runs of a schedule that were missed. Each of the first three has when one was
+/// due (`{when}`) and what it asks EVY (`{prompt}`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissedRunTexts {
+    /// How `{when}` is written, for `strftime`.
+    pub when: String,
+    pub one: String,
+    /// `{count}` of them, and when the latest was due.
+    pub several: String,
+    /// More than are counted, and when the first was due.
+    pub many: String,
+    /// Goes on from the others: `{computers}` are not connected.
+    pub unreached: String,
+    /// The label of the button that runs it once.
+    pub run: String,
+    pub skip: String,
 }
 
 /// Why EVY ended a task: a check of one of its steps could not be made.
@@ -48,6 +68,8 @@ pub struct Unchecked {
 pub struct MessageTexts {
     /// The title of a conversation that has nothing else yet.
     pub conversation: String,
+    /// The button that copies the raw error.
+    pub copy_details: String,
 }
 
 /// Why a part does not work. Each goes on from the part's name.

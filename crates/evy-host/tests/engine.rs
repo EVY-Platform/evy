@@ -397,6 +397,7 @@ struct Missed {
     hour_ms: i64,
     hours: i64,
     extra_ms: i64,
+    peer_grace_ms: u64,
 }
 
 /// MCP tool names, as the model calls them.

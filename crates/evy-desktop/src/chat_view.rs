@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use evy_contracts::messages::EvyMessage;
+use evy_contracts::messages::{EvyMessage, SettingsPage};
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
@@ -26,7 +26,6 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants},
-    h_flex,
     input::{InputEvent, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
     v_flex,
@@ -65,6 +64,8 @@ pub enum ChatEvent {
     Sent(WaitingPrompt),
     /// EVY took the message with this id, or gave it back. Can come more than once.
     Answered(String),
+    /// A button of a message opens this page.
+    OpenSettings(SettingsPage),
 }
 
 /// Whether anything still answers this view.
@@ -650,72 +651,6 @@ impl ChatView {
         cx.notify();
     }
 
-    fn render_missed_schedule(&self) -> Option<impl IntoElement> {
-        let missed = &self.snapshot.missed_schedules;
-        let group = missed
-            .iter()
-            .find(|group| self.open.as_deref() == Some(group.conversation_id.as_str()))
-            .or_else(|| missed.first())?;
-        let t = &self.settings.theme;
-        let count = group.occurrences.len();
-        let message = if count == 1 {
-            "A scheduled run was missed while EVY was offline.".into()
-        } else if !group.capped {
-            format!("{count} scheduled runs were missed while EVY was offline.")
-        } else {
-            "Many scheduled runs were missed while EVY was offline.".into()
-        };
-        let decision = |id, label, run| {
-            let commands = self.commands.clone();
-            let version = group.version.clone();
-            Button::new(id)
-                .small()
-                .label(label)
-                .on_click(move |_, _, _| {
-                    commands.tell(Command::ResolveMissed {
-                        version: version.clone(),
-                        run,
-                    });
-                })
-        };
-        Some(
-            v_flex()
-                .mx(t.spacing.xxxl)
-                .my(t.spacing.md)
-                .p(t.spacing.lg)
-                .rounded(t.radii.medium)
-                .bg(t.palette.panel)
-                .border(t.border_width)
-                .border_color(t.palette.border)
-                .gap(t.spacing.md)
-                .text_size(t.text.normal)
-                .child(message)
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.palette.muted_foreground)
-                        .child(group.prompt.clone()),
-                )
-                .child(
-                    h_flex()
-                        .gap(t.spacing.md)
-                        .child(
-                            decision(
-                                "missed-run",
-                                if count == 1 { "Run" } else { "Run once" },
-                                true,
-                            )
-                            .primary(),
-                        )
-                        .child(decision(
-                            "missed-skip",
-                            if count == 1 { "Skip" } else { "Skip all" },
-                            false,
-                        )),
-                ),
-        )
-    }
-
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings;
         let t = &settings.theme;
@@ -819,7 +754,6 @@ impl Render for ChatView {
             .child(self.render_header(window, cx))
             .children(self.render_parts())
             .children(self.render_permissions(cx))
-            .children(self.render_missed_schedule())
             .child(messages)
             .children(self.render_approval(cx))
             .child(self.render_composer(cx))

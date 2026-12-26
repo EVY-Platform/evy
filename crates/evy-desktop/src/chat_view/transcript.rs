@@ -13,10 +13,10 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
-use super::ChatView;
 use super::message::{by_time, message_card};
 use super::state::Row;
 use super::waiting::waiting_mark;
+use super::{ChatView, EngineLink};
 use crate::composer::content_max_width;
 use crate::settings::{ThemeSettings, current};
 
@@ -61,10 +61,11 @@ impl ChatView {
     }
 
     pub(super) fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
-        let Some((row, last)) = view.upgrade().and_then(|v| {
+        let Some((row, last, answers)) = view.upgrade().and_then(|v| {
             let view = v.read(cx);
             let row = view.rows.get(ix)?.clone();
-            Some((row, ix + 1 == view.rows.len()))
+            let answers = view.engine == EngineLink::Open;
+            Some((row, ix + 1 == view.rows.len(), answers))
         }) else {
             return div().into_any_element();
         };
@@ -142,7 +143,7 @@ impl ChatView {
                     el.child(reply_tag(t, runtime, None, replying))
                 })
                 .into_any_element(),
-            Row::Message(message) => message_card(t, message).into_any_element(),
+            Row::Message(message) => message_card(t, message, answers, view).into_any_element(),
             Row::Notice { text, error } => div()
                 .id(SharedString::from(format!("transcript-{ix}")))
                 .test_support()

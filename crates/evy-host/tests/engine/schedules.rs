@@ -1,8 +1,9 @@
 //! Schedules: election, missed runs, restarts and the schedule tools.
 
+use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::record::RecordBody;
-use evy_contracts::schedule::{RunState, ScheduleStatus};
-use evy_host::api::ScheduleRank;
+use evy_contracts::schedule::{Occurrence, Run, RunEvent, RunState, ScheduleStatus};
+use evy_host::api::{PeerStatus, ScheduleRank};
 use evy_host::host_rank::Connectivity;
 
 use super::*;
@@ -188,17 +189,211 @@ async fn an_answer_about_a_schedule_that_cannot_be_computed_is_reported() {
     let first = now_ms() - FX.scheduling.missed.extra_ms;
     let lost = schedule_for(&host, Frequency::Once, first, first);
     host.clock.advance(hour);
-    host.wait_snap("a missed-run question", |s| s.missed_schedules.len() == 1)
-        .await;
+    let question = asked(&mut host).await;
     lose_time_zone(&fixture, &lost);
-    host.send(Command::ResolveMissed {
-        version: lost.version,
-        run: true,
-    });
+    host.send(answer(&question, "run"));
     host.wait_logged("recording a missed-run decision: unknown IANA time zone")
         .await;
+    assert_eq!(
+        host.snap().messages,
+        [question],
+        "it is still to be answered"
+    );
     host.shutdown().await;
     assert_eq!(host.observed.failure().await, None);
+}
+
+/// The question about missed runs, once EVY asks one.
+pub(super) async fn asked(host: &mut Host) -> EvyMessage {
+    let snap = host.wait_snap("a missed-run question", |s| s.messages.len() == 1);
+    let question = snap.await.messages.remove(0);
+    assert_eq!(question.kind, MessageKind::MissedRun);
+    question
+}
+
+/// The press of the button `choice` of `message`, as it is drawn there.
+pub(super) fn answer(message: &EvyMessage, choice: &str) -> Command {
+    Command::AnswerMessage {
+        message: message.id.clone(),
+        revision: message.revision,
+        choice: choice.to_owned(),
+    }
+}
+
+/// An hourly schedule with `missed` runs that came due before now.
+pub(super) fn hourly_missed(host: &Host, missed: i64) -> Schedule {
+    let times = &FX.scheduling.missed;
+    let first = now_ms() - (missed - 1) * times.hour_ms - times.extra_ms;
+    schedule_for(host, Frequency::Hourly, first, first)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missed_run_question_is_closed_when_its_runs_are_gone() {
+    for paused in [true, false] {
+        let fixture = HostFixture::new();
+        let mut host = fixture.ready().await;
+        let schedule = hourly_missed(&host, 1);
+        let question = asked(&mut host).await;
+        // Another computer paused the schedule, or answered the same question.
+        let (kind, body) = if paused {
+            let paused = Schedule {
+                version: new_id(),
+                revision: schedule.revision + 1,
+                status: ScheduleStatus::Paused,
+                ..schedule.clone()
+            };
+            (RecordKind::Schedule, RecordBody::Schedule(paused))
+        } else {
+            let run = Run {
+                occurrence: Occurrence::due(&schedule.id, schedule.effective_ms),
+                version: schedule.version.clone(),
+                state: RunState::Skipped,
+                at_ms: now_ms(),
+                host: "other".to_owned(),
+            };
+            let run = RunEvent { id: new_id(), run };
+            (RecordKind::Run, RecordBody::Run(run))
+        };
+        (host.store)
+            .append_local("other", kind, body.id(), body.to_value())
+            .unwrap();
+        host.wait_snap("the question is closed", |s| s.messages.is_empty())
+            .await;
+        let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+        let closed = EvyMessage {
+            open: false,
+            ..question
+        };
+        assert_eq!(kept, [closed]);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_drawn_for_three_missed_runs_does_not_settle_four() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let schedule = hourly_missed(&host, 3);
+    let three = asked(&mut host).await;
+    assert!(three.text.starts_with("3 scheduled runs"), "{}", three.text);
+    host.pass_ms(FX.scheduling.missed.hour_ms);
+    let four = host
+        .wait_snap("four missed runs", |s| {
+            s.messages[0].text.starts_with("4 scheduled runs")
+        })
+        .await
+        .messages
+        .remove(0);
+    assert_eq!((&four.id, four.revision), (&three.id, three.revision + 1));
+    host.send(answer(&three, "run"));
+    host.wait_logged("came too late: run").await;
+    assert_eq!(host.store.runs().unwrap(), []);
+    assert_eq!(host.snap().messages, std::slice::from_ref(&four));
+
+    host.send(answer(&four, "skip"));
+    host.wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 4);
+    assert!(runs.iter().all(|run| run.state == RunState::Skipped));
+    host.shutdown().await;
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+}
+
+/// Also before the next look at the schedules, when it is my answer that finds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_question_is_rewritten_when_the_unreached_computers_change() {
+    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
+    let peer = |name: &str, state| PeerStatus {
+        name: Some(name.to_owned()),
+        state,
+        ..PeerStatus::new(name)
+    };
+    let (gone, here) = (PeerState::Disconnected, PeerState::Connected);
+    let (status, read) = watch::channel(vec![peer("Attic", gone), peer("Desk", here)]);
+    let opts = Opts {
+        hooks: EngineHooks {
+            sync_status: Some(read),
+            ..EngineHooks::default()
+        },
+        // The schedules are looked at when the test moves the clock.
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.offline_gap = hour;
+            o.timing.scheduler.tick = hour;
+            o.timing.scheduler.peer_startup_grace =
+                Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+        })
+    };
+    let fixture = HostFixture::new();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let first = now_ms() - FX.scheduling.missed.extra_ms;
+    let schedule = schedule_for(&host, Frequency::Once, first, first);
+    host.clock.advance(hour);
+    let one = asked(&mut host).await;
+    assert!(one.text.contains("reach Attic to"), "{}", one.text);
+
+    status.send_replace(vec![peer("Attic", gone), peer("Desk", gone)]);
+    host.wait_snap("both are gone", |s| s.peers[1].state == gone)
+        .await;
+    host.clock.advance(hour);
+    let both = host.wait_snap("both are named", |s| {
+        s.messages[0].text.contains("reach Attic, Desk to")
+    });
+    let both = both.await.messages.remove(0);
+    assert_eq!((&both.id, both.revision), (&one.id, one.revision + 1));
+
+    status.send_replace(vec![peer("Attic", here), peer("Desk", here)]);
+    host.wait_snap("both are back", |s| {
+        s.peers.iter().all(|peer| peer.state == here)
+    })
+    .await;
+    host.send(answer(&both, "run"));
+    let none = host.wait_snap("none is named", |s| {
+        s.messages[0].revision == both.revision + 1
+    });
+    let none = none.await.messages.remove(0);
+    assert!(!none.text.contains("reach"), "{}", none.text);
+    assert_eq!(host.store.runs().unwrap(), [], "I was not asked this");
+    host.send(answer(&none, "skip"));
+    host.wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    host.shutdown().await;
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_does_not_ask_about_the_same_missed_run_twice() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    host.shutdown().await;
+    drop(host);
+
+    // This time it waits for another computer first, which can have run it: it takes the question
+    // back, and then asks it in the same place.
+    let absent = PeerStatus::new("absent");
+    let (_status, read) = watch::channel(vec![absent]);
+    let opts = Opts {
+        hooks: EngineHooks {
+            sync_status: Some(read),
+            ..EngineHooks::default()
+        },
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.peer_startup_grace = FX.scheduling.peer_grace.grace;
+        })
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    for open in [false, true] {
+        let said = host.wait_event(
+            |e| matches!(e, Event::MessageChanged(said) if said.open == open && said.id == question.id),
+        );
+        said.await;
+    }
+    assert_eq!(asked(&mut host).await.created_at_ms, question.created_at_ms);
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    host.shutdown().await;
 }
 
 /// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
@@ -272,31 +467,15 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     let missed = &FX.scheduling.missed;
     let first = now_ms() - missed.hours * missed.hour_ms - missed.extra_ms;
     let schedule = schedule_for(&host, Frequency::Hourly, first, first);
-    let snap = host
-        .wait_snap("a missed-run question", |snap| {
-            snap.missed_schedules.len() == 1
-        })
-        .await;
-    // `hours + 1` hours were missed. The question lists the first `missed_listed` and nothing
-    // runs unasked.
-    let group = &snap.missed_schedules[0];
-    assert_eq!(
-        group.occurrences.len(),
-        evy_host::config::Settings::defaults()
-            .engine()
-            .scheduler
-            .limits
-            .missed_listed
-    );
-    assert!(group.capped);
+    // `hours + 1` hours were missed, more than are listed: the question does not count them, and
+    // nothing runs unasked.
+    let question = asked(&mut host).await;
+    assert_eq!(question.conversation_id, schedule.conversation_id);
+    assert!(question.text.starts_with("Many "), "{}", question.text);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
     host.switch(RuntimeKind::Hermes).await;
-    let decision = Command::ResolveMissed {
-        version: group.version.clone(),
-        run: true,
-    };
-    host.send(decision.clone());
-    host.send(decision);
+    host.send(answer(&question, "run"));
+    host.send(answer(&question, "run"));
     wait_until("the catch-up run completed", || {
         host.turn_ids(&schedule.conversation_id).len() == 1
     })
@@ -319,10 +498,8 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
         panic!("the catch-up run failed: {finished:?}");
     };
     assert_eq!(started.as_ref(), Some(&turn_id));
-    host.wait_snap("missed question cleared", |snap| {
-        snap.missed_schedules.is_empty()
-    })
-    .await;
+    host.wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
     host.shutdown().await;
     // One reply, for the latest missed hour and not the last one listed. The rest are skipped.
     let rows = host.store.turn_rows(&schedule.conversation_id).unwrap();

@@ -30,7 +30,8 @@
     "not_ready": "{name} is not ready yet"
   },
   "messages": {
-    "conversation": "A message from EVY"
+    "conversation": "A message from EVY",
+    "copy_details": "Copy the details"
   },
   "unchecked": {
     "score": "EVY tried twice to check this step and couldn’t, so the step didn’t run and EVY stopped this task. No step can be checked until I start EVY again.",
@@ -40,5 +41,14 @@
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
     "blocked": "The step didn’t run and EVY stopped this task. {why}."
+  },
+  "missed_run": {
+    "when": "%a %-d %b, %H:%M",
+    "one": "A scheduled run was missed while EVY was offline, on {when}: “{prompt}”.",
+    "several": "{count} scheduled runs were missed while EVY was offline, the latest on {when}: “{prompt}”. One run now makes up for all of them.",
+    "many": "Many scheduled runs were missed while EVY was offline, the first on {when}: “{prompt}”. One run now makes up for all of them.",
+    "unreached": "EVY could not reach {computers} to ask whether it ran there.",
+    "run": "Run it now",
+    "skip": "Skip"
   }
 }

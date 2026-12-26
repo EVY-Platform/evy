@@ -216,6 +216,7 @@ impl StartView {
                 self.save_box(cx);
                 self.drafts.answered(id);
             }
+            ChatEvent::OpenSettings(_) => {}
         }
     }
 

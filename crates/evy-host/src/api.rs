@@ -15,7 +15,6 @@ use evy_contracts::messages::EvyMessage;
 use evy_contracts::parts::{Blocked, PartId, PartStatus};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
-use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -83,10 +82,12 @@ pub enum Command {
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
-    /// Answer the missed-run question for one schedule version: one catch-up run, or none.
-    ResolveMissed {
-        version: String,
-        run: bool,
+    /// Press the button `choice` of a message, drawn when it was at `revision`. Ignored when the
+    /// message is closed, has changed since or has no such button.
+    AnswerMessage {
+        message: String,
+        revision: u64,
+        choice: String,
     },
     /// My answer to one pending permission question. Stale or unknown keys are ignored.
     ResolvePermission {
@@ -451,19 +452,6 @@ pub struct ConversationTurn {
     pub steering: Vec<SteeringMessage>,
 }
 
-/// Runs of one schedule that came due while EVY was closed on every host, waiting for my
-/// decision to run once now or skip.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MissedSchedule {
-    pub conversation_id: String,
-    pub prompt: String,
-    pub version: String,
-    /// Oldest first, at most the configured listing limit.
-    pub occurrences: Vec<Occurrence>,
-    /// `occurrences` reached the listing limit: there may be more. The answer covers them too.
-    pub capped: bool,
-}
-
 /// Names one pending question. Issued by the engine; the UI only echoes it back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApprovalKey(pub String);
@@ -659,7 +647,6 @@ pub struct HostSnapshot {
     pub blocked: Option<Blocked>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
-    pub missed_schedules: Vec<MissedSchedule>,
     /// The open messages of every conversation, oldest first.
     pub messages: Vec<EvyMessage>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
@@ -712,7 +699,6 @@ impl HostSnapshot {
             parts: Vec::new(),
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             waiting: Vec::new(),
-            missed_schedules: Vec::new(),
             messages: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),

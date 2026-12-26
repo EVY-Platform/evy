@@ -30,6 +30,8 @@ mod local_file;
 mod local_model;
 mod messages;
 mod messages_state;
+mod missed;
+mod missed_state;
 mod opening;
 pub(crate) mod operations;
 mod parts;
@@ -535,7 +537,11 @@ impl Core {
             Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
-            Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
+            Command::AnswerMessage {
+                message,
+                revision,
+                choice,
+            } => self.answer_message(&message, revision, &choice),
             Command::ResolvePermission { request, decision } => {
                 self.resolve_permission(&request, decision);
             }

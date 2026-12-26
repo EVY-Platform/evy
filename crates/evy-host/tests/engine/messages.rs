@@ -2,8 +2,10 @@
 
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
 use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::schedule::RunState;
 
 use super::approval_models::{NoScore, failing_classifier, unchecked};
+use super::schedules::{answer, asked, hourly_missed};
 use super::*;
 
 /// A notice of `text` in the chat `conversation_id`, written at `at`.
@@ -192,4 +194,132 @@ async fn a_message_that_cannot_be_saved_stops_evy() {
     if let Some(reply) = step.await.unwrap() {
         assert!(denied(&reply, reason("unavailable")), "{reply}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_survives_a_restart_and_waits_with_no_time_limit() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let first = now_ms() - FX.scheduling.missed.extra_ms;
+    let schedule = schedule_for(&host, Frequency::Once, first, first);
+    let question = asked(&mut host).await;
+    // Days pass, and the schedules are looked at again.
+    let hours = FX.scheduling.missed.hours;
+    host.pass_ms(hours * FX.scheduling.missed.hour_ms);
+    let now = now_ms();
+    let later = schedule_for(&host, Frequency::Once, now, now);
+    host.wait_snap("the other question", |s| s.messages.len() == 2)
+        .await;
+    assert_eq!(host.snap().messages[0], question);
+    host.shutdown().await;
+    drop(host);
+
+    let mut host = fixture.ready().await;
+    assert_eq!(host.snap().messages[0], question);
+    host.send(answer(&question, "run"));
+    wait_until("the run I asked for is saved", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    let snap = host.wait_snap("it is closed", |s| s.messages.len() == 1);
+    assert_eq!(snap.await.messages[0].subject, later.version);
+    host.shutdown().await;
+}
+
+/// Sends `late`, which comes too late or is no answer, and waits until EVY has seen it.
+async fn send_in_vain(host: &mut Host, late: Command) {
+    host.send(late);
+    host.wait_event(|e| matches!(e, Event::Log(line) if line.message.contains("came too late")))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_acts_once_and_a_second_click_does_nothing() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let schedule = hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    host.send(answer(&question, "skip"));
+    send_in_vain(&mut host, answer(&question, "skip")).await;
+    send_in_vain(&mut host, answer(&question, "run")).await;
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Skipped);
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].open);
+    host.shutdown().await;
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_closed_message_does_nothing() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let mut closed = notice(&new_id(), "It is over.", now_ms());
+    closed.buttons = vec![MessageButton::answer("run", "Run")];
+    host.store.save_message(&closed).unwrap();
+    send_in_vain(&mut host, answer(&closed, "run")).await;
+    let chat = &closed.conversation_id;
+    assert_eq!(host.store.messages_of(chat).unwrap(), [closed.clone()]);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_is_not_one_of_its_buttons_does_nothing() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    send_in_vain(&mut host, answer(&question, "again")).await;
+    assert_eq!(host.snap().messages, [question]);
+    assert_eq!(host.store.runs().unwrap(), []);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_an_older_revision_does_nothing() {
+    let fixture = HostFixture::new();
+    let host = fixture.ready().await;
+    // As a question that was rewritten before the restart.
+    let mut asking = notice(&new_id(), "Shall I?", now_ms());
+    asking.revision = 2;
+    asking.open = true;
+    asking.buttons = vec![MessageButton::answer("yes", "Yes")];
+    host.store.save_message(&asking).unwrap();
+    let mut host = {
+        let mut host = host;
+        host.shutdown().await;
+        drop(host);
+        fixture.ready().await
+    };
+    let older = EvyMessage {
+        revision: 1,
+        ..asking.clone()
+    };
+    send_in_vain(&mut host, answer(&older, "yes")).await;
+    assert_eq!(host.snap().messages, [asking]);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_updated_in_place_and_stays_one_row() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let chat = hourly_missed(&host, 1).conversation_id;
+    let first = asked(&mut host).await;
+    let turn = host.prompt(Some(&chat), &FX.prompts.greeting).await;
+    assert!(turn.error.is_none(), "{turn:?}");
+    host.pass_ms(FX.scheduling.missed.hour_ms);
+    let changed = host.wait_snap("the second missed run", |s| s.messages[0] != first);
+    let changed = changed.await.messages.remove(0);
+    assert_ne!(changed.text, first.text);
+    let expected = EvyMessage {
+        revision: first.revision + 1,
+        text: changed.text.clone(),
+        ..first
+    };
+    assert_eq!(changed, expected, "it stays where it was");
+    assert_eq!(host.open(&chat).await.messages, [changed]);
+    host.shutdown().await;
 }

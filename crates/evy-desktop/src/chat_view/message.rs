@@ -1,15 +1,23 @@
-//! What EVY says in the open chat: which messages the chat holds, and how one is drawn.
+//! What EVY says in the open chat: which messages the chat holds, how one is drawn
+//! and what its buttons do.
 
 use evy_contracts::messages::EvyMessage;
+use evy_contracts::parts::REPAIR_TEXT;
+use evy_host::api::Command;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{
+    Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants},
+    h_flex, v_flex,
+};
 
-use super::ChatView;
 use super::state::Row;
+use super::{ChatEvent, ChatView};
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -43,8 +51,25 @@ pub(super) fn by_time(blocks: Vec<(i64, Vec<Row>)>, messages: &[EvyMessage]) -> 
     rows
 }
 
-pub(super) fn message_card(t: &ThemeSettings, message: EvyMessage) -> impl IntoElement + use<> {
-    let id = message.id;
+/// `answers`: EVY takes an answer now.
+pub(super) fn message_card(
+    t: &ThemeSettings,
+    message: EvyMessage,
+    answers: bool,
+    view: &WeakEntity<ChatView>,
+) -> impl IntoElement + use<> {
+    let buttons = message.open.then(|| buttons(t, &message, answers, view));
+    let EvyMessage {
+        id, text, progress, ..
+    } = message;
+    let progress = progress.map(|line| {
+        div()
+            .id(SharedString::from(format!("message-{id}-progress")))
+            .test_support()
+            .text_size(t.text.small)
+            .text_color(t.palette.muted_foreground)
+            .child(line)
+    });
     v_flex()
         .id(SharedString::from(format!("message-{id}")))
         .test_support()
@@ -61,6 +86,50 @@ pub(super) fn message_card(t: &ThemeSettings, message: EvyMessage) -> impl IntoE
         .text_color(t.palette.foreground)
         .child(SelectableText::new(
             SharedString::from(format!("message-text-{id}")),
-            message.text,
+            text,
         ))
+        .children(progress)
+        .children(buttons)
+}
+
+/// The buttons of an open `message`, the first of which is the one it proposes.
+fn buttons(
+    t: &ThemeSettings,
+    message: &EvyMessage,
+    answers: bool,
+    view: &WeakEntity<ChatView>,
+) -> impl IntoElement + use<> {
+    let id = |choice: &str| SharedString::from(format!("message-{}-{choice}", message.id));
+    let chosen = message.buttons.iter().enumerate().map(|(n, shown)| {
+        let button = (Button::new(id(&shown.choice)).small())
+            .label(shown.label.clone())
+            .when(n == 0, ButtonVariants::primary);
+        let view = view.clone();
+        if let Some(page) = shown.opens {
+            return button.on_click(move |_, _, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |_, cx| cx.emit(ChatEvent::OpenSettings(page)));
+                }
+            });
+        }
+        let answer = Command::AnswerMessage {
+            message: message.id.clone(),
+            revision: message.revision,
+            choice: shown.choice.clone(),
+        };
+        button.disabled(!answers).on_click(move |_, _, cx| {
+            if let Some(view) = view.upgrade() {
+                view.read(cx).commands.tell(answer.clone());
+            }
+        })
+    });
+    let copy = message.details.clone().map(|details| {
+        Button::new(id("copy"))
+            .small()
+            .label(REPAIR_TEXT.messages.copy_details.as_str())
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(details.clone()));
+            })
+    });
+    h_flex().gap(t.spacing.md).children(chosen).children(copy)
 }

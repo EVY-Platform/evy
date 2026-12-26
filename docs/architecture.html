@@ -272,7 +272,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Part</th><th>Owns</th><th>Boundary</th></tr></thead>
       <tbody>
-        <tr><td class="k">Desktop app</td><td>Window controls, sidebar, chat, composer, tool status, missed-run choices, permission questions, the permissions panel, the Tools panel, the debug panel and quit sequence.</td><td>Does not open the store. It requests saved chats and permission history from the engine and ignores replies for an earlier selection or closed panel. A double-click on a title bar or blank chat or sidebar area dispatches <code>FitScreen</code>. Outside full screen, <code>AppView</code> calls <code>window.zoom_window()</code> to toggle native zoom.</td></tr>
+        <tr><td class="k">Desktop app</td><td>Window controls, sidebar, chat, composer, tool status, what EVY says and asks in a chat, permission questions, the permissions panel, the Tools panel, the debug panel and quit sequence.</td><td>Does not open the store. It requests saved chats and permission history from the engine and ignores replies for an earlier selection or closed panel. A double-click on a title bar or blank chat or sidebar area dispatches <code>FitScreen</code>. Outside full screen, <code>AppView</code> calls <code>window.zoom_window()</code> to toggle native zoom.</td></tr>
         <tr><td class="k">Engine loop</td><td>The active turn, scheduler, tool decisions, permission decisions and questions, current runtime and ACP connection, switching, supervision, snapshot and shutdown.</td><td>The engine tracks runtime tasks and intent extraction by operation ID. Cancelling the turn cancels <a href="#intent">intent extraction</a> as well.</td></tr>
         <tr><td class="k">Permission rules</td><td>Labels for each native tool call (access, action, risk, category) and the decision: proceed, ask, pause or deny.</td><td>No I/O and no machine learning. The same facts give the same decision on every host.</td></tr>
         <tr><td class="k">History worker</td><td>Answers <code>HistoryRequest::List</code> and <code>Open</code> for the window, one request at a time, each read on a blocking thread.</td><td>Read only. It holds no command or event sender. It stops before the engine releases the data folder lock.</td></tr>
@@ -333,6 +333,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/steer_state.rs"><code>engine/steer_state.rs</code></a></td><td>What may still steer a turn, what is on its way and what it took.</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, the due turn, missed runs, claims and recovery.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/missed.rs"><code>engine/missed.rs</code></a></td><td>Asks about missed runs and acts on the answer. <a href="../crates/evy-host/src/engine/missed_state.rs"><code>missed_state.rs</code></a> has what the question says.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/messages.rs"><code>engine/messages.rs</code></a></td><td>What EVY says in a chat: writes, updates and closes messages, and hands an answer to what acts for its kind. <a href="../crates/evy-host/src/engine/messages_state.rs"><code>messages_state.rs</code></a> has when a message is a new revision and which chat it goes to.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/clock.rs"><code>engine/clock.rs</code></a></td><td>The engine's one source of time. Tests move it forward instead of waiting.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/records.rs"><code>engine/records.rs</code></a></td><td>Read-only view of the permission records, built only for tests.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/switch.rs"><code>engine/switch.rs</code></a></td><td>Runtime preparation, draining, launch, commit and rollback.</td></tr>
@@ -365,6 +367,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results, with their named queries.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/programs.rs"><code>store/programs.rs</code></a></td><td>The programs EVY uses outside its own folder, and who installed each.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/waiting.rs"><code>store/waiting.rs</code></a></td><td>The saved messages that wait for a turn, and their return after a restart.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/store/messages.rs"><code>store/messages.rs</code></a></td><td>What EVY says and asks in chats, kept on this computer only. <a href="../crates/evy-host/src/store/message_rows.rs"><code>message_rows.rs</code></a> reads the rows, also for the chat list and an opened chat.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/store/columns.rs"><code>store/columns.rs</code></a></td><td>Reads columns that hold JSON.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools/ingress.rs"><code>tools/ingress.rs</code></a></td><td>What both routes check before a request counts: the caller, its token, its size and the active turn.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td><td>The private <code>/permissions</code> route: <code>attach</code>, <code>check</code> and <code>report</code>.</td></tr>
@@ -427,9 +431,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-desktop/src/composer.rs"><code>composer.rs</code></a></td><td>The box, which the start screen and the chat share.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/app_view.rs"><code>app_view.rs</code></a></td><td>Layout, panel resizing, native zoom, event and snapshot handling, and quit.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chrome.rs"><code>chrome.rs</code></a></td><td>Title bar dragging and double-click detection for <code>FitScreen</code>.</td></tr>
-        <tr><td><a href="../crates/evy-desktop/src/chat_view.rs"><code>chat_view.rs</code></a></td><td>The open chat's state, events and history requests, missed runs and the composer.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/chat_view.rs"><code>chat_view.rs</code></a></td><td>The open chat's state, events and history requests and the composer.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/header.rs"><code>chat_view/header.rs</code></a></td><td>Title, status line, runtime switcher and the panel toggles.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/transcript.rs"><code>chat_view/transcript.rs</code></a></td><td>Messages, tool activity and the streaming reply.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/chat_view/message.rs"><code>chat_view/message.rs</code></a></td><td>What EVY says and asks: its place among the turns by time, its text, progress and buttons.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/approval.rs"><code>chat_view/approval.rs</code></a></td><td>Permission questions.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/question.rs"><code>chat_view/question.rs</code></a></td><td>What a permission question asks and what I answered, without its drawing.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/permissions.rs"><code>chat_view/permissions.rs</code></a></td><td>The permissions panel: remembered permissions and the permission history.</td></tr>
@@ -493,6 +498,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code>, one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>) and the program EVY installed again because it <a href="#features">did not fit</a>, until that runtime runs (<code>reinstalled.pi</code> and <code>reinstalled.hermes</code>).</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
         <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
+        <tr><td class="k"><code>evy_messages</code></td><td>What EVY says and asks in a chat: text, progress, buttons, raw error, kind, subject, <code>revision</code> and whether it is open. At most one message of a kind and subject is open. It is no record, since a computer that does not know a record's kind ends the sync session.</td><td>No</td></tr>
         <tr><td class="k"><code>installed_programs</code></td><td>Per tool, the program EVY uses outside its own folder: path, version and whether EVY installed it or found it. It is a copy of the last look, never what the next one decides by.</td><td>No</td></tr>
         <tr><td class="k"><code>tool_updates</code></td><td>Per tool, the latest version and when it was looked up, and the version whose update failed with what the owner was told.</td><td>No</td></tr>
       </tbody>
@@ -910,12 +916,12 @@ sequenceDiagram
       <thead><tr><th>When the prompt came due</th><th>What happens</th></tr></thead>
       <tbody>
         <tr><td>While at least one host was open</td><td>The elected host runs the latest outstanding occurrence automatically. If several came due while EVY was busy, claiming the latest marks the older ones <code>Skipped</code> in the same transaction.</td></tr>
-        <tr><td>While all hosts were offline</td><td>Chat asks once per schedule. <strong>Run once</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip all</strong> skips the group. For a single occurrence the buttons say <strong>Run</strong> and <strong>Skip</strong>.</td></tr>
+        <tr><td>While all hosts were offline</td><td>EVY asks once per schedule, with a message in its chat that the sidebar marks. <strong>Run it now</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip</strong> skips them all. The message names my other computers that are not connected.</td></tr>
         <tr><td>On an explicit request</td><td><code>schedule_run</code> queues a separate <code>Requested</code> event for an active schedule. It leaves the recurring rule unchanged.</td></tr>
       </tbody>
     </table>
   </div>
-  <p>The snapshot lists up to 100 missed occurrences per schedule. <code>ResolveMissed</code> checks the displayed group and version, then applies the decision to all missed occurrences for that version. Editing, pausing, resuming or removing a schedule creates a new revision and cancels queued runs. Requests for old versions arriving later through sync are ignored.</p>
+  <p>A question counts up to 100 missed occurrences. It is rewritten under a higher revision when they or the computers it names change, and closed when none is left. <code>AnswerMessage</code> names the message, its revision and the button. EVY looks at the missed runs again, and applies the decision to all of that schedule version only if the question still says the same. Editing, pausing, resuming or removing a schedule creates a new revision and cancels queued runs. Requests for old versions arriving later through sync are ignored.</p>
   <h3>From due time to reply</h3>
   <figure>
     <div class="scroll">
