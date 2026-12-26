@@ -52,7 +52,8 @@ pub(super) async fn breakable(opts: Opts) -> (HostFixture, Model, Host) {
         model: model.clone(),
         ..opts
     };
-    let (fixture, host) = approval_host(opts).await;
+    // The host's start is a large future: boxed, so each caller's own stays small.
+    let (fixture, host) = Box::pin(approval_host(opts)).await;
     (fixture, Model(model), host)
 }
 
