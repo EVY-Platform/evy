@@ -32,6 +32,8 @@ pub enum ModelFault {
     },
     /// It took the question, and sent nothing for too long.
     Late,
+    /// [`ModelFault::Late`], to what a server answers without a model.
+    ServerLate,
     /// The server's own words, or its status when it gave none.
     Refused(String),
     NotListed {
@@ -138,7 +140,11 @@ impl ModelChecks {
 
     async fn get<T: DeserializeOwned>(&self, address: &str, path: &str) -> Result<T, ModelFault> {
         let request = self.http.get(format!("{address}{path}"));
-        answer(address, request.timeout(self.short)).await
+        let answered = answer(address, request.timeout(self.short)).await;
+        answered.map_err(|fault| match fault {
+            ModelFault::Late => ModelFault::ServerLate,
+            fault => fault,
+        })
     }
 
     async fn post<T: DeserializeOwned>(
