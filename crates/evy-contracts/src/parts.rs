@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::load;
 use crate::runtime_names::RuntimeKind;
+use crate::{fill, load};
 
 /// `config/contracts/repair-text.json`.
 pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
@@ -19,6 +19,8 @@ pub static REPAIR_TEXT: LazyLock<RepairText> = LazyLock::new(|| {
 #[serde(deny_unknown_fields)]
 pub struct RepairText {
     pub reasons: Reasons,
+    pub steps: Steps,
+    pub states: States,
 }
 
 /// Why a part does not work. Each goes on from the part's name.
@@ -38,6 +40,28 @@ pub struct Reasons {
     pub wrong_answer: String,
     /// `{took}` and `{limit}`, in seconds.
     pub too_slow: String,
+    /// The `{model}` only the agent's profile names does not work, for `{reason}`.
+    pub agents_model: String,
+    /// An agent refused to open a session, with this `{error}`.
+    pub session: String,
+}
+
+/// How a part is, in a sentence that begins with its `{name}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    /// For `{reason}`.
+    pub not_working: String,
+    pub not_ready: String,
+}
+
+/// What is done for a part now, where nothing else says it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steps {
+    pub downloading: String,
+    /// `{percent}` of it is there.
+    pub downloading_part: String,
 }
 
 crate::wire_enum! {
@@ -127,6 +151,29 @@ pub struct PartStatus {
     pub sub_checks: Vec<SubCheck>,
     /// What the last full check that counts was asked for, e.g. a version.
     pub checked: Option<String>,
+}
+
+impl PartStatus {
+    /// Its name as a sentence or a line begins with it.
+    pub fn title(&self) -> String {
+        let mut letters = self.name.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect()
+    }
+
+    /// Why it holds the work back, in a sentence without its full stop. `None` when it is ready.
+    pub fn trouble(&self) -> Option<String> {
+        let states = &REPAIR_TEXT.states;
+        let name = self.title();
+        match &self.health {
+            PartHealth::Ready => None,
+            PartHealth::Checking => Some(fill(&states.not_ready, &[("name", &name)])),
+            PartHealth::Failed { reason } => {
+                let values = [("name", &*name), ("reason", reason)];
+                Some(fill(&states.not_working, &values))
+            }
+        }
+    }
 }
 
 /// Why nothing goes out to an agent. When several hold, it is the first in this order.

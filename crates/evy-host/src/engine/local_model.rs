@@ -12,7 +12,9 @@ impl Core {
         self.model.report_to(self.failures_tx.clone());
         self.model.start(self.log.clone());
         let mut model = self.model.status();
-        self.snap.model = model.borrow_and_update().clone();
+        let now = model.borrow_and_update().clone();
+        let before = std::mem::replace(&mut self.snap.model, now);
+        self.model_moved(&before.state);
         self.model_rx = Some(model);
         self.check_model_context();
     }

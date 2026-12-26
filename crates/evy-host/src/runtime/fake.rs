@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, ModelBinding, RuntimeKind};
+use evy_contracts::{fill, wire_name};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -83,11 +83,19 @@ pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
 
+pub fn check_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.check_hold_file)
+}
+
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.opens_file)
 }
 
 /// How the fake process ends one `session/new` or `session/load`.
+///
+/// The first `session/new` of each process is EVY's check of it, so it has knobs of its own:
+/// [`FakeAdapter::end_check_as`], [`FakeAdapter::skip_check_attach`] and
+/// [`FakeAdapter::hold_check`]. The others leave it alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FakeOpen {
@@ -98,6 +106,8 @@ pub enum FakeOpen {
     Die,
     /// The agent refuses the open before the hook attaches, as for an unknown session.
     Refuse,
+    /// The agent itself exits.
+    Exit,
 }
 
 /// The messages the agent wrote to `path`, one JSON string per line.
@@ -112,6 +122,13 @@ fn recorded(path: &std::path::Path) -> Result<Vec<String>> {
 }
 
 type StopHook = Arc<dyn Fn() + Send + Sync>;
+
+/// For the session of EVY's check.
+#[derive(Default)]
+struct CheckKnobs {
+    skip_attach: bool,
+    opens: Vec<FakeOpen>,
+}
 
 #[derive(Default)]
 struct Knobs {
@@ -135,11 +152,13 @@ struct Knobs {
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
     skip_attach: bool,
+    check: CheckKnobs,
     steering: FakeSteering,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
     discarded: Vec<String>,
+    closed: Vec<String>,
 }
 
 #[expect(
@@ -320,6 +339,32 @@ impl FakeAdapter {
         self.knobs().skip_attach = true;
     }
 
+    /// Agents started from now on open the session of their check without their hook attaching.
+    pub fn skip_check_attach(&self) {
+        self.knobs().check.skip_attach = true;
+    }
+
+    /// The hook attaches from the check's session again, in agents started from now on.
+    pub fn attach_check(&self) {
+        self.knobs().check.skip_attach = false;
+    }
+
+    /// The checks of the next agents that start end as `opens` says, one each.
+    pub fn end_check_as(&self, opens: &[FakeOpen]) {
+        self.knobs().check.opens = opens.to_vec();
+    }
+
+    /// Keep the session of a check waiting for its id until [`FakeAdapter::release_check`].
+    pub fn hold_check(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(check_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    pub fn release_check(&self) -> Result<()> {
+        remove_if_present(&check_hold_path(&self.state_dir))
+    }
+
     /// What agents started from now on do with a steering message.
     pub fn set_steering(&self, steering: FakeSteering) {
         self.knobs().steering = steering;
@@ -423,8 +468,14 @@ impl FakeAdapter {
         self.knobs().imports.clone()
     }
 
+    /// The sessions the engine discarded, those of its checks included.
     pub fn discarded(&self) -> Vec<String> {
         self.knobs().discarded.clone()
+    }
+
+    /// The discarded sessions the agent closed.
+    pub fn closed(&self) -> Vec<String> {
+        self.knobs().closed.clone()
     }
 
     /// Pid of the most recently started agent (from `<state-dir>/agent.pid`).
@@ -549,8 +600,7 @@ impl RuntimeAdapter for FakeAdapter {
         cmd.envs(hook.env());
         {
             let mut knobs = self.knobs();
-            cmd.arg("--steering")
-                .arg(evy_contracts::wire_name(&knobs.steering));
+            cmd.arg("--steering").arg(wire_name(&knobs.steering));
             for feature in Feature::ALL {
                 if !features.has(feature) {
                     cmd.arg("--without").arg(feature.as_str());
@@ -564,6 +614,13 @@ impl RuntimeAdapter for FakeAdapter {
             }
             if knobs.skip_attach {
                 cmd.arg("--no-attach");
+            }
+            if knobs.check.skip_attach {
+                cmd.arg("--no-check-attach");
+            }
+            if !knobs.check.opens.is_empty() {
+                let open = knobs.check.opens.remove(0);
+                cmd.arg("--check-open").arg(wire_name(&open));
             }
             if let Some(reply) = &knobs.held_reply {
                 cmd.arg("--held-reply").arg(reply);
@@ -618,11 +675,10 @@ impl RuntimeAdapter for FakeAdapter {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.knobs().discarded.push(session_id.to_owned());
         if self.features.get().has(Feature::SessionClose) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the agent may have exited; the session file below is what must go"
-            )]
-            let _ = conn.close_session(session_id).await;
+            // The agent may have exited; the session file below is what must go.
+            if conn.close_session(session_id).await.is_ok() {
+                self.knobs().closed.push(session_id.to_owned());
+            }
         }
         remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
     }

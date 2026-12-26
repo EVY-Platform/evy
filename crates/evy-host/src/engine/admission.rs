@@ -1,10 +1,18 @@
 //! Whether EVY takes a message now, and what happens to one it does not take.
 
+use evy_contracts::parts::{Blocked, PartStatus};
+
+use super::Core;
 use super::switch_state::Held;
 use super::turn_state::Origin;
-use super::{AfterStop, Core, Runtime, TEXT};
-use crate::api::{Event, PromptRefusal, SwitchStep};
+use crate::api::{Event, PromptRefusal};
 use crate::config::Component;
+
+/// What is wrong with each of `parts`.
+pub(super) fn troubles(parts: &[PartStatus]) -> String {
+    let each: Vec<String> = parts.iter().filter_map(PartStatus::trouble).collect();
+    each.join(". ")
+}
 
 impl Core {
     pub(super) fn held_by(&self) -> Option<Held<'_>> {
@@ -15,40 +23,28 @@ impl Core {
     /// Why EVY takes no message now, for the app and in words for the log. A running turn is no
     /// reason: a message sent meanwhile waits for it.
     pub(super) fn admission_error(&self) -> Option<(PromptRefusal, String)> {
-        if self.closing.is_some() {
-            return Some((PromptRefusal::Closing, "EVY is closing.".to_owned()));
-        }
-        match self.held_by() {
-            Some(Held::Switch(s)) if s.step == SwitchStep::RollBack => {
-                let why = format!("EVY is going back to {}. Try again in a moment.", s.from);
-                return Some((PromptRefusal::SwitchingBack { to: s.from }, why));
+        let later = |what: String| format!("EVY is {what}. Try again in a moment.");
+        Some(match self.blocked()? {
+            Blocked::Closing => (PromptRefusal::Closing, "EVY is closing.".to_owned()),
+            Blocked::SwitchingBack { to } => (
+                PromptRefusal::SwitchingBack { to },
+                later(format!("going back to {to}")),
+            ),
+            Blocked::Switching { to } => (
+                PromptRefusal::Switching { to },
+                later(format!("switching to {to}")),
+            ),
+            Blocked::Updating { tool } => {
+                (PromptRefusal::Updating, later(format!("updating {tool}")))
             }
-            Some(Held::Switch(s)) if s.admission_closed() => {
-                let why = format!("EVY is switching to {}. Try again in a moment.", s.to);
-                return Some((PromptRefusal::Switching { to: s.to }, why));
+            Blocked::Failed { parts } => {
+                let why = format!("EVY can't answer right now: {}", troubles(&parts));
+                (PromptRefusal::RuntimeFailed, why)
             }
-            Some(Held::Update(tool)) => {
-                let why = format!("EVY is updating {tool}. Try again in a moment.");
-                return Some((PromptRefusal::Updating, why));
+            Blocked::GettingReady { .. } => {
+                (PromptRefusal::NotReady, later("getting ready".to_owned()))
             }
-            Some(Held::Switch(_)) | None => {}
-        }
-        let failed = |why: &str| {
-            let why = format!("EVY can't answer right now: {why}");
-            Some((PromptRefusal::RuntimeFailed, why))
-        };
-        match &self.runtime {
-            Runtime::Running(_) => None,
-            Runtime::Failed { error } => failed(error),
-            Runtime::Stopping {
-                then: AfterStop::Fail { why },
-                ..
-            } => failed(&self.stopped_text(why, &TEXT.runtime_stops.stopping)),
-            _ => Some((
-                PromptRefusal::NotReady,
-                "EVY is getting ready. Try again in a moment.".to_owned(),
-            )),
-        }
+        })
     }
 
     /// EVY does not take the prompt. A message of mine goes back to the app whole.

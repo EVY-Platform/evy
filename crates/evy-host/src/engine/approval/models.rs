@@ -11,6 +11,7 @@ use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
 use crate::engine::facts::{self, PageQuery};
+use crate::engine::health_state::Asker;
 use crate::engine::intent::{Candidates, Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
@@ -18,6 +19,7 @@ use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
+use evy_contracts::parts::PartId;
 use tokio::time::Instant;
 
 impl Core {
@@ -120,6 +122,7 @@ impl Core {
             Ok(()) => Ok((text, candidates)),
             Err(_) => Err(Failure::InvalidEvidence),
         });
+        let mut recheck = false;
         turn.approvals.intent = match checked {
             Ok((text, candidates)) => {
                 turn.approvals.consumed = coverage::spent_in(&candidates, &turn.approvals.spent);
@@ -137,9 +140,13 @@ impl Core {
                          permission checks apply"
                     ),
                 );
+                recheck = reason.is_of_the_model();
                 Intent::None
             }
         };
+        if recheck {
+            self.request_full_check(PartId::LocalModel, Asker::Health);
+        }
         self.decide_waiting();
     }
 

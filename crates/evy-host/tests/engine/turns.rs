@@ -45,7 +45,7 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     host.wait_event(|e| matches!(e, Event::StoreChanged)).await;
     let snap = host
         .wait_snap("counts", |s| {
-            s.counts.turns == 1 && s.runtime.state == RuntimeState::Ready
+            s.counts.turns == 1 && s.runtime.state == RuntimeState::Ready && s.blocked.is_none()
         })
         .await;
     assert_eq!(snap.counts.conversations, 1);
@@ -138,7 +138,7 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     let row = host.row(&conv, RuntimeKind::Pi);
     assert_eq!(row.session_id, imports[0].session_id);
     assert!(!row.dirty);
-    assert_eq!(fakes.pi.discarded(), vec![before.session_id.clone()]);
+    assert_eq!(fakes.pi.discarded().last(), Some(&before.session_id));
     assert!(!fakes.pi.session_file(&before.session_id).exists());
 
     let conv2 = host.begin(None, &FAKE.keywords.slow).await;
@@ -349,7 +349,7 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
 }
 
 /// The packaged binding of `kind` with the model of the fixture, as after an edit of its profile.
-fn another_model(kind: RuntimeKind) -> ModelBinding {
+pub(super) fn another_model(kind: RuntimeKind) -> ModelBinding {
     ModelBinding {
         model: FX.model_change.model.clone(),
         ..packaged_model(kind)
@@ -485,7 +485,7 @@ async fn a_change_of_address_alone_starts_new_sessions() {
         let starts = pi.starts();
         host.send(Command::RestartRuntime);
         host.wait_snap("restarted", |s| {
-            pi.starts() > starts && s.runtime.state == RuntimeState::Ready
+            pi.starts() > starts && s.runtime.state == RuntimeState::Ready && s.blocked.is_none()
         })
         .await;
         host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();

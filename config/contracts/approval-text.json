@@ -124,6 +124,7 @@
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
+    "blocked": "The step didn’t run and EVY stopped this task. {why}.",
     "failed_twice": "the step checker failed twice ({reason}). Start EVY again."
   },
   "own_stops": {

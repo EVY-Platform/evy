@@ -32,6 +32,8 @@ pub enum CheckFault {
     /// Its program is not where it was found.
     Gone(PathBuf),
     Model(ModelFault),
+    /// An agent refused to open a session, with this error.
+    Session(String),
 }
 
 /// The checks of a host. The caller bounds each.
@@ -129,6 +131,7 @@ impl CheckFault {
                 fill(&texts.silent, &[("address", address)])
             }
             CheckFault::Model(ModelFault::Late) => texts.late.clone(),
+            CheckFault::Session(error) => fill(&texts.session, &[("error", error)]),
             CheckFault::Model(ModelFault::Refused(error)) => {
                 fill(&texts.refused, &[("error", error)])
             }

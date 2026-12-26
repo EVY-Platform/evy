@@ -430,17 +430,12 @@ impl Core {
         let Some(generation) = stamp.turn.filter(|_| self.launched_for(stamp).is_some()) else {
             return deny(reply, Denial::NoActiveTurn);
         };
-        if self.live_context(generation, &request.session_id).is_none() {
-            let other_session = (self.turn.as_ref())
-                .and_then(Turn::streaming_session)
-                .is_some_and(|session| session != request.session_id);
-            let reason = if other_session {
-                Denial::UnknownSession
-            } else {
-                Denial::NoActiveTurn
-            };
+        if let Some(reason) = self.not_live(generation, &request.session_id) {
             return deny(reply, reason);
         }
+        let Some(reply) = self.refuse_blocked(&request.tool, reply) else {
+            return;
+        };
         // Each call id is checked once in a turn, whatever was answered, and not again in its
         // session while an allowed call under it waits for its report.
         let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {

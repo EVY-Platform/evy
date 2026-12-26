@@ -115,6 +115,8 @@ pub(super) struct Unchecked {
     pub page_in_time: String,
     /// With the message given back.
     pub request: String,
+    /// `{why}`: the parts that are not ready.
+    pub blocked: String,
     /// Why no step can be checked any more, with `{reason}`.
     pub failed_twice: String,
 }

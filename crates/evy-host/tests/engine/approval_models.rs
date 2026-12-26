@@ -248,7 +248,8 @@ impl Host {
     }
 
     /// The task in `chat` ended because a check of a step could not be made: every call it `held` is
-    /// refused, the chat says `why`, nothing ran or was saved, and `next` starts. Stops that one.
+    /// refused, the chat says `why` and nothing ran or was saved. `next` starts, and is stopped here;
+    /// it stays in line when the classifier failed for good.
     pub(super) async fn ended_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -269,6 +270,11 @@ impl Host {
             .operations_in(&FX.rollback.states.interrupted)
             .unwrap();
         assert_eq!(dispatched, Vec::<String>::new());
+        if matches!(self.snap().classifier, ClassifierStatus::Failed(_)) {
+            let snap = self.wait_line(&[&next]).await;
+            assert!(matches!(snap.blocked, Some(Blocked::Failed { .. })));
+            return;
+        }
         self.wait_started().await;
         let running = self.wait_snap("the next message runs", |s| {
             s.active_turn.is_some() && s.waiting.is_empty()
@@ -307,29 +313,32 @@ pub(super) fn failing_classifier(how: NoScore) -> (TestClassifier, Arc<AtomicUsi
 }
 
 #[tokio::test]
-async fn every_step_waits_while_the_classifier_starts() {
+async fn no_task_starts_while_the_classifier_starts() {
     let (ready, start) = oneshot::channel();
     let opts = Opts {
         classifier: TestClassifier::Starting(Box::pin(async move { start.await.unwrap() })),
         ..Opts::default()
     };
-    let (_fixture, mut host) = approval_host(opts).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let held = [
-        hook.ask("write", call("workspace_write")),
-        hook.ask("page", call("public_page")),
-    ];
-    for _ in &held {
-        host.observed.next_projected().await.expect("a held step");
-    }
-    assert_eq!(host.snap().classifier, ClassifierStatus::Starting);
-    assert!(held.iter().all(|call| !call.is_finished()));
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+    let snap = host
+        .wait_snap("only the classifier is not ready", |s| {
+            matches!(&s.blocked, Some(Blocked::GettingReady { parts })
+                if parts.iter().map(|part| part.id).eq([PartId::Classifier]))
+        })
+        .await;
+    assert_eq!(snap.classifier, ClassifierStatus::Starting);
+    let why = host.refused(None, &FX.approvals.prompt).await;
+    assert!(why.contains("getting ready"), "{why}");
     let TestClassifier::Scripted(clears) = scripted_classifier("clears") else {
         unreachable!()
     };
     assert!(ready.send(Ok(clears)).is_ok());
-    for call in held {
-        let reply = call.await.unwrap().unwrap();
+    host.wait_ready(RuntimeKind::Pi).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    for step in ["workspace_write", "public_page"] {
+        let reply = hook.check(step, call(step)).await;
         assert!(allowed(&reply), "{reply}");
     }
     assert!(host.stop(&chat).await.cancelled);
@@ -337,16 +346,17 @@ async fn every_step_waits_while_the_classifier_starts() {
 }
 
 #[tokio::test]
-async fn a_step_does_not_wait_past_its_deadline_for_the_classifier_to_start() {
+async fn a_step_does_not_wait_past_its_deadline_for_its_score() {
+    let (classifier, mut calls) = held_classifier();
     let opts = Opts {
-        classifier: TestClassifier::Starting(Box::pin(std::future::pending())),
+        classifier,
         ..Opts::default()
     };
     let (fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let next = host.queue_next().await;
     let held = hook.ask("write", call("workspace_write"));
-    host.observed.next_projected().await.expect("a held step");
+    let _score = next_call(&mut calls).await;
     host.clock.advance(approval_timeout());
     host.ended_unchecked(&fixture, &chat, "score_in_time", vec![held], next)
         .await;
@@ -361,7 +371,7 @@ pub(super) fn approval_timeout() -> Duration {
 }
 
 #[tokio::test]
-async fn a_classifier_that_did_not_start_refuses_every_step() {
+async fn a_classifier_that_did_not_start_takes_no_message() {
     let missing = tempfile::tempdir().unwrap();
     let scripted = std::future::ready(Err("scripted".to_owned()));
     let folder = missing.path().display().to_string();
@@ -376,23 +386,20 @@ async fn a_classifier_that_did_not_start_refuses_every_step() {
             classifier,
             ..Opts::default()
         };
-        let (fixture, mut host) = approval_host(opts).await;
+        let fixture = HostFixture::new();
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
         let snap = host
             .wait_snap("the classifier failed", |s| {
-                matches!(s.classifier, ClassifierStatus::Failed(_))
+                matches!(s.blocked, Some(Blocked::Failed { .. }))
             })
             .await;
         let ClassifierStatus::Failed(why) = snap.classifier else {
             unreachable!()
         };
         assert!(why.contains(says), "{why}");
-        for step in ["workspace_write", "workspace_read", "mail_page", "command"] {
-            let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-            let next = host.queue_next().await;
-            let refused = hook.ask(step, call(step));
-            host.ended_unchecked(&fixture, &chat, "any_score", vec![refused], next)
-                .await;
-        }
+        let refused = host.refused(None, &FX.approvals.prompt).await;
+        assert!(refused.contains(&why), "{refused}");
+        assert!(fixture.fakes.pi.prompted().is_empty());
         host.shutdown().await;
     }
 }

@@ -10,10 +10,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use evy_contracts::Outcome::Completed;
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{
-    ApprovalKey, ApprovalView, Command, Event, OwnerDecision, RuntimeState, WaitingPrompt,
-};
+use evy_host::api::{ApprovalKey, ApprovalView, Command, Event, OwnerDecision, WaitingPrompt};
 use evy_host::config::{HostConfig, Settings};
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
 use evy_host::engine::{Clock, ClockHand, Engine, EngineHandle, EngineParts, Observed};
@@ -139,7 +138,7 @@ impl Host {
         config.runtime = Some(case.runtime);
         let model = Arc::new(NoopModelManager::new());
         let unscripted = Arc::default();
-        let parts = EngineParts::new(adapters, model, SyncConfig::disabled());
+        let parts = EngineParts::new(adapters, model, SyncConfig::disabled()).with_working_parts();
         let mut parts = with_scripts(parts, case, &unscripted);
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
@@ -177,8 +176,9 @@ impl Host {
     async fn turn(&mut self, case: &Case) -> Result<Hook, TurnReason> {
         let kind = case.runtime;
         let mut snapshot = self.handle.snapshot.clone();
-        let ready =
-            snapshot.wait_for(|s| s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready);
+        let ready = snapshot.wait_for(|s| {
+            s.runtime.kind == kind && !matches!(s.blocked, Some(Blocked::GettingReady { .. }))
+        });
         timeout(TIMING.timeout(), ready)
             .await
             .expect("the runtime was not ready in time")

@@ -178,6 +178,21 @@ impl Tools {
         self.running.take()
     }
 
+    /// Why the last look at a tool among `which` failed. What else failed for a tool leaves the copy
+    /// that is there as it was.
+    pub(super) fn look_failure(&self, which: impl Fn(&ManagedTool) -> bool) -> Option<&str> {
+        let tools = self.all().iter().zip(&self.entries);
+        (tools.filter(|(tool, _)| which(tool)))
+            .find_map(|(_, entry)| entry.looked.as_ref()?.failure.as_deref())
+    }
+
+    /// Where the model server's own program was found.
+    pub(super) fn server_program(&self) -> Option<&Resolved> {
+        let mut tools = self.all().iter().zip(&self.entries);
+        // It comes after what it needs.
+        (tools.rfind(|(tool, _)| tool.serves_model)).and_then(|(_, entry)| entry.program())
+    }
+
     pub(super) fn label(&self, tool: usize) -> &str {
         &self.all()[tool].label
     }

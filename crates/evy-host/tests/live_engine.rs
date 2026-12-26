@@ -238,6 +238,7 @@ async fn wait_restarted(host: &mut Host, before: u32) {
     host.wait_snap("runtime restarted after a kill", TIMING.live(), |s| {
         s.runtime.restart_count > before
             && s.runtime.state == RuntimeState::Ready
+            && s.blocked.is_none()
             && s.switch.is_none()
             && s.active_turn.is_none()
     })

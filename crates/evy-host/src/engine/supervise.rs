@@ -6,7 +6,7 @@
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
 //!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
-//!   [`Runtime::Failed`]. `RestartRuntime` resets the counter.
+//!   [`Runtime::Failed`]. A full check that passes and `RestartRuntime` reset the counter.
 //! - **Repair:** a runtime whose agent is not one EVY can use ([`UnfitInstall`]) is reinstalled once,
 //!   then fails ([`Core::repair`]).
 
@@ -352,12 +352,8 @@ impl Core {
         };
         match why {
             StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
-                Ok(started) => {
-                    self.restart_failures = 0;
-                    self.set_running(started);
-                }
+                Ok(started) => self.set_running(started),
                 Err(e) if why == StartReason::Supervised => {
-                    self.restart_failures += 1;
                     self.log.warn(Component::Engine, format!("{e:#}"));
                     // What preparing left unfinished, only preparing again completes.
                     let preparation = if prepared {
@@ -579,6 +575,7 @@ impl Core {
         if let Runtime::Backoff { until, preparation } = self.runtime
             && until <= now
         {
+            self.restart_failures += 1;
             self.snap.runtime.restart_count += 1;
             self.log.info(
                 Component::Engine,

@@ -918,6 +918,11 @@ impl NoopModelManager {
             .send_modify(|s| s.version = Some(version.to_owned()));
     }
 
+    /// It reports its status as `change` leaves it.
+    pub fn say(&self, change: impl FnOnce(&mut ModelStatus)) {
+        self.tx.send_modify(change);
+    }
+
     /// It meets `failure` of the chat store.
     pub fn meet(&self, failure: StartFailure) {
         let failures = self.failures.get().expect("nobody is told");

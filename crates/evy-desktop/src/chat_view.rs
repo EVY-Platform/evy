@@ -494,7 +494,8 @@ impl ChatView {
             } => self.steered(message_id, turn_id, message, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
-            Event::Log(_) => {}
+            // The snapshot says how the part is.
+            Event::Log(_) | Event::PartChecked(_) => {}
         }
         cx.notify();
     }
