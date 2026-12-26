@@ -87,10 +87,17 @@
   },
   "missed_run": {
     "when": "%a %-d %b, %H:%M",
-    "one": "A scheduled run was missed while EVY was offline, on {when}: “{prompt}”.",
-    "several": "{count} scheduled runs were missed while EVY was offline, the latest on {when}: “{prompt}”. One run now makes up for all of them.",
-    "many": "Many scheduled runs were missed while EVY was offline, the first on {when}: “{prompt}”. One run now makes up for all of them.",
-    "unreached": "EVY could not reach {computers} to ask whether it ran there.",
+    "one": "A scheduled run was missed while EVY could not run it, on {when}: “{prompt}”.",
+    "several": "{count} scheduled runs were missed while EVY could not run them, the latest on {when}: “{prompt}”. One run now makes up for all of them.",
+    "many": "Many scheduled runs were missed while EVY could not run them, the first on {when}: “{prompt}”. One run now makes up for all of them.",
+    "none_ran": {
+      "one": "None of your computers ran it.",
+      "several": "None of your computers ran them."
+    },
+    "unreached": {
+      "one": "EVY could not reach {computers} to check whether it ran there. If it did, {run} runs it a second time.",
+      "several": "EVY could not reach {computers} to check whether they ran there. If the latest did, {run} runs it a second time."
+    },
     "run": "Run it now",
     "skip": "Skip"
   }

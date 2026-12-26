@@ -1,6 +1,7 @@
 //! Runs that came due while a host could not run them: they are offered after the fix, once, when no
 //! other computer ran them, and none starts by itself.
 
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::model::NoopModelManager;
 
 use super::*;
@@ -105,6 +106,9 @@ async fn a_run_due_while_blocked_is_offered_and_not_started() {
     let question = asked(&mut host).await;
     assert_eq!(question.subject, schedule.version);
     assert_eq!(question.conversation_id, schedule.conversation_id);
+    // It names the prompt last: there is no other computer to speak of.
+    let prompt = format!("“{}”.", FX.schedule.prompt);
+    assert!(question.text.ends_with(&prompt), "{}", question.text);
     assert_eq!(host.snap().active_turn, None);
     assert_eq!(host.store.runs().unwrap(), []);
 
@@ -340,6 +344,9 @@ async fn two_hosts_blocked_at_the_due_time_offer_it_and_start_nothing() {
         (&on_a.subject, &on_b.subject),
         (&schedule.version, &schedule.version)
     );
+    let none_ran = &REPAIR_TEXT.missed_run.none_ran.one;
+    assert!(on_a.text.ends_with(none_ran), "{}", on_a.text);
+    assert!(on_b.text.ends_with(none_ran), "{}", on_b.text);
     pair.a.stands(2).await;
     pair.b.stands(2).await;
     assert_eq!(pair.a.store.runs().unwrap(), []);
@@ -382,8 +389,10 @@ async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
 
     pair.a.fixed_by(&pair.model_a).await;
     let question = asked(&mut pair.a).await;
-    let named = format!("could not reach {}", FX.hosts.b);
-    assert!(question.text.contains(&named), "{}", question.text);
+    let texts = &REPAIR_TEXT.missed_run;
+    let values = [("computers", &*FX.hosts.b), ("run", &texts.run)];
+    let unreached = fill(&texts.unreached.one, &values);
+    assert!(question.text.ends_with(&unreached), "{}", question.text);
 
     pair.b_is_back().await;
     pair.a

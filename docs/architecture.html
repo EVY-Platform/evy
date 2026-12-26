@@ -924,7 +924,7 @@ sequenceDiagram
       <thead><tr><th>When the prompt came due</th><th>What happens</th></tr></thead>
       <tbody>
         <tr><td>Since this host is able</td><td>The elected host runs the latest outstanding occurrence automatically. If several came due while EVY was busy, claiming the latest marks the older ones <code>Skipped</code> in the same transaction.</td></tr>
-        <tr><td>Before that: EVY was closed, asleep or blocked</td><td>If no host ran it, EVY asks once per schedule, with a message in its chat that the sidebar marks. <strong>Run it now</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip</strong> skips them all. The message names my other computers that are not connected.</td></tr>
+        <tr><td>Before that: EVY was closed, asleep or blocked</td><td>If no host ran it, EVY asks once per schedule, with a message in its chat that the sidebar marks. <strong>Run it now</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip</strong> skips them all. The message says that none of my computers ran it, or names those EVY could not reach: one of them can have run it, and <strong>Run it now</strong> would then run it a second time.</td></tr>
         <tr><td>On an explicit request</td><td><code>schedule_run</code> queues a separate <code>Requested</code> event for an active schedule. It leaves the recurring rule unchanged.</td></tr>
       </tbody>
     </table>

@@ -22,6 +22,7 @@ impl Core {
         Wording {
             prompt_chars: limits.title_chars,
             listed: self.scheduler.settings.limits.missed_listed,
+            others: !self.snap.peers.is_empty(),
             unreached: unreached.collect(),
         }
     }
