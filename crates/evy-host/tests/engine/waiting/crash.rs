@@ -283,6 +283,7 @@ async fn a_withdrawn_message_is_gone_when_its_task_pauses_without_an_answer() {
     assert!(matches!(task.as_slice(), [(_, true)]), "{task:?}");
     host.goes_on(&sent.conversation_id).await;
     assert_eq!(saved_line(&fixture.dir), task);
+    wait_until("the agent has the prompt", || pi.prompted().len() >= 2).await;
     assert_eq!(pi.prompted().len(), 2);
     assert!(host.stop(&sent.conversation_id).await.cancelled);
     host.shutdown().await;
