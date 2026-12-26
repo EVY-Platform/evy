@@ -62,6 +62,14 @@ quote = "1"
 # Only the generators and runner: no forking or timeouts, which the properties do not use.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
+# Backtraces name the lines of EVY's own code. The rest of the debug information, most of it the
+# dependencies', takes half of target/. For a debugger, set `CARGO_PROFILE_DEV_DEBUG=2`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 # Every cargo command fails on a warning in these crates. Unlike RUSTFLAGS, this leaves the
 # dependencies' builds and the caches as they are.

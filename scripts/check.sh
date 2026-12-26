@@ -41,7 +41,7 @@ VENV=$ROOT/training/permissions/artifacts/venv
 # Every check: its name, its group and what it needs. The check `a-b` is the function check_a_b.
 # The groups run beside each other: those of `quick` all at once, those of another one by one.
 #   python    share the training environment
-#   build     share Cargo's own target directory
+#   build     share Cargo's own target directory, and only check the code
 #   coverage  share target/llvm-cov-target, where the tests build instrumented
 #   ci        only CI and --only run them
 #   push      only scripts/pre-push.sh and --only run them (the live ones with --live), but CI repeats the
@@ -64,12 +64,12 @@ pi-hook          quick     npm node jq
 python-env       python
 python-tests     python    cargo jq @classifier
 clippy           build     cargo
-doctests         build     cargo
 shear            build     cargo-shear
 shipped          build     cargo
 docs             build     cargo
 tests-host       coverage  cargo-nextest @classifier
 tests-desktop    coverage  cargo-nextest
+doctests         coverage  cargo
 ignored-tests    coverage  cargo-nextest jq
 screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
@@ -135,11 +135,38 @@ check_docs() { cargo doc --workspace --no-deps --locked; }
 
 # Every crate of the workspace is in one of the two, which CI runs in jobs of their own: the host's
 # tests do not wait for GPUI to build.
-check_tests_host() { cargo nextest run --locked --no-fail-fast -p evy-host -p evy-contracts -p evy-test-support; }
-check_tests_desktop() { cargo nextest run --locked --no-fail-fast -p evy-desktop; }
+check_tests_host() { run_tests evy-host evy-contracts evy-test-support; }
+check_tests_desktop() { run_tests evy-desktop; }
+
+# builds_workspace: whether this run tests every crate. Cargo picks the dependencies' features for the
+# packages a command names, and compiles EVY's crates again for each set. So such a run names the
+# whole workspace each time, as the doctests and ignored-tests do, and builds it once.
+builds_workspace() { has tests-host && has tests-desktop; }
+
+# select_packages <package>...: sets `selection` to the options that build them.
+select_packages() {
+    local package
+    selection=(--workspace)
+    if builds_workspace; then return; fi
+    selection=()
+    for package in "$@"; do selection+=(-p "$package"); done
+}
+
+# run_tests <package>...
+run_tests() {
+    local package selection
+    select_packages "$@"
+    for package in "$@"; do selection+=(-E "package(=$package)"); done
+    cargo nextest run --locked --no-fail-fast "${selection[@]}"
+}
+
 check_ignored_tests() { scripts/ignored-tests.sh; }
-# By package, as tests-desktop: Cargo then uses the crates that check built.
-check_screenshots() { cargo test --locked -p evy-desktop --test screenshots; }
+# By the packages tests-desktop names: Cargo then uses the crates that check built.
+check_screenshots() {
+    local selection
+    select_packages evy-desktop
+    cargo test --locked "${selection[@]}" --test screenshots
+}
 
 # Writes the report even when the floor fails.
 check_coverage() {
@@ -162,9 +189,10 @@ check_diff_cover() {
 check_stress() { scripts/stress-changed.sh; }
 
 # The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
-# reads the command.
-check_live_install() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-install; }
-check_live_smoke() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-smoke; }
+# reads the command. A profile chooses what runs and not what is built: `--test` keeps CI from building
+# the other test binaries.
+check_live_install() { cargo nextest run --locked -p evy-host --test live_install --run-ignored only --profile live-install; }
+check_live_smoke() { cargo nextest run --locked -p evy-host --test live_approvals --test live_browser --run-ignored only --profile live-smoke; }
 check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
 check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }
 check_live_scripted_3() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-3; }

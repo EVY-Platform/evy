@@ -17,14 +17,24 @@ pub(super) fn unhurried(adjust: impl FnOnce(&mut Operational)) -> Settings {
     unhurried_but(&[], adjust)
 }
 
-/// `opts` for a host on which the full check of `part` keeps its packaged limit, for the test that
-/// moves the clock past it. No other check can run out of time there.
+/// `opts` for a host that is [`limited_to`] `part`.
 pub(super) fn limited(part: PartId, opts: Opts) -> Opts {
-    let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
     Opts {
-        settings: Some(unhurried_but(&entry.full.limit, |_| {})),
+        settings: Some(limited_to(part)),
         ..opts
     }
+}
+
+/// The settings for the test that moves the clock past the limit of the full check of `part`. That
+/// limit is the packaged one, but for a server's answer: a test holds that open, and the packaged
+/// second would run out by itself. No other check can run out of time there.
+pub(super) fn limited_to(part: PartId) -> Settings {
+    let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
+    unhurried_but(&entry.full.limit, |o| {
+        if entry.full.limit.contains(&Limit::ServerAnswers) {
+            o.timing.checks.server_answer = TIMING.timeout();
+        }
+    })
 }
 
 fn unhurried_but(kept: &[Limit], adjust: impl FnOnce(&mut Operational)) -> Settings {

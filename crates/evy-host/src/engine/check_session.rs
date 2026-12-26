@@ -11,6 +11,7 @@ use super::health_state::{HealthMsg, Subject};
 use super::launched::Launched;
 use super::turn::OpenFailed;
 use super::{Core, TaskMsg};
+use crate::config::Component;
 use crate::model::check::ModelFault;
 
 impl Core {
@@ -64,7 +65,12 @@ impl Core {
                 {
                     run.attaching = Some(session_id.clone());
                 }
-                return self.admit_check_session(&session_id);
+                self.admit_check_session(&session_id);
+                if self.health.running(&subject, op).is_some() {
+                    let line = format!("the check of {} waits for its hook", self.kind);
+                    self.log.info(Component::Engine, line);
+                }
+                return;
             }
             // Its end is about to be told, and starts the agent again.
             Ok(Err(_))
@@ -95,7 +101,7 @@ impl Core {
             launched.abandon_open();
         }
         if let Some(check) = self.health.of_mut(subject) {
-            check.end(Err(fault));
+            check.end(subject, Err(fault));
         }
     }
 
@@ -117,7 +123,7 @@ impl Core {
             return;
         }
         launched.forget_session(session_id);
-        check.end(Ok(()));
+        check.end(&subject, Ok(()));
         self.discard_check_session(session_id.to_owned());
     }
 

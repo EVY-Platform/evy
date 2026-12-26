@@ -1,6 +1,7 @@
 # Which ignored tests a CI job or the pre-push hook runs. Its check in scripts/check.sh names a
 # profile, and scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that neither
-# runs, so a filter stands here and nowhere else.
+# runs, so a filter stands here and nowhere else. The checks of the first two also name the test
+# binaries with `--test`, so that CI builds no other: a new binary goes in both places.
 
 # EVY Live install, in CI: the official installers, before EVY Live smoke, which finds what they left.
 # One at a time, as both tests install into the same folder.

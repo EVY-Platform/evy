@@ -514,7 +514,7 @@ impl Core {
                 result,
             } => {
                 if let Some(check) = self.health.running(&subject, op) {
-                    check.end(result);
+                    check.end(&subject, result);
                 }
             }
             HealthMsg::Opened { op, launch, result } => self.on_check_opened(op, launch, *result),
@@ -528,7 +528,7 @@ impl Core {
             if matches!(subject, Subject::Agent(_)) {
                 self.agent_overdue(&subject);
             } else if let Some(check) = self.health.of_mut(&subject) {
-                check.end(Err(ModelFault::Late.into()));
+                check.end(&subject, Err(ModelFault::Late.into()));
             }
         }
         if self.health.look_at > now {

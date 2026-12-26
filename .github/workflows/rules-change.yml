@@ -12,6 +12,11 @@ name: Rules change
 #
 # `edited` covers a pull request that moves to another base branch: its earlier result came from the
 # old base's copy of the check.
+#
+# Two settings of the repository on GitHub hold this up. GitHub blocks pull_request_target in public
+# repositories: the policy "Rules change may use pull_request_target" (Settings, Actions, Policies)
+# allows it for this file, by its path. Without it every run ends in `startup_failure`, with no job
+# and no log. And `EVY Rules change` is a check the ruleset of dev requires (Settings, Rules).
 on:
   pull_request_target:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
