@@ -34,5 +34,6 @@
   "failed": "{tool} could not be installed: {reason}. {next}",
   "retried": "EVY can try again in {minutes}.",
   "stopped": "EVY does not try again until I say so.",
+  "failed_at": "{failure} at “{step}”",
   "by_me": "I stopped its install"
 }

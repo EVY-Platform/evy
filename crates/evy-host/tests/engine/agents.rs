@@ -3,11 +3,12 @@
 
 use evy_contracts::installs::Source;
 use evy_contracts::messages::{EvyMessage, MessageKind};
-use evy_contracts::parts::{FixKind, REPAIR_TEXT};
+use evy_contracts::parts::{Blocked, FixKind, REPAIR_TEXT};
 use evy_host::api::{SwitchStep, TurnStage};
+use evy_host::config::Settings;
 use evy_host::deps::provider::Resolved;
 use evy_host::engine::FixHandler;
-use evy_host::runtime::fake::FakeOpen;
+use evy_host::runtime::fake::{FakeAdapter, FakeOpen};
 use evy_test_support::processes::kill;
 
 use super::fixes::{STOP, choices, failed, fixed, fixes_in, line, record, texts};
@@ -618,4 +619,141 @@ async fn the_change_to_the_other_agent_can_be_stopped_at_each_step() {
         host.shutdown().await;
         fixture.assert_intact();
     }
+}
+
+/// How long a preparation of these tests may say nothing.
+fn quiet_time() -> Duration {
+    Settings::defaults().engine().fixes.silent_timeout / 10
+}
+
+fn impatient() -> Opts {
+    Opts {
+        settings: Some(settings::unhurried(|o| {
+            o.timing.fixes.silent_timeout = quiet_time();
+        })),
+        ..two_agents()
+    }
+}
+
+/// A step of the installer of `agent`, as its preparation reports it.
+fn installs(agent: &str, step: &str) -> String {
+    format!("installing {agent}: {step}")
+}
+
+impl Host {
+    async fn wait_preparing(&self, fake: &FakeAdapter) {
+        wait_until("it prepares", || fake.prepares() == 1).await;
+    }
+
+    /// Why the switch that I asked for ended.
+    async fn switch_failed(&mut self) -> String {
+        let ended = |s: &HostSnapshot| s.switch.as_ref().is_some_and(|s| s.error.is_some());
+        let snap = self.wait_snap("the switch ended", ended).await;
+        snap.switch.unwrap().error.unwrap()
+    }
+
+    async fn installing(&mut self, step: &str) -> HostSnapshot {
+        self.wait_snap(step, |s| s.installing.as_deref() == Some(step))
+            .await
+    }
+
+    /// The preparation of `fake` that waits installs for more than twice its limit, and says so.
+    async fn install_slowly(&mut self, fake: &FakeAdapter, agent: &str) {
+        for step in [
+            "downloading files",
+            "installing dependencies",
+            "checking it",
+        ] {
+            self.clock.advance(quiet_time() * 3 / 4);
+            fake.say(&installs(agent, step));
+            let snap = self.installing(&installs(agent, step)).await;
+            assert_eq!(snap.messages, []);
+            assert!(!matches!(snap.blocked, Some(Blocked::Failed { .. })));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_that_reports_progress_is_not_a_broken_agent() {
+    let fixture = HostFixture::new();
+    let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
+    let (first, other) = (pi.hold_next_prepare(), hermes.hold_next_prepare());
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, impatient());
+    host.wait_preparing(pi).await;
+    host.install_slowly(pi, "Pi").await;
+    first.notify_one();
+    let ready = host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(ready.installing, None);
+    assert_eq!([pi.prepares(), hermes.prepares()], [1, 0]);
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_preparing(hermes).await;
+    host.install_slowly(hermes, "Hermes").await;
+    other.notify_one();
+    host.wait_ready(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_that_goes_quiet_is_one() {
+    let minutes = (quiet_time().as_secs() / 60).to_string();
+    let quiet = fill(&texts().record.silent, &[("minutes", &minutes)]);
+    let fixture = HostFixture::new();
+    let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
+    let _pi = pi.hold_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, impatient());
+    host.wait_preparing(pi).await;
+    host.install_slowly(pi, "Pi").await;
+    host.clock.advance(quiet_time());
+    let snap = host.on_hermes().await;
+    assert_eq!(notice(&snap).unwrap().text, stands_in_text(&quiet));
+    assert_eq!([pi.starts(), hermes.starts()], [0, 1]);
+    host.shutdown().await;
+
+    // The agent I switch to stays the other one, and the one that runs is left alone.
+    let fixture = HostFixture::new();
+    let _hermes = fixture.fakes.hermes.hold_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, impatient());
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_preparing(&fixture.fakes.hermes).await;
+    host.clock.advance(quiet_time());
+    let ended = host.switch_failed().await;
+    assert_eq!(ended, format!("preparing Hermes: {quiet}"));
+    assert_eq!(fixture.fakes.pi.starts(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_i_stop_waits_until_i_say_so() {
+    let fixture = HostFixture::new();
+    let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
+    let _pi = pi.hold_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, impatient());
+    host.wait_preparing(pi).await;
+    pi.say(&installs("Pi", "checking it"));
+    host.installing(&installs("Pi", "checking it")).await;
+    host.send(Command::StopInstall);
+    let held = host.offers(&["go_on"]).await;
+    assert!(
+        held.text.starts_with("I stopped the install of Pi."),
+        "{held:?}"
+    );
+    assert_eq!([pi.starts(), hermes.prepares()], [0, 0]);
+    host.press(&held, "go_on");
+    host.wait_ready(RuntimeKind::Pi).await;
+
+    let _hermes = hermes.hold_next_prepare();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_preparing(hermes).await;
+    hermes.say(&installs("Hermes", "checking it"));
+    host.installing(&installs("Hermes", "checking it")).await;
+    host.send(Command::StopInstall);
+    let ended = host.switch_failed().await;
+    assert_eq!(ended, "preparing Hermes: I stopped its install");
+    assert_eq!([pi.starts(), hermes.starts()], [1, 0]);
+    host.shutdown().await;
+    fixture.assert_intact();
 }

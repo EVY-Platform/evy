@@ -569,6 +569,7 @@ impl Core {
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_by_me(),
+            Command::StopInstall => self.stop_install(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
             Command::ChangeTool { tool, action } => self.ask_change(&tool, action),
@@ -664,6 +665,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
+        self.end_silent_preparation(now);
         self.end_checks(now);
         (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing
@@ -691,6 +693,7 @@ impl Core {
             self.attach_deadline(),
             self.refresh_at,
             backoff,
+            self.preparation_deadline(),
             closing,
             question,
             Some(self.scheduler.tick_at),
@@ -774,6 +777,7 @@ impl Core {
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.parts = self.part_health();
+        self.snap.installing = self.installing().map(str::to_owned);
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.show_tools();

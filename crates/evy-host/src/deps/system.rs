@@ -23,6 +23,7 @@ use evy_contracts::version;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use super::command::Told;
 use super::elevate::{self, Refused};
 use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
@@ -422,8 +423,19 @@ impl SystemTool {
         progress: &ProgressSink,
     ) -> Result<()> {
         progress.report(step.fill(setting.change, &step.name));
-        let ended = self.perform(step, setting).await;
-        ended.map_err(|error| explained(error, &step.fill(setting.change, &step.failure)))
+        let tells = match &step.action {
+            Action::Run { tells, .. } => tells.as_deref(),
+            Action::Download { .. } | Action::Latest(_) => None,
+        };
+        let mut told = tells.map(|mark| Told::new(mark, progress));
+        let ended = self.perform(step, setting, told.as_mut()).await;
+        ended.map_err(|error| {
+            let mut failure = step.fill(setting.change, &step.failure);
+            if let Some(at) = told.and_then(Told::last) {
+                failure = fill(&MESSAGES.failed_at, &[("failure", &failure), ("step", &at)]);
+            }
+            explained(error, &failure)
+        })
     }
 
     /// The program an installer left, once it passed the spec's check.
@@ -451,7 +463,12 @@ impl SystemTool {
         })
     }
 
-    async fn perform(&self, step: &Step, setting: &Setting<'_>) -> Result<()> {
+    async fn perform(
+        &self,
+        step: &Step,
+        setting: &Setting<'_>,
+        told: Option<&mut Told<'_>>,
+    ) -> Result<()> {
         let Place { settings, work, .. } = &self.place;
         let Setting {
             change,
@@ -505,6 +522,7 @@ impl SystemTool {
                 command,
                 script,
                 admin,
+                ..
             } => {
                 let mut argv = (command.iter())
                     .map(|word| match script {
@@ -528,6 +546,8 @@ impl SystemTool {
                 };
                 if elevated {
                     elevate::run(self.place.os, &self.root(), settings, &argv, work, env).await
+                } else if let Some(told) = told {
+                    command::run_told(settings, &argv, work, env, told).await
                 } else {
                     command::run(settings, &argv, work, env).await
                 }

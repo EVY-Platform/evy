@@ -42,6 +42,8 @@ pub(super) struct Fixture {
     pub(super) node: BTreeMap<String, Vec<String>>,
     pi_installer: Vec<String>,
     hermes_installer: Vec<String>,
+    /// An installer that says its steps as Hermes' own does.
+    pub(super) hermes_fails: Vec<String>,
     /// A Pi of the version in the file its installer writes.
     pub(super) managed_pi: String,
     /// Installs `{version}`. Like the official one, it takes the command of a Pi from npm away.

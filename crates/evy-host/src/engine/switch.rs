@@ -53,20 +53,23 @@ impl Core {
             Component::Engine,
             format!("switching from {from} to {to}: preparing {to}"),
         );
-        let prepare_op = self.prepare_switch(to, Preparation::Ensure, stopper);
+        let prepare_op = self.prepare_switch(to, Preparation::Ensure, stopper.clone());
         self.switch = Some(Switch {
             from,
             to,
             step: SwitchStep::Prepare,
             started_at_ms: self.clock.now_ms(),
             prepare_op,
+            stopper,
+            doing: None,
+            heard_at: Some(self.clock.now()),
             error: None,
             keeps_choice,
             stopped: None,
         });
     }
 
-    /// Ends the switch that a fix made, for `why`: at once, or once the step it is in is over. A
+    /// Ends the switch for `why`: at once, or once the step it is in is over. A
     /// preparation that is not over yet is ended by its own stopper.
     pub(super) fn end_switch(&mut self, why: String) {
         let Some(switch) = self.switch.as_mut() else {
@@ -152,6 +155,7 @@ impl Core {
             return;
         }
         let to = s.to;
+        s.heard_at = None;
         let result = match s.stopped.take() {
             Some(why) => Err(anyhow::anyhow!(why)),
             None => result,

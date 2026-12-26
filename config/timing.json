@@ -91,7 +91,7 @@
     "retry_multiplier": 2
   },
   "fixes": {
-    "silent_timeout_ms": 1800000,
+    "silent_timeout_ms": 1200000,
     "repeat_window_ms": 600000
   },
   "tool_updates": {

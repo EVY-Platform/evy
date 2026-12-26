@@ -170,6 +170,8 @@ struct Knobs {
     fail_cleanup: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
+    /// Where the last `prepare` reports its steps.
+    progress: Option<ProgressSink>,
     stop_gate: Option<Arc<Notify>>,
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
@@ -403,6 +405,12 @@ impl FakeAdapter {
         gate
     }
 
+    /// The `prepare` that waits reports `step`, as an installer that is at it does.
+    pub fn say(&self, step: &str) {
+        let progress = self.knobs().progress.clone();
+        progress.unwrap_or_else(ProgressSink::discard).report(step);
+    }
+
     /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
     pub fn end_turn_after_cancel(&self) {
         self.knobs().end_turn_after_cancel = true;
@@ -629,6 +637,7 @@ impl RuntimeAdapter for FakeAdapter {
         progress.report(format!("preparing {}…", self.agent_name()));
         let (fail, gate) = {
             let mut k = self.knobs();
+            k.progress = Some(progress.clone());
             (take(&mut k.fail_prepare), k.prepare_gate.take())
         };
         // It is counted once it took its gate: a test then sets the gate of the next.

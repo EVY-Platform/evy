@@ -20,7 +20,7 @@ EVY runs Pi and Hermes as ordinary programs on this computer. It looks for each 
 | Node.js, for Pi and browser support | `~/.local/share/pi-node/current/bin`, Homebrew, `/usr/local/bin`. It takes 22.19.0 or newer, with `npm` beside it | The newest long-term release from `nodejs.org`, checked against the sums published beside it, in `~/.local/share/pi-node` |
 | Pi | `~/.pi/agent/bin`, `~/.local/bin`, Homebrew, `/usr/local/bin` | `https://pi.dev/install.sh`, in `~/.pi/agent` with a link in `~/.local/bin` |
 | `pi-acp`, through which EVY speaks to Pi | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
-| Hermes | `~/.local/bin`, `~/.hermes/hermes-agent/.hermes/bin`, Homebrew, `/usr/local/bin` | `https://hermes-agent.nousresearch.com/install.sh`, in `~/.hermes/hermes-agent` with its commands in `~/.local/bin`. It needs Git, takes about five minutes, downloads about 860 MB and uses about 3 GB |
+| Hermes | `~/.local/bin`, `~/.hermes/hermes-agent/.hermes/bin`, Homebrew, `/usr/local/bin` | `https://hermes-agent.nousresearch.com/install.sh`, in `~/.hermes/hermes-agent` with its commands in `~/.local/bin`. It needs Git, takes about 10 minutes and its dependencies up to 4 more, downloads about 860 MB and uses about 3 GB |
 | `chrome-devtools-mcp`, for [the browser](#permissions) | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
 
 To choose a copy yourself, set `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` to its path. EVY then uses that program and no other, and says so when it does not run. The installs are described in [`config/install/`](../config/install/). If one fails, the status line says why and when EVY tries again.
@@ -288,7 +288,7 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 (the CatBoost library, whose version the bundle was exported with). Pi, Hermes, Node.js and the browser server have no pin.
 
 
-The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (about 5 minutes and 4 GB). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
+The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (up to 15 minutes and 4 GB, so run `live-install` first: the other suites wait 4 minutes for an agent). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
 
 `live_install` checks that install: both runtimes start on what the official installers left, and a second start installs nothing.
 

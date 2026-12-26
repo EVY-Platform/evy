@@ -116,13 +116,13 @@ async fn an_update_another_host_made_meanwhile_is_not_made_again() {
 async fn a_failed_change_says_why_and_what_is_there() {
     let computer = Computer::new().await;
     let manager = computer.manager();
-    computer
-        .site
-        .replace("install.sh", lines(&["exit 3".to_owned()]));
+    computer.site.replace("install.sh", lines(&FX.hermes_fails));
     let failed = manager.install("hermes", &ProgressSink::discard()).await;
     let message = failed.result.unwrap_err().message;
     assert!(
-        message.starts_with("Hermes could not be installed: "),
+        message.starts_with(
+            "Hermes could not be installed: its installer failed at “installing dependencies”"
+        ),
         "{message}"
     );
     assert_eq!(versions(&failed.now), []);

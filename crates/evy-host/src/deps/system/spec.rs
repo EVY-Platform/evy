@@ -348,8 +348,15 @@ impl Step {
         }
         match &self.action {
             Action::Run {
-                command, script, ..
+                command,
+                script,
+                tells,
+                ..
             } => {
+                ensure!(
+                    tells.as_ref().is_none_or(|mark| !mark.trim().is_empty()),
+                    "{name:?}, whose steps no mark tells"
+                );
                 ensure!(!command.is_empty(), "{name:?}, which runs nothing");
                 script.as_deref().map(packaged_script).transpose()?;
                 ensure!(
@@ -400,6 +407,10 @@ pub(super) enum Action {
         /// nothing can exchange it before an administrator's shell reads it.
         script: Option<String>,
         admin: Option<Admin>,
+        /// It prints each step it comes to on a line of its own after this. The status line shows them,
+        /// unless the command runs as an administrator.
+        #[serde(default)]
+        tells: Option<String>,
     },
 }
 

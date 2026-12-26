@@ -11,13 +11,14 @@ use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use evy_contracts::parts::{FixKind, PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
+use tokio::time::Instant;
 
-use super::fixes_state::{By, Hand, State, Stopper, Target};
+use super::fixes_state::{By, Hand, Mend, State, Stopper, Target, silent};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason};
 use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
 use crate::config::Component;
-use crate::deps::installs::MESSAGES;
+use crate::deps::installs::{MESSAGES, is_install_step};
 use crate::store::database_failed;
 
 impl Core {
@@ -114,6 +115,7 @@ impl Core {
             let op = self.prepare_switch(to, Preparation::Reinstall, stopper.clone());
             if let Some(switch) = self.switch.as_mut() {
                 switch.prepare_op = op;
+                switch.stopper = stopper.clone();
             }
             By::Switch(op)
         } else {
@@ -138,6 +140,71 @@ impl Core {
         true
     }
 
+    /// What an installer does in the launch that runs, or for the switch that is prepared.
+    pub(super) fn installing(&self) -> Option<&str> {
+        let step = match (&self.runtime, &self.switch) {
+            (Runtime::Starting { step, heard_at, .. }, _) if heard_at.is_some() => step.as_deref(),
+            (_, Some(switch)) if switch.heard_at.is_some() => switch.doing.as_deref(),
+            _ => None,
+        };
+        step.filter(|step| is_install_step(step))
+    }
+
+    /// I stop the install of [`Self::installing`]. An agent I chose waits then until I say so, and a switch
+    /// to another one ends.
+    pub(super) fn stop_install(&mut self) {
+        if self.installing().is_none() {
+            return;
+        }
+        let why = MESSAGES.by_me.clone();
+        let target = Target::Part(PartId::agent(self.kind));
+        if !self.launch_of(&target) {
+            return self.end_preparation(why);
+        }
+        // I started it again myself after EVY told me that nothing helps, and that message is still there.
+        if self.fixes.mend(&target).and_then(Mend::end).is_some() {
+            return self.end_launch(why);
+        }
+        if self.fixes.mend(&target).is_none() {
+            self.add_mend(target.clone(), State::Waiting);
+        }
+        self.stop_fix(&target);
+    }
+
+    /// Ends the preparation in hand for `why`, with the launch or the switch it is for.
+    fn end_preparation(&mut self, why: String) {
+        let switch = self.switch.as_mut();
+        if let Some(switch) = switch.filter(|switch| switch.heard_at.is_some()) {
+            switch.heard_at = None;
+            switch.stopper.stop(why.clone());
+            return self.end_switch(why);
+        }
+        self.end_launch(why);
+    }
+
+    fn preparation_heard_at(&self) -> Option<Instant> {
+        let launch = match &self.runtime {
+            Runtime::Starting { heard_at, .. } => *heard_at,
+            _ => None,
+        };
+        launch.or_else(|| self.switch.as_ref()?.heard_at)
+    }
+
+    /// When a preparation that goes on saying nothing is ended. One that reports its steps is an install,
+    /// however long it takes.
+    pub(super) fn preparation_deadline(&self) -> Option<Instant> {
+        let limit = self.config.settings.engine().fixes.silent_timeout;
+        self.preparation_heard_at().map(|at| at + limit)
+    }
+
+    /// The agent whose preparation went silent does not work.
+    pub(super) fn end_silent_preparation(&mut self, now: Instant) {
+        if self.preparation_deadline().is_some_and(|at| at <= now) {
+            let limit = self.config.settings.engine().fixes.silent_timeout;
+            self.end_preparation(silent(limit));
+        }
+    }
+
     /// The preparation `op` of a switch ended with `result`. When it installed the target again, that is
     /// judged once the switch is over.
     pub(super) fn end_reinstall_of_target(&mut self, op: u64, result: &Result<()>) {
@@ -156,7 +223,7 @@ impl Core {
     /// The switch goes back from `to`, whose launch ended with `error`. No other launch is for it.
     pub(super) fn end_start_of_target(&mut self, to: RuntimeKind, error: &str) {
         let target = Target::Part(PartId::agent(to));
-        let launched = |mend: &super::fixes_state::Mend| matches!(&mend.state, State::Working(hand) if matches!(hand.by, By::Launch));
+        let launched = |mend: &Mend| matches!(&mend.state, State::Working(hand) if matches!(hand.by, By::Launch));
         if self.fixes.mend(&target).is_some_and(launched) {
             let failed = Some(error.to_owned());
             self.set_state(

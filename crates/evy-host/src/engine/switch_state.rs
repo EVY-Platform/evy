@@ -2,7 +2,9 @@
 //! keeps another from beginning.
 
 use evy_contracts::runtime_names::RuntimeKind;
+use tokio::time::Instant;
 
+use super::fixes_state::Stopper;
 use crate::api::{SwitchStatus, SwitchStep};
 
 pub(super) struct Switch {
@@ -11,6 +13,12 @@ pub(super) struct Switch {
     pub step: SwitchStep,
     pub started_at_ms: i64,
     pub prepare_op: u64,
+    /// Ends the preparation.
+    pub stopper: Stopper,
+    /// What the preparation said last, and when it last said something or began. No time: nothing waits
+    /// for its next word.
+    pub doing: Option<String>,
+    pub heard_at: Option<Instant>,
     /// Why the switch is rolling back; published by [`Switch::ended`].
     pub error: Option<String>,
     /// A fix made it, or EVY returns to my agent: what I chose stays.

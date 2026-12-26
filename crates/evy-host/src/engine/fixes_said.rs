@@ -40,7 +40,7 @@ impl Core {
         }
     }
 
-    fn stop_fix(&mut self, target: &Target) {
+    pub(super) fn stop_fix(&mut self, target: &Target) {
         let by = match self.fixes.mend(target).map(|mend| &mend.state) {
             Some(State::Working(hand)) => Some(hand.by.clone()),
             _ => self.launch_of(target).then_some(By::Launch),

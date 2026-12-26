@@ -89,6 +89,8 @@ pub(crate) struct Messages {
     retried: String,
     /// It waits for me.
     pub(crate) stopped: String,
+    /// The `{failure}` of an installer that told the `{step}` it was at.
+    pub(super) failed_at: String,
     /// The reason of an install that I stopped.
     pub(crate) by_me: String,
 }
@@ -101,6 +103,12 @@ pub(super) struct NotUpdated {
     went_back: String,
     /// `{lost}`: why it did not go back.
     lost: String,
+}
+
+/// Whether `step`, which a runtime reported while it prepared, is one of an install.
+pub(crate) fn is_install_step(step: &str) -> bool {
+    let named = MESSAGES.installing.split_once("{tool}");
+    named.is_some_and(|(installing, _)| step.starts_with(installing))
 }
 
 /// Shows the steps of an install in `shown` with the `label` of its tool, for one that shows among

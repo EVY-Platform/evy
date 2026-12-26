@@ -63,6 +63,9 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// End the install that [`HostSnapshot::installing`] tells of. EVY does not start it again until I say
+    /// so. Ignored when there is none.
+    StopInstall,
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
@@ -630,6 +633,9 @@ pub struct HostSnapshot {
     pub active_turn: Option<ActiveTurn>,
     /// The parts EVY needs now, in the order of `config/parts.json`.
     pub parts: Vec<PartStatus>,
+    /// What an installer does while an agent is made ready, e.g. "installing Hermes: checking it".
+    /// [`Command::StopInstall`] ends it.
+    pub installing: Option<String>,
     /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
     /// Why [`Command::SwitchRuntime`] is refused now, in the words I read. `None`: it is not.
@@ -686,6 +692,7 @@ impl HostSnapshot {
             switch: None,
             active_turn: None,
             parts: Vec::new(),
+            installing: None,
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             no_switch: Some(REPAIR_TEXT.no_switch.getting_ready.clone()),
             waiting: Vec::new(),

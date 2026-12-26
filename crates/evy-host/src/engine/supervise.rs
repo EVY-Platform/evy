@@ -52,6 +52,8 @@ pub(super) enum Runtime {
         op: u64,
         why: StartReason,
         step: Option<String>,
+        /// When the preparation last said something, or began. `None` once it ended or was ended.
+        heard_at: Option<Instant>,
         stopper: Stopper,
     },
     Running(Arc<AcpConnection>),
@@ -257,6 +259,7 @@ impl Core {
             op,
             why,
             step: prepares.then(|| preparing(kind)),
+            heard_at: prepares.then(|| self.clock.now()),
             stopper: stopper.clone(),
         };
 
@@ -303,28 +306,38 @@ impl Core {
     /// A step of the launch `op`, or of a switch's preparation, told by its installer.
     pub(super) fn on_progress(&mut self, op: u64, step: String) {
         self.log.info(Component::Engine, step.clone());
+        let now = self.clock.now();
         if let Runtime::Starting {
             op: current,
             step: Some(s),
+            heard_at,
             ..
         } = &mut self.runtime
             && *current == op
         {
             *s = step;
-            self.hear_launch();
-        } else {
-            self.hear_switch(op, step);
+            *heard_at = heard_at.and(Some(now));
+            return self.hear_launch();
         }
+        if let Some(switch) = self.switch.as_mut().filter(|s| s.prepare_op == op) {
+            switch.doing = Some(step.clone());
+            switch.heard_at = switch.heard_at.and(Some(now));
+        }
+        self.hear_switch(op, step);
     }
 
     /// The launch `op` finished preparing; it starts the runtime now.
     pub(super) fn on_prepared(&mut self, op: u64) {
         if let Runtime::Starting {
-            op: current, step, ..
+            op: current,
+            step,
+            heard_at,
+            ..
         } = &mut self.runtime
             && *current == op
         {
             *step = None;
+            *heard_at = None;
         }
     }
 
@@ -428,7 +441,12 @@ impl Core {
     /// Ends the launch that runs or is due, for `why`. The runtime is failed once it ended.
     pub(super) fn end_launch(&mut self, why: String) {
         match &mut self.runtime {
-            Runtime::Starting { stopper, .. } => stopper.stop(why),
+            Runtime::Starting {
+                stopper, heard_at, ..
+            } => {
+                *heard_at = None;
+                stopper.stop(why);
+            }
             Runtime::Stopping { then, .. } => *then = AfterStop::Fail { why },
             Runtime::Backoff { .. } => self.set_failed(why),
             Runtime::Stopped | Runtime::Running(_) | Runtime::Failed { .. } => {}

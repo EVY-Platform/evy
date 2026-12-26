@@ -1,7 +1,7 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
 use evy_contracts::messages::{EvyMessage, STOP_FIX};
-use evy_contracts::parts::{Blocked, progress, troubles};
+use evy_contracts::parts::{Blocked, REPAIR_TEXT, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{
@@ -18,7 +18,7 @@ use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
-use crate::format::thousands;
+use crate::format::{capitalized, thousands};
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -30,6 +30,9 @@ impl ChatView {
             return "EVY closed".into();
         }
         let s = &self.snapshot;
+        if let Some(step) = self.installing() {
+            return capitalized(step).into();
+        }
         if let Some(switch) = s.switch.as_ref().filter(|switch| switch.error.is_none()) {
             let to = switch.to;
             let text = match switch.step {
@@ -68,17 +71,28 @@ impl ChatView {
         messages.find_map(|m| Some((m, m.fixing()?)))
     }
 
-    /// Ends the fix that the status line names.
+    /// What an installer does that no fix is at.
+    fn installing(&self) -> Option<&str> {
+        let installing = self.snapshot.installing.as_deref();
+        installing.filter(|_| self.fix_in_hand().is_none())
+    }
+
+    /// Ends the fix or the install that the status line names.
     fn stop_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (message, _) = self.fix_in_hand()?;
-        let stop = message.buttons.iter().find(|b| b.choice == STOP_FIX)?;
-        let answer = Command::AnswerMessage {
-            message: message.id.clone(),
-            revision: message.revision,
-            choice: stop.choice.clone(),
+        let (label, answer) = if self.installing().is_some() {
+            (REPAIR_TEXT.fix.stop.clone(), Command::StopInstall)
+        } else {
+            let (message, _) = self.fix_in_hand()?;
+            let stop = message.buttons.iter().find(|b| b.choice == STOP_FIX)?;
+            let answer = Command::AnswerMessage {
+                message: message.id.clone(),
+                revision: message.revision,
+                choice: stop.choice.clone(),
+            };
+            (stop.label.clone(), answer)
         };
         let button = (Button::new("stop-fix").xsmall())
-            .label(stop.label.clone())
+            .label(label)
             .disabled(self.engine != EngineLink::Open)
             .on_click(cx.listener(move |this, _, _, _| this.commands.tell(answer.clone())));
         Some(button)
