@@ -138,6 +138,38 @@ async fn an_agent_whose_hook_never_attaches_is_failed() {
     host.shutdown().await;
 }
 
+/// The check has one limit: a session that opens late leaves its hook only the rest of it.
+#[tokio::test]
+async fn a_hook_has_what_the_open_left_of_the_checks_time() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_check().unwrap();
+    pi.skip_check_attach();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    host.wait_snap("only Pi is checked", |s| {
+        s.runtime.state == RuntimeState::Ready && waited_for(s) == [PI]
+    })
+    .await;
+    let rest = Settings::defaults().engine().approvals.attach_wait / 2;
+    host.clock.advance(limit(PI).checked_sub(rest).unwrap());
+    pi.release_check().unwrap();
+    waits::until("the check's session", TIMING.timeout(), || {
+        opened(&fixture).is_some()
+    })
+    .await;
+    // The engine has the agent's answer by the time it answers these.
+    let other = json!({ "verb": WIRE["attach"]["verb"], "session_id": new_id() });
+    for _ in 0..2 {
+        assert_eq!(host.ask_hook(&other).await.0, 200);
+    }
+    host.clock.advance(rest);
+    // The engine's clock also runs by itself, so a limit of the hook's own would end soon after.
+    timeout(rest / 2, host.wait_broken(&[PI]))
+        .await
+        .expect("the hook got more than the rest of the time");
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_agent_that_refuses_the_checks_session_is_failed_and_goes_on_running() {
     let fixture = HostFixture::new();

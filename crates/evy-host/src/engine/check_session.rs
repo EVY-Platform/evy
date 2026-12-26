@@ -59,11 +59,9 @@ impl Core {
         }
         let fault = match result.map(|opened| opened.map_err(OpenFailed::open)) {
             Ok(Ok(session_id)) => {
-                let until = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
                 if let Some(check) = self.health.running(&subject, op)
                     && let Some(run) = check.running.as_mut()
                 {
-                    run.until = until;
                     run.attaching = Some(session_id.clone());
                 }
                 return self.admit_check_session(&session_id);
