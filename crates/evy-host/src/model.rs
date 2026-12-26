@@ -24,7 +24,7 @@ use evy_contracts::OLLAMA;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -901,6 +901,7 @@ pub struct NoopModelManager {
     steps: Mutex<Vec<ModelStep>>,
     failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
     holds: InstallHolds,
+    pause_gate: Mutex<Option<Arc<Notify>>>,
 }
 
 impl NoopModelManager {
@@ -921,7 +922,13 @@ impl NoopModelManager {
             steps: Mutex::default(),
             failures: OnceLock::new(),
             holds: InstallHolds::default(),
+            pause_gate: Mutex::default(),
         }
+    }
+
+    /// The next `pause` ends once this is notified.
+    pub fn hold_next_pause(&self) -> Arc<Notify> {
+        lock(&self.pause_gate).insert(Arc::default()).clone()
     }
 
     /// Its server says it is of `version`.
@@ -978,6 +985,10 @@ impl ModelManager for NoopModelManager {
     async fn pause(&self, step: String) {
         lock(&self.steps).push(ModelStep::Pause);
         self.show_update(step);
+        let gate = lock(&self.pause_gate).take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
     }
 
     fn show_update(&self, step: String) {

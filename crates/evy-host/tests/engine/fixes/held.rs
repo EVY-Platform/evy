@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::start::Window;
-use evy_host::api::{StartRequest, StoreName};
+use evy_host::api::{ModelState, StartRequest, StoreName};
+use evy_host::model::ModelStep;
 
 fn stopped(kind: FixKind, name: &str) -> String {
     let stopped = named(&of_kind(kind).stopped, name);
@@ -406,5 +407,45 @@ async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
     );
     assert_eq!([pi.condemns(), pi.starts()], [0, 1]);
     assert_eq!(bench.holds(), kept);
+    bench.end(host).await;
+}
+
+/// It is paused only to begin again.
+#[tokio::test]
+async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
+    let mut bench = Bench::new(&[(MODEL, FixKind::Install)]);
+    let model = bench.model.clone();
+    model.say(|s| s.state = ModelState::Failed("no answer".to_owned()));
+    let mut host = bench.start();
+    let gate = model.hold_next_pause();
+    bench.run().await.succeeds();
+    wait_until("the pause", || model.steps() == [ModelStep::Pause]).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    host.offers(&["go_on"]).await;
+    gate.notify_one();
+    host.fixed().await;
+    assert_eq!(model.steps(), [ModelStep::Pause, ModelStep::Resume]);
+    host.wait_ready(RuntimeKind::Pi).await;
+    bench.end(host).await;
+}
+
+/// Another agent is no way around what I did not want installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
+    let bench = Bench::new(&[(PI, FixKind::OtherAgent)]);
+    let pi = &bench.fixture.fakes.pi;
+    pi.speak_other_protocol_on_next_starts(1);
+    let first = pi.hold_next_prepare();
+    let mut host = bench.start();
+    wait_until("the first install", || pi.prepares() == 1).await;
+    let second = pi.hold_next_prepare();
+    first.notify_one();
+    wait_until("the reinstall", || pi.prepares() == 2).await;
+    pi.close_next_prompt();
+    second.notify_one();
+    let held = host.offers(&["ask_again"]).await;
+    assert_eq!(record(&held).len(), 1, "the reinstall is not spent");
+    assert_eq!((pi.prompts(), pi.condemns()), (1, 1));
     bench.end(host).await;
 }

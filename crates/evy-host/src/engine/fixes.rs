@@ -660,6 +660,7 @@ impl Core {
         let step = MESSAGES.beginning.clone();
         let work = async move {
             model.pause(step).await;
+            model.resume();
             judged(Ok(()))
         };
         self.spawn_task(work, move |panic| judged(Err(panic)));
@@ -740,8 +741,6 @@ impl Core {
                 };
                 if let Target::Part(_) = mend.target {
                     *op = None;
-                    // It was only paused to begin again.
-                    self.model.resume();
                     self.snap.model = self.model.status().borrow().clone();
                     return;
                 }

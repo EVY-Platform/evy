@@ -296,14 +296,13 @@ impl Tools {
         }
     }
 
-    /// Mine replaces the same job of EVY's own, which may not try what I ask for.
+    /// `job` joins the same one that runs or waits. Mine replaces EVY's own, which may not try what I ask
+    /// for, and that of a fix has to tell it how it ended.
     fn queue(&mut self, job: Job) {
-        let runs = self.running.as_ref().is_some_and(|r| r.job.same(job));
-        if runs {
-            return;
-        }
         self.shown = None;
-        match self.queue.iter_mut().find(|waiting| waiting.same(job)) {
+        let running = self.running.iter_mut().map(|running| &mut running.job);
+        let mut all = running.chain(&mut self.queue);
+        match all.find(|other| other.same(job)) {
             Some(Job::Do(change)) => change.by = change.by.max(job.asked_by()),
             Some(_) => {}
             None => self.queue.push_back(job),

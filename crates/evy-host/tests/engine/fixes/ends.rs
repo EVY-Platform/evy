@@ -1,11 +1,11 @@
 //! The fixes that are made by something else than the runner: a launch of the agent, the manager of the
 //! tools, a switch. And those that are not made.
 
-use evy_contracts::installs::Source;
+use evy_contracts::installs::{Source, ToolAction, ToolActivity};
 use evy_host::deps::fake::FakeTool;
 use evy_host::engine::Need;
 
-use super::asked::{Chrome, needs_chrome};
+use super::asked::{Chrome, needs_chrome, paused_for_the_fix};
 use super::*;
 
 /// The Ollama of the computer, whose manager EVY's host has.
@@ -23,6 +23,14 @@ fn with_tools(bench: &Bench, tools: &[&Arc<FakeTool>]) -> Opts {
     Opts {
         tools: Some(Arc::new(manager)),
         ..bench.opts()
+    }
+}
+
+/// I ask for the Hermes that the computer does not use.
+fn install_hermes() -> Command {
+    Command::ChangeTool {
+        tool: "hermes".to_owned(),
+        action: ToolAction::Install,
     }
 }
 
@@ -165,6 +173,66 @@ async fn a_part_that_breaks_during_its_own_fix_fails_that_step() {
     bench.end(host).await;
 }
 
+/// EVY has not begun it, so it says nothing.
+#[tokio::test]
+async fn a_fix_that_waits_for_another_install_is_not_silent() {
+    let mut bench = Bench::new(&[]);
+    let install = FixHandler::Tool("ollama".to_owned());
+    bench.handlers = vec![(OLLAMA, FixKind::Install, install)];
+    let (ollama, hermes) = (FakeTool::new("ollama"), FakeTool::new("hermes"));
+    for tool in [&ollama, &hermes] {
+        tool.publish("1.0.0");
+    }
+    let mut host = bench
+        .ready_with(with_tools(&bench, &[&ollama, &hermes]))
+        .await;
+    let gate = hermes.hold_next_install();
+    host.send(install_hermes());
+    wait_until("my install", || hermes.installs() == 1).await;
+    bench.break_part(&host, OLLAMA);
+    host.offers(&[STOP]).await;
+    let limit = Settings::defaults().engine().fixes.silent_timeout;
+    for _ in 0..2 {
+        host.clock.advance(limit * 3 / 4);
+        host.held_then_withdrawn().await;
+    }
+    assert_eq!(record(&fixes_in(&host.snap())[0]), [""; 0]);
+    assert_eq!(ollama.installs(), 0);
+    bench.checks.works(OLLAMA);
+    gate.notify_one();
+    assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Ollama"));
+    assert_eq!(ollama.installs(), 1);
+    host.wait_ready(RuntimeKind::Pi).await;
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_fix_joins_my_install_of_the_same_tool() {
+    let bench = Bench::new(&[]);
+    let chrome = Arc::new(Chrome::default());
+    let hermes = FakeTool::new("hermes");
+    hermes.publish("1.0.0");
+    let mut opts = with_tools(&bench, &[&hermes]);
+    opts.hooks.needs = vec![Need {
+        handler: FixHandler::Tool("hermes".to_owned()),
+        ..needs_chrome(&bench, &chrome)
+    }];
+    bench.fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = bench.ready_with(opts).await;
+    let gate = hermes.hold_next_install();
+    host.send(install_hermes());
+    wait_until("my install", || hermes.installs() == 1).await;
+    let chat = paused_for_the_fix(&mut host).await;
+    host.offers(&[STOP]).await;
+    chrome.is_there();
+    gate.notify_one();
+    assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Chrome"));
+    assert_eq!(hermes.installs(), 1);
+    host.goes_on(&chat).await;
+    assert!(host.stop(&chat).await.cancelled);
+    bench.end(host).await;
+}
+
 #[tokio::test]
 async fn a_tool_i_stopped_is_not_installed_for_another_that_needs_it() {
     let bench = Bench::new(&[]);
@@ -194,5 +262,28 @@ async fn a_tool_i_stopped_is_not_installed_for_another_that_needs_it() {
         "{ended}"
     );
     assert_eq!((hermes.installs(), bench.holds()), (0, kept));
+    bench.end(host).await;
+}
+
+/// It may still change what the other install needs.
+#[tokio::test]
+async fn my_install_waits_for_a_stopped_one_that_still_runs() {
+    let mut bench = Bench::new(&[(MODEL, FixKind::DownloadAgain)]);
+    let hermes = FakeTool::new("hermes");
+    hermes.publish("1.0.0");
+    let mut host = bench.ready_with(with_tools(&bench, &[&hermes])).await;
+    bench.break_part(&host, MODEL);
+    let _run = bench.run().await;
+    *bench.left.lock().unwrap() = vec!["curl (4121)".to_owned()];
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    host.fix("it is stopping", |m| m.buttons.is_empty()).await;
+    host.send(install_hermes());
+    host.held_then_withdrawn().await;
+    assert_eq!(host.snap().tools[0].activity, ToolActivity::Waiting);
+    bench.left.lock().unwrap().clear();
+    host.look_now();
+    wait_until("my install", || hermes.installs() == 1).await;
+    host.offers(&["go_on"]).await;
     bench.end(host).await;
 }
