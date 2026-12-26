@@ -53,6 +53,16 @@ pub(crate) enum Change {
     Status(ScheduleStatus),
 }
 
+impl Change {
+    /// The name its tool is declared with.
+    pub(crate) fn name(self) -> &'static str {
+        (MCP.tools.iter())
+            .find(|tool| handler(tool) == Tool::Change(self))
+            .map(|tool| tool.name.as_str())
+            .expect("the contract declares every action")
+    }
+}
+
 pub(crate) struct ToolServer {
     /// The bound listener (loopback, port assigned by the OS unless configured).
     local: SocketAddr,

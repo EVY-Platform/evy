@@ -81,6 +81,9 @@ pub(super) struct TaskLife {
     pub(super) earlier: i64,
     /// What waited for an answer when it paused, and so did not run.
     pub(super) not_started: Vec<String>,
+    /// What each change it made with EVY's own tools before that was answered, by its digest, in order.
+    /// The first that is asked for again gets the first answer.
+    pub(super) own_answers: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone)]

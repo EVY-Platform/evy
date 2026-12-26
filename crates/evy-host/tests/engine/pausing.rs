@@ -15,6 +15,8 @@ mod again;
 mod door;
 #[path = "pausing/fix.rs"]
 mod fix;
+#[path = "pausing/own_tools.rs"]
+mod own_tools;
 #[path = "pausing/scheduled.rs"]
 mod scheduled;
 

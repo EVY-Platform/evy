@@ -3,9 +3,10 @@
 //! Local only. The rows go with the task ([`Store::settle_waiting`], [`Store::commit_turn`]).
 
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{Connection, params};
+use serde_json::Value;
 
-use super::Store;
+use super::{Store, stored};
 
 /// A step as it is saved, before the permission store records it as dispatched.
 pub(crate) struct Link<'a> {
@@ -33,6 +34,28 @@ pub(crate) struct TaskStep {
     pub unsure: bool,
     /// What I chose, when it may have happened.
     pub answer: Option<String>,
+    /// What one of EVY's own tools answered: it is done.
+    pub result: Option<Value>,
+}
+
+/// Saves `link` as the last step of its task, with its `result` when it is one of EVY's own tools.
+pub(super) fn link_in(conn: &Connection, link: &Link<'_>, result: Option<&str>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_operations(operation, turn_id, position, tool, digest, step, reads, result)
+         SELECT ?1, ?2, COALESCE(MAX(position), 0) + 1, ?3, ?4, ?5, ?6, ?7
+         FROM task_operations WHERE turn_id = ?2",
+        params![
+            link.operation,
+            link.turn_id,
+            link.tool,
+            link.digest,
+            link.step,
+            link.reads,
+            result
+        ],
+    )
+    .context("saving a step of the task")?;
+    Ok(())
 }
 
 impl Store {
@@ -40,11 +63,11 @@ impl Store {
     pub(crate) fn task_steps(&self, turn_id: &str) -> Result<Vec<TaskStep>> {
         let conn = self.lock();
         let mut query = conn.prepare_cached(
-            "SELECT operation, position, digest, step, reads, unsure, answer
+            "SELECT operation, position, digest, step, reads, unsure, answer, result
              FROM task_operations WHERE turn_id = ?1 ORDER BY position",
         )?;
         let rows = query.query_map([turn_id], |row| {
-            Ok(TaskStep {
+            let step = TaskStep {
                 operation: row.get(0)?,
                 position: row.get(1)?,
                 digest: row.get(2)?,
@@ -52,9 +75,16 @@ impl Store {
                 reads: row.get(4)?,
                 unsure: row.get(5)?,
                 answer: row.get(6)?,
-            })
+                result: None,
+            };
+            Ok((step, row.get::<_, Option<String>>(7)?))
         })?;
-        (rows.collect::<rusqlite::Result<_>>()).context("reading the steps of a task")
+        let steps = rows.map(|row| {
+            let (step, result) = row?;
+            let result = result.as_deref().map(stored).transpose()?;
+            Ok(TaskStep { result, ..step })
+        });
+        (steps.collect::<Result<_>>()).context("reading the steps of a task")
     }
 
     /// Saves what I chose for the step `operation`.
@@ -70,22 +100,7 @@ impl Store {
 
     /// Saves `link` as the last step of its task.
     pub(crate) fn link_operation(&self, link: &Link<'_>) -> Result<()> {
-        self.lock()
-            .execute(
-                "INSERT INTO task_operations(operation, turn_id, position, tool, digest, step, reads)
-                 SELECT ?1, ?2, COALESCE(MAX(position), 0) + 1, ?3, ?4, ?5, ?6
-                 FROM task_operations WHERE turn_id = ?2",
-                params![
-                    link.operation,
-                    link.turn_id,
-                    link.tool,
-                    link.digest,
-                    link.step,
-                    link.reads
-                ],
-            )
-            .context("saving a step of the task")?;
-        Ok(())
+        link_in(&self.lock(), link, None)
     }
 
     /// The permission store is created anew, so it says nothing of the steps saved here: each may have

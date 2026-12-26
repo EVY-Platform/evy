@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::recover::step_digest;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
 use crate::api::{ScheduleRank, StoreName};
@@ -21,8 +22,9 @@ use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
-use crate::store::{Store, database_failed};
+use crate::store::{Link, ScheduleWrites, Store, database_failed};
 use crate::sync::{SchedulerOffer, SyncService};
+use crate::text::clip;
 use crate::tools::ingress::Stamp;
 use crate::tools::{Change, Tool, ToolRequest};
 
@@ -476,23 +478,35 @@ impl Core {
             turn.last_change = Some((last_key, result.clone()));
             return Ok(result);
         }
-        let conversation = turn.conversation_body();
-        let result = apply_change(
-            &self.store,
-            &self.host_id,
-            change,
-            arguments,
-            &conversation,
-            now,
-        )?;
+        let digest = step_digest(change.name(), &arguments);
+        let answers = &mut turn.life.own_answers;
+        let result = if let Some(made) = answers.iter().position(|(of, _)| *of == digest) {
+            // Made before the task paused or was cut.
+            answers.remove(made).1
+        } else {
+            let conversation = turn.conversation_body();
+            let max = self.config.settings.engine().acp.limits.clip_bytes;
+            let step = Link {
+                operation: &new_id(),
+                turn_id: &turn.turn_id,
+                tool: change.name(),
+                digest: &digest,
+                step: &clip(&format!("{} {arguments}", change.name()), max),
+                reads: false,
+            };
+            (self.store).change_schedules(&self.host_id, now, |writes| {
+                let result = apply_change(writes, change, arguments, &conversation, now)?;
+                writes.save_answered(&step, &result.to_string())?;
+                Ok(result)
+            })?
+        };
         turn.last_change = Some((key, result.clone()));
         Ok(result)
     }
 }
 
 fn apply_change(
-    store: &Store,
-    origin: &str,
+    writes: &mut ScheduleWrites<'_>,
     change: Change,
     mut arguments: Value,
     conversation: &ConversationBody,
@@ -523,17 +537,17 @@ fn apply_change(
                 .ok_or_else(|| anyhow!("The schedule must have a future occurrence."))?;
             let prompt = input.prompt.trim();
             let schedule = if let Some(id) = id {
-                store.update_schedule(origin, &id, recurrence, prompt, now)?
+                writes.update(&id, recurrence, prompt)?
             } else {
                 // The schedule is saved when the tool replies, so the chat it belongs to is
                 // saved with it even if this first turn is later stopped.
-                store.create_schedule(origin, conversation, recurrence, prompt, now)?
+                writes.create(conversation, recurrence, prompt)?
             };
             json!({"schedule": schedule, "next_due_utc": format_utc_ms(due)})
         }
         Change::Run => {
             let input: ScheduleId = serde_json::from_value(arguments)?;
-            let schedule = store
+            let schedule = writes
                 .schedule(&input.id)?
                 .ok_or_else(|| anyhow!("Schedule not found."))?;
             let occurrence = Occurrence {
@@ -541,14 +555,14 @@ fn apply_change(
                 due_ms: now,
                 manual_id: Some(new_id()),
             };
-            if !store.request_run(origin, &occurrence, &schedule.version, &[], now)? {
+            if !writes.request_run(&occurrence, &schedule.version)? {
                 bail!("This schedule is no longer active.");
             }
             json!({"queued": occurrence})
         }
         Change::Status(status) => {
             let input: ScheduleId = serde_json::from_value(arguments)?;
-            serde_json::to_value(store.set_schedule_status(origin, &input.id, status, now)?)?
+            serde_json::to_value(writes.set_status(&input.id, status)?)?
         }
     })
 }

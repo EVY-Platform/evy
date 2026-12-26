@@ -29,7 +29,7 @@ const REPEAT: &str = "repeat";
 const SKIP: &str = "skip";
 
 /// What tells one step from another: its tool and its arguments, whatever the order of their names.
-fn step_digest(tool: &str, arguments: &Value) -> String {
+pub(super) fn step_digest(tool: &str, arguments: &Value) -> String {
     sha256_hex(
         Value::from(vec![Value::from(tool), arguments.clone()])
             .to_string()
@@ -59,6 +59,7 @@ enum Ended {
 
 fn ended(step: &TaskStep, recorded: Option<State>) -> Ended {
     match recorded {
+        _ if step.result.is_some() => Ended::Done,
         _ if step.unsure => Ended::Unsure,
         None => Ended::NotStarted,
         Some(State::Completed) => Ended::Done,
@@ -104,6 +105,13 @@ fn changes(steps: &[(TaskStep, Ended)]) -> Vec<(&TaskStep, Again<'_>)> {
     let mut changes: Vec<_> = last.into_values().collect();
     changes.sort_by_key(|(step, _)| step.position);
     changes
+}
+
+/// What EVY's own tools answered in `steps`, each with the digest of its call.
+fn own_answers(steps: &[(TaskStep, Ended)]) -> Vec<(String, Value)> {
+    let answered =
+        (steps.iter()).filter_map(|(step, _)| Some((step.digest.clone(), step.result.clone()?)));
+    answered.collect()
 }
 
 impl Core {
@@ -173,6 +181,7 @@ impl Core {
             return false;
         };
         turn.life.earlier = steps.last().map_or(0, |(step, _)| step.position);
+        turn.life.own_answers = own_answers(&steps);
         let (chat, scheduled) = (turn.conversation_id.clone(), turn.scheduled.is_some());
         let texts = &REPAIR_TEXT.paused;
         let mut waits = false;
