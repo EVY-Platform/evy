@@ -20,9 +20,11 @@ PASSED=target/check/passed
 
 # Each line is one run of scripts/check.sh: the group of scripts/lib/affected.sh it covers, the
 # variables it needs and the names it gives to --only. Everything that reads the test binaries is one
-# run, which builds them once, instrumented: the reports read what the tests wrote.
+# run, which builds them once, instrumented: the reports read what the tests wrote. A run whose group
+# ends in `+` runs beside the next one, as the two build into folders of their own. Clippy is done long
+# before the tests have been built, so it does not slow down a test that watches a clock.
 RUNS="
-rust        clippy
+rust+       clippy
 rust        tests-host tests-desktop doctests screenshots ignored-tests coverage diff-cover stress
 live        live-scripted-1
 live        EVY_LIVE_PROFILE=live-scripted-1 live-stress
@@ -68,45 +70,106 @@ done
 while IFS= read -r name; do unset "$name"; done < <(git rev-parse --local-env-vars)
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-base=$(merge_base)
-affected=$(scripts/lib/affected.sh)
-mkdir -p "$PASSED"
-while read -r group run; do
-    [ -n "$group" ] || continue
+running=()
+# stop: ends the runs that have not ended, with all they started.
+stop() {
+    local pid
+    for pid in ${running[@]+"${running[@]}"}; do
+        [ -z "$pid" ] || kill -- "-$pid" 2>/dev/null || true
+    done
+}
+trap 'stop; rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# is_to_run <group> <run>: whether it is, and says why not. Sets key and stamp.
+is_to_run() {
+    local group=$1 run=$2
     if ! grep -qx -- "$group" <<<"$affected"; then
         echo "pre-push: $run: not run, as the branch changes nothing it covers"
-        continue
+        return 1
     fi
     if [ "$group" = live ] && [ "$live" = 0 ]; then
         echo "pre-push: $run: not run without --live"
-        continue
+        return 1
     fi
-    key=$(key_of "$group" "$run")
+    key=$(key_of "$group" "$run") || fail "$run: cannot read what it covers"
     stamp="$PASSED/${run//[ =]/-}-$key"
     if [ -f "$stamp" ]; then
         echo "pre-push: $run: already passed on these files"
-        continue
+        return 1
     fi
     if [ "$print" = 1 ]; then
         echo "pre-push: $run: to run"
-        continue
+        return 1
     fi
-    echo "pre-push: $run"
-    settings=() names=()
-    for word in $run; do
+}
+
+# start <number> <run>: starts it in a process group of its own, which stop can end, and has it write
+# `<number> <exit status>` to descriptor 3 when it ends.
+start() {
+    local number=$1 word settings=() names=()
+    for word in $2; do
         case "$word" in
             *=*) settings+=("$word") ;;
             *) names+=("$word") ;;
         esac
     done
-    # The next lines of the table are on stdin, which the check must not read.
-    env ${settings[@]+"${settings[@]}"} scripts/check.sh --only "${names[@]}" </dev/null || fail "$run failed"
-    # A file edited in the meantime was not in all of the run.
-    key_after=$(key_of "$group" "$run")
-    if [ "$key_after" = "$key" ]; then
-        : >"$stamp"
-    else
-        echo "pre-push: $run: passed, but its files changed while it ran, so the next push runs it again"
+    echo "pre-push: $2"
+    set -m
+    {
+        status=0
+        # The next lines of the table are on stdin, which the check must not read.
+        env ${settings[@]+"${settings[@]}"} scripts/check.sh --only "${names[@]}" </dev/null 3>&- || status=$?
+        echo "$number $status" >&3
+    } &
+    set +m
+    running[number]=$!
+}
+
+# run_all: runs what groups, runs, keys and stamps hold beside each other, and stops at the first that
+# fails. Only the last one's output is shown as it comes: another's is shown when it fails.
+run_all() {
+    local number last=$((${#runs[@]} - 1)) left=${#runs[@]} status key_after
+    for number in ${runs[@]+"${!runs[@]}"}; do
+        if [ "$number" = "$last" ]; then
+            start "$number" "${runs[number]}"
+        else
+            echo "pre-push: ${runs[number]}, beside the next"
+            start "$number" "${runs[number]}" >"$TMP/$number.log" 2>&1
+        fi
+    done
+    while [ "$left" -gt 0 ]; do
+        read -r number status <&3
+        running[number]=""
+        left=$((left - 1))
+        if [ "$status" != 0 ]; then
+            stop
+            if [ "$number" != "$last" ]; then cat "$TMP/$number.log" >&2; fi
+            fail "${runs[number]} failed"
+        fi
+        # A file edited in the meantime was not in all of the run.
+        key_after=$(key_of "${groups[number]}" "${runs[number]}")
+        if [ "$key_after" = "${keys[number]}" ]; then
+            : >"${stamps[number]}"
+            echo "pre-push: ${runs[number]}: passed"
+        else
+            echo "pre-push: ${runs[number]}: passed, but its files changed while it ran, so the next push runs it again"
+        fi
+    done
+    groups=() runs=() keys=() stamps=() running=()
+}
+
+base=$(merge_base)
+affected=$(scripts/lib/affected.sh)
+mkdir -p "$PASSED"
+mkfifo "$TMP/ended"
+exec 3<>"$TMP/ended"
+groups=() runs=() keys=() stamps=()
+while read -r group run; do
+    [ -n "$group" ] || continue
+    if is_to_run "${group%+}" "$run"; then
+        groups+=("${group%+}") runs+=("$run") keys+=("$key") stamps+=("$stamp")
     fi
+    if [ "${group%+}" = "$group" ]; then run_all; fi
 done <<<"$RUNS"
