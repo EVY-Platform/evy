@@ -619,6 +619,12 @@ impl Core {
             }
             Some(Held::Switch(_)) | None => {}
         }
+        self.blocked_by_parts()
+    }
+
+    /// The required parts that hold the work back: those that failed, or else those that are
+    /// checked. A step is refused for these also in a task that a switch lets finish.
+    pub(super) fn blocked_by_parts(&self) -> Option<Blocked> {
         let parts = self.part_health();
         let failed = |part: &&PartStatus| matches!(part.health, PartHealth::Failed { .. });
         let mut broken: Vec<PartStatus> = parts.iter().filter(failed).cloned().collect();

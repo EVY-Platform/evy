@@ -16,6 +16,8 @@ use super::*;
 
 #[path = "parts/agents.rs"]
 mod agents;
+#[path = "parts/steps.rs"]
+mod steps;
 
 /// What a check is asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

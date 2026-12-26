@@ -60,9 +60,9 @@ impl Core {
         })
     }
 
-    /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked. A
-    /// switch, an update and the end of EVY refuse none: each lets the task that runs go on, or ends
-    /// it itself. EVY's own tools need no part. Gives `reply` back when nothing is in the way.
+    /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, also
+    /// in a task that a switch lets finish. EVY's own tools need no part. Gives `reply` back when
+    /// nothing is in the way.
     pub(super) fn refuse_blocked(
         &mut self,
         tool: &str,
@@ -71,7 +71,8 @@ impl Core {
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
         }
-        let Some(Blocked::Failed { parts } | Blocked::GettingReady { parts }) = self.blocked()
+        let Some(Blocked::Failed { parts } | Blocked::GettingReady { parts }) =
+            self.blocked_by_parts()
         else {
             return Some(reply);
         };
