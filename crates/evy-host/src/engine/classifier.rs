@@ -15,7 +15,7 @@ mod bundle;
 mod features;
 mod heads;
 mod native;
-mod program;
+pub(super) mod program;
 pub(crate) mod projection;
 pub mod reference;
 #[cfg(test)]
@@ -23,7 +23,7 @@ pub mod reference;
 mod replay;
 #[cfg(feature = "test-support")]
 pub mod scripted;
-mod serve;
+pub(super) mod serve;
 
 #[cfg(test)]
 pub(super) fn force_contracts() {
@@ -46,10 +46,6 @@ use crate::config::defaults::ClassifierSettings;
 use crate::engine::policy::table::Risk;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 use heads::{Head, LoadError, Scorer};
-#[cfg(feature = "test-support")]
-pub use program::Measured;
-pub(crate) use program::{Classifier, Cure, Seat, Unready};
-pub use serve::run as serve_program;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -379,12 +375,6 @@ pub(crate) fn verified(vector: &[String]) -> bool {
     vector
         .get(CONTRACT.evidence_index())
         .is_some_and(|evidence| *evidence == CONTRACT.evidence.verified)
-}
-
-/// The inputs of an operation that the packaged bundle has the scores of.
-pub(super) fn golden_vector() -> Result<Vec<String>, Unready> {
-    let mut bundle = bundle::embedded().map_err(|e| Unready::damaged(e.to_string()))?;
-    Ok(bundle.golden.swap_remove(0).vector)
 }
 
 /// Where `scripts/fetch-classifier.sh` puts the library by default for the repository at `root`:

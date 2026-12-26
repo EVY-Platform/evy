@@ -20,6 +20,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use tokio::time::timeout;
 
+use super::bundle;
 use super::heads::Fault;
 use super::native::this_library;
 use super::serve::{Answer, Hello};
@@ -191,6 +192,12 @@ impl Classifier {
             Answer::Error(e) => Err(format!("the classifier failed: {e}")),
         }
     }
+}
+
+/// The inputs of an operation that the packaged bundle has the scores of.
+pub(crate) fn golden_vector() -> Result<Vec<String>, Unready> {
+    let mut bundle = bundle::embedded().map_err(|e| Unready::damaged(e.to_string()))?;
+    Ok(bundle.golden.swap_remove(0).vector)
 }
 
 fn library_dir(config: &HostConfig) -> PathBuf {

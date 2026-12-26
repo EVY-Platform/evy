@@ -28,7 +28,7 @@ use super::parts::EngineParts;
 use super::parts::Observed;
 use super::peers::PeerBook;
 use super::scheduler::Scheduler;
-use super::step_checker::StepChecker;
+use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;

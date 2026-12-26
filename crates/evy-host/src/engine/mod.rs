@@ -54,6 +54,7 @@ mod sources;
 mod steer;
 mod steer_state;
 mod step_checker;
+mod step_checker_state;
 mod supervise;
 mod switch;
 mod switch_state;
@@ -66,17 +67,17 @@ mod waiting;
 mod waiting_state;
 
 pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
-/// The classifier as the engine starts it, for the test that measures it.
-#[cfg(feature = "test-support")]
-pub use classifier::Measured as MeasuredClassifier;
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
+/// The classifier as the engine starts it, for the test that measures it.
+#[cfg(feature = "test-support")]
+pub use classifier::program::Measured as MeasuredClassifier;
 pub use classifier::reference as permission_reference;
 #[cfg(feature = "test-support")]
 pub use classifier::scripted as classifier_script;
 /// What `evy-classifier` does.
-pub use classifier::serve_program as classifier_program;
+pub use classifier::serve::run as classifier_program;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;
@@ -206,7 +207,7 @@ enum TaskMsg {
     },
     /// The classifier loaded (with a line for the log) or why it could not.
     ClassifierStarted {
-        result: step_checker::Started,
+        result: step_checker_state::Started,
     },
     Classified(approval::Classified),
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
@@ -343,7 +344,7 @@ pub(crate) struct Core {
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
     approvals: approval::Services,
-    checker: step_checker::StepChecker,
+    checker: step_checker_state::StepChecker,
     /// The hook of the launch that is running or starting.
     launched: Option<launched::Launched>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.

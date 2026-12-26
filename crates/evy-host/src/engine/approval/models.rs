@@ -8,7 +8,7 @@ use super::unchecked::{CLASSIFIER, Unmade};
 use super::{Approvals, Classified, Naming, OpState, Score};
 use crate::channel;
 use crate::config::Component;
-use crate::engine::classifier::Unready;
+use crate::engine::classifier::program::Unready;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};

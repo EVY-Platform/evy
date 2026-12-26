@@ -366,7 +366,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>How the CatBoost classifier scores an operation, and the check of the golden vectors.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier/serve.rs"><code>engine/classifier/serve.rs</code></a></td><td>What the program <code>evy-classifier</code> does: loads the models, then one vector in and one prediction out.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier/program.rs"><code>engine/classifier/program.rs</code></a></td><td>The host's side of that program: starting it, asking it, and ending one that hangs.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/step_checker.rs"><code>engine/step_checker.rs</code></a></td><td>When the engine starts the classifier, and the fixes that bring it back.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/step_checker.rs"><code>engine/step_checker.rs</code></a></td><td>When the engine starts the classifier, and what it does after a failure.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/step_checker_state.rs"><code>engine/step_checker_state.rs</code></a></td><td>What it keeps to start the classifier with, and the fixes that bring it back.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier/heads.rs"><code>engine/classifier/heads.rs</code></a></td><td>The four heads, what scores them, and why they may not load.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings, cached sessions and the history reads the UI gets.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/log.rs"><code>store/log.rs</code></a></td><td>Appends records and reads the cursors of the log.</td></tr>
