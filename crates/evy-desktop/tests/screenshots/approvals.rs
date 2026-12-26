@@ -255,6 +255,7 @@ pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
         user_text: prompt.into(),
         runtime: RuntimeKind::Pi,
         scheduled: true,
+        started_at_ms: now_ms(),
         title: "Weekly plan".into(),
     });
     scene.cx.run_until_parked();

@@ -13,10 +13,11 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
-use super::ChatView;
+use super::message::{by_time, message_card};
 use super::reply::unsaved_rows;
 use super::state::Row;
 use super::waiting::waiting_mark;
+use super::{ChatView, EngineLink};
 use crate::composer::content_max_width;
 use crate::settings::{ThemeSettings, current};
 
@@ -35,32 +36,37 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// The rows after the saved and pending turns: the active reply's, then those of the messages
-    /// I sent since.
-    fn tail_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if let Some(active) = self.visible_active() {
-            rows.extend(unsaved_rows(active, true));
-        }
+    /// The rows from the reply in progress on: its own, what EVY said since it began, and what waits
+    /// for a turn. `said` of the messages are above them.
+    fn tail_rows(&self, said: usize) -> Vec<Row> {
+        let later = &self.messages[said..];
+        let reply = self.visible_active();
+        let reply = reply.map(|reply| (reply.started_at_ms, unsaved_rows(reply, true)));
+        let (mut rows, before) = by_time(reply.into_iter().collect(), later);
+        rows.extend(later[before..].iter().cloned().map(Row::Message));
         rows.extend(self.starting_row());
         rows.extend(self.waiting_rows());
         rows
     }
 
+    /// Builds the rows from the turns and messages by time, with what waits for a turn below.
     pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let mut rows = self.turns_rows();
-        self.saved_rows = rows.len();
-        rows.extend(self.tail_rows());
+        let (mut rows, said) = by_time(self.blocks(), &self.messages);
+        self.settled = (rows.len(), said);
+        rows.extend(self.tail_rows(said));
         self.replace_rows_from(0, rows, cx);
     }
 
+    /// Builds the rows that the reply in progress and the waiting line can change. The turns that
+    /// ended are not built again, so a chunk costs the same however long the chat is.
     pub(super) fn rebuild_tail_rows(&mut self, cx: &mut Context<Self>) {
-        let tail = self.tail_rows();
-        self.replace_rows_from(self.saved_rows, tail, cx);
+        let (rows, said) = self.settled;
+        let tail = self.tail_rows(said);
+        self.replace_rows_from(rows, tail, cx);
     }
 
     /// Replace the rows from `start` on with `tail` and splice only what changed into the
-    /// scroller, so streaming text remeasures one row and the list keeps following the tail.
+    /// scroller, so streaming text remeasures one row and the list keeps following the end.
     fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
         let (changed, count) = changed_rows(&self.rows[start..], &tail);
@@ -83,10 +89,11 @@ impl ChatView {
     }
 
     pub(super) fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
-        let Some((row, last)) = view.upgrade().and_then(|v| {
+        let Some((row, last, answers)) = view.upgrade().and_then(|v| {
             let view = v.read(cx);
             let row = view.rows.get(ix)?.clone();
-            Some((row, ix + 1 == view.rows.len()))
+            let answers = view.engine == EngineLink::Open;
+            Some((row, ix + 1 == view.rows.len(), answers))
         }) else {
             return div().into_any_element();
         };
@@ -164,6 +171,7 @@ impl ChatView {
                     el.child(reply_tag(t, runtime, None, replying))
                 })
                 .into_any_element(),
+            Row::Message(message) => message_card(t, message, answers, view).into_any_element(),
             Row::Notice { text, error } => div()
                 .id(SharedString::from(format!("transcript-{ix}")))
                 .test_support()

@@ -402,6 +402,7 @@ fn the_text_of_a_stopped_task_is_a_draft_again(cx: &mut TestAppContext) {
         conversation_id: chat.to_owned(),
         error: "EVY stopped the task.".into(),
         cancelled: false,
+        said: false,
         returned: Some(sent.text.clone()),
     });
     cx.run_until_parked();

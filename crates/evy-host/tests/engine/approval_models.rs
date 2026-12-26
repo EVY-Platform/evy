@@ -1,5 +1,6 @@
 //! The local models behind a check: the request's intent and the classifier.
 
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
@@ -440,7 +441,18 @@ async fn classifier_answers_are_matched_by_operation() {
 
 /// How the chat says a task ended because a check could not be made.
 pub(super) fn unchecked(why: &str) -> &'static str {
-    APPROVAL_TEXT["unchecked"][why].as_str().unwrap()
+    let texts = &REPAIR_TEXT.unchecked;
+    match why {
+        "score" => &texts.score,
+        "score_in_time" => &texts.score_in_time,
+        "inputs" => &texts.inputs,
+        "page" => &texts.page,
+        "page_in_time" => &texts.page_in_time,
+        "request" => &texts.request,
+        "request_unanswered" => &texts.request_unanswered,
+        "request_not_asked" => &texts.request_not_asked,
+        other => panic!("no text for {other}"),
+    }
 }
 
 impl Host {
@@ -453,8 +465,8 @@ impl Host {
     }
 
     /// The task in `chat` ended because a check of a step could not be made: every call it `held` is
-    /// refused, the chat says `why` and nothing ran or was saved. `next` starts, and is stopped here;
-    /// it stays in line when the classifier failed for good.
+    /// refused, one notice in the chat says `why`, the reply leaves it to that, and nothing ran or was
+    /// saved. `next` starts, and is stopped here; it stays in line when the classifier failed for good.
     pub(super) async fn ended_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -470,6 +482,14 @@ impl Host {
         let ended = self.finish(chat).await;
         assert_eq!(ended.error.as_deref(), Some(unchecked(why)));
         assert!(!ended.cancelled, "I did not stop it");
+        let by_a_notice = (self.seen.iter()).any(|e| {
+            matches!(e, Event::TurnFailed { conversation_id, said: true, .. }
+                if conversation_id == chat)
+        });
+        assert!(by_a_notice, "the reply says it too");
+        let notices = self.open(chat).await.messages;
+        let texts: Vec<&str> = notices.iter().map(|notice| notice.text.as_str()).collect();
+        assert_eq!(texts, [unchecked(why)]);
         assert!(self.turn_ids(chat).is_empty());
         let dispatched = permission_records(&fixture.dir)
             .operations_in(&FX.rollback.states.interrupted)

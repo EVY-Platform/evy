@@ -10,6 +10,7 @@
 //! finished. GPUI's `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that
 //! bypasses the window waits for the engine that long at most; the next start cleans up what is left.
 
+use evy_contracts::messages::SettingsPage;
 use evy_host::api::{Command, Commands, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
@@ -105,6 +106,7 @@ impl AppView {
                 cx,
             );
             sidebar.set_unsaved(&initial, cx);
+            sidebar.set_asking(&initial, cx);
             sidebar
         });
         let chat =
@@ -131,6 +133,9 @@ impl AppView {
                 }
                 // The window's root keeps the drafts.
                 ChatEvent::BoxChanged | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {}
+                ChatEvent::OpenSettings(SettingsPage::Tools) => {
+                    this.show_side_panel(Some(SidePanel::Tools), cx);
+                }
             }),
         ];
 
@@ -267,7 +272,8 @@ impl AppView {
                 let line = line.clone();
                 self.debug.update(cx, |d, cx| d.push_log(line, cx));
             }
-            Event::StoreChanged | Event::TurnFinished { .. } => {
+            // A message can start a chat of its own.
+            Event::StoreChanged | Event::TurnFinished { .. } | Event::MessageChanged(_) => {
                 self.sidebar.update(cx, Sidebar::reload);
                 self.chat
                     .update(cx, |chat, cx| chat.apply_event(event, window, cx));
@@ -282,6 +288,7 @@ impl AppView {
         self.sidebar.update(cx, |s, cx| {
             s.set_host(&snapshot.host_id, &snapshot.name, cx);
             s.set_unsaved(&snapshot, cx);
+            s.set_asking(&snapshot, cx);
         });
         self.tools
             .update(cx, |t, cx| t.set_tools(&snapshot.tools, cx));

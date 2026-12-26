@@ -1,6 +1,6 @@
 //! Calls of a tool in no enabled group: one EVY does not know, and one of a group that is off.
 
-use super::approval_decisions::policy_reason;
+use super::approval_decisions::{decisions, policy_reason};
 use super::approval_models::{NoScore, failing_classifier, held_intent, next_call};
 use super::*;
 

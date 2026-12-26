@@ -1,7 +1,7 @@
 //! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
 //! messages and the composer, and the header opens the permissions panel. This module holds the
-//! chat's state and the composer; `header`, `parts`, `transcript`, `reply`, `waiting`, `approval` and
-//! `permissions` draw the rest.
+//! chat's state and the composer; `header`, `parts`, `transcript`, `reply`, `message`, `waiting`,
+//! `approval` and `permissions` draw the rest.
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+use evy_contracts::messages::{EvyMessage, SettingsPage};
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
     HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
@@ -24,7 +26,6 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants},
-    h_flex,
     input::{InputEvent, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
     v_flex,
@@ -33,6 +34,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
 mod header;
+mod message;
 mod notices;
 mod parts;
 mod permissions;
@@ -62,6 +64,8 @@ pub enum ChatEvent {
     Sent(WaitingPrompt),
     /// EVY took the message with this id, or gave it back. Can come more than once.
     Answered(String),
+    /// A button of a message opens this page.
+    OpenSettings(SettingsPage),
 }
 
 /// Whether anything still answers this view.
@@ -93,6 +97,8 @@ pub struct ChatView {
     /// The open chat's title from its last read (`None` until its record is saved).
     saved_title: Option<String>,
     turns: Vec<ConversationTurn>,
+    /// What EVY said in the open chat, oldest first.
+    messages: Vec<EvyMessage>,
     /// Replies of the open chat that finished before a read showed their saved copy.
     pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
@@ -116,9 +122,9 @@ pub struct ChatView {
     debug_open: bool,
     parts_list: PartsList,
     rows: Vec<Row>,
-    /// How many of `rows`, from the start, show turns that ended; the active reply's and the waiting
-    /// messages' follow.
-    saved_rows: usize,
+    /// How many of `rows` and of `messages`, from the start, are above the reply in progress: the
+    /// turns that ended and what EVY said before one of them began. A chunk leaves them as they are.
+    settled: (usize, usize),
     approvals: Approvals,
     permissions: Permissions,
     scroller: Entity<MessageScrollerState>,
@@ -159,6 +165,7 @@ impl ChatView {
             open: None,
             saved_title: None,
             turns: Vec::new(),
+            messages: Vec::new(),
             pending: Vec::new(),
             active: None,
             ended: Vec::new(),
@@ -173,7 +180,7 @@ impl ChatView {
             debug_open: false,
             parts_list: PartsList::Closed,
             rows: Vec::new(),
-            saved_rows: 0,
+            settled: (0, 0),
             approvals: Approvals::default(),
             permissions: Permissions::default(),
             scroller,
@@ -213,6 +220,10 @@ impl ChatView {
                     self.visible_waiting()
                         .next()
                         .map(|prompt| first_message_title(&prompt.text))
+                })
+                .or_else(|| {
+                    let said = !self.messages.is_empty();
+                    said.then(|| REPAIR_TEXT.messages.conversation.clone())
                 })
         });
         title.unwrap_or_else(|| "New chat".into()).into()
@@ -354,6 +365,7 @@ impl ChatView {
         }
         self.begun_here = false;
         self.turns.clear();
+        self.messages.clear();
         self.pending.clear();
         self.saved_title = None;
         self.load_error = None;
@@ -373,6 +385,7 @@ impl ChatView {
                 user_text,
                 runtime,
                 scheduled,
+                started_at_ms,
                 title,
                 message_id,
             } => {
@@ -380,6 +393,7 @@ impl ChatView {
                     conversation_id: conversation_id.clone(),
                     turn_id: turn_id.clone(),
                     message_id: message_id.clone(),
+                    started_at_ms: *started_at_ms,
                     user_text: user_text.clone(),
                     title: title.clone(),
                     runtime: *runtime,
@@ -455,6 +469,7 @@ impl ChatView {
                     self.pending.push(ConversationTurn {
                         id: active.turn_id,
                         origin: self.snapshot.host_id.clone(),
+                        started_at_ms: active.started_at_ms,
                         user_text: active.user_text,
                         assistant_text: active.text,
                         runtime: active.runtime,
@@ -470,11 +485,12 @@ impl ChatView {
                 conversation_id,
                 error,
                 cancelled,
+                said,
                 returned,
             } => {
                 let active = self.active.as_ref();
                 if active.is_some_and(|a| a.conversation_id == *conversation_id) {
-                    self.end_reply(error.clone(), *cancelled);
+                    self.end_reply(error.clone(), *cancelled, *said);
                 } else {
                     // Refused before it started.
                     self.notice = Some(not_sent(error));
@@ -495,6 +511,7 @@ impl ChatView {
                 turn_id,
                 message,
             } => self.steered(message_id, turn_id, message, cx),
+            Event::MessageChanged(message) => self.message_changed(message, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             // The snapshot says how the part is.
@@ -541,7 +558,7 @@ impl ChatView {
             self.engine = EngineLink::Gone;
         }
         self.sync_approvals(cx);
-        self.end_reply(history::engine_gone(), false);
+        self.end_reply(history::engine_gone(), false, false);
         self.rebuild_rows(cx);
         cx.notify();
     }
@@ -628,6 +645,7 @@ impl ChatView {
         self.active.take_if(|a| saved.contains(a.turn_id.as_str()));
         self.saved_title = history.title;
         self.turns = history.turns;
+        self.messages = history.messages;
         self.load_error = None;
         self.rebuild_rows(cx);
         if std::mem::take(&mut self.scroll_on_load) {
@@ -637,72 +655,6 @@ impl ChatView {
             });
         }
         cx.notify();
-    }
-
-    fn render_missed_schedule(&self) -> Option<impl IntoElement> {
-        let missed = &self.snapshot.missed_schedules;
-        let group = missed
-            .iter()
-            .find(|group| self.open.as_deref() == Some(group.conversation_id.as_str()))
-            .or_else(|| missed.first())?;
-        let t = &self.settings.theme;
-        let count = group.occurrences.len();
-        let message = if count == 1 {
-            "A scheduled run was missed while EVY was offline.".into()
-        } else if !group.capped {
-            format!("{count} scheduled runs were missed while EVY was offline.")
-        } else {
-            "Many scheduled runs were missed while EVY was offline.".into()
-        };
-        let decision = |id, label, run| {
-            let commands = self.commands.clone();
-            let version = group.version.clone();
-            Button::new(id)
-                .small()
-                .label(label)
-                .on_click(move |_, _, _| {
-                    commands.tell(Command::ResolveMissed {
-                        version: version.clone(),
-                        run,
-                    });
-                })
-        };
-        Some(
-            v_flex()
-                .mx(t.spacing.xxxl)
-                .my(t.spacing.md)
-                .p(t.spacing.lg)
-                .rounded(t.radii.medium)
-                .bg(t.palette.panel)
-                .border(t.border_width)
-                .border_color(t.palette.border)
-                .gap(t.spacing.md)
-                .text_size(t.text.normal)
-                .child(message)
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.palette.muted_foreground)
-                        .child(group.prompt.clone()),
-                )
-                .child(
-                    h_flex()
-                        .gap(t.spacing.md)
-                        .child(
-                            decision(
-                                "missed-run",
-                                if count == 1 { "Run" } else { "Run once" },
-                                true,
-                            )
-                            .primary(),
-                        )
-                        .child(decision(
-                            "missed-skip",
-                            if count == 1 { "Skip" } else { "Skip all" },
-                            false,
-                        )),
-                ),
-        )
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -808,7 +760,6 @@ impl Render for ChatView {
             .child(self.render_header(window, cx))
             .children(self.render_parts())
             .children(self.render_permissions(cx))
-            .children(self.render_missed_schedule())
             .child(messages)
             .children(self.render_approval(cx))
             .child(self.render_composer(cx))

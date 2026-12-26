@@ -22,11 +22,9 @@ use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::RunState;
 use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
-use rusqlite::types::Type;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -37,14 +35,19 @@ use crate::api::{
 };
 use crate::config::StoreSettings;
 
+mod columns;
 mod log;
+mod message_rows;
+mod messages;
 mod programs;
 pub(crate) mod projection;
 mod schedules;
 mod tool_updates;
 mod waiting;
 
+use columns::{stored, unreadable};
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
+use message_rows::{message_only_in, messages_in};
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
@@ -64,16 +67,6 @@ pub mod settings_keys {
         let prefix = &STORAGE.settings_keys.reinstalled_prefix;
         format!("{prefix}{}", kind.as_str())
     }
-}
-
-/// Reads what a row holds as JSON. One that does not read is a failure of the database.
-fn stored<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(json).map_err(|e| unreadable(e.into()))
-}
-
-/// A row holds something EVY never writes: that is a failure of the database.
-fn unreadable(error: anyhow::Error) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, error.into())
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.
@@ -163,6 +156,7 @@ impl From<TurnRow> for ConversationTurn {
         ConversationTurn {
             id: turn.id,
             origin,
+            started_at_ms: turn.started_at_ms,
             user_text: turn.user_text,
             assistant_text: turn.assistant_text,
             runtime: turn.runtime,
@@ -549,12 +543,17 @@ impl Store {
         Ok(stmt.query_row([id], conversation_row).optional()?)
     }
 
+    /// Every saved chat, and every one that only has messages of EVY, most recently updated first.
     pub fn history_summaries(&self) -> Result<Vec<ConversationSummary>> {
-        Ok(self.conversations()?.into_iter().map(Into::into).collect())
+        let saved = self.conversations()?.into_iter().map(Into::into);
+        let mut all: Vec<ConversationSummary> = saved.collect();
+        all.extend(message_only_in(&self.lock())?);
+        all.sort_by(|a, b| (b.updated_at_ms, &b.id).cmp(&(a.updated_at_ms, &a.id)));
+        Ok(all)
     }
 
-    /// One saved chat as the UI shows it: its title (if its record is held) and its visible
-    /// turns in canonical order, read under one lock in one read transaction so they agree.
+    /// One saved chat as the UI shows it: its title (if its record is held), its visible turns in
+    /// canonical order and what EVY said in it, read under one lock in one read transaction so they agree.
     pub fn history(&self, conversation_id: &str) -> Result<ConversationHistory> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -563,11 +562,13 @@ impl Store {
             .query_row([conversation_id], |r| r.get(0))
             .optional()?;
         let turns = turn_rows_in(&tx, conversation_id)?;
+        let messages = messages_in(&tx, conversation_id)?;
         tx.finish()?;
         Ok(ConversationHistory {
             conversation_id: conversation_id.to_owned(),
             title,
             turns: turns.into_iter().map(Into::into).collect(),
+            messages,
         })
     }
 

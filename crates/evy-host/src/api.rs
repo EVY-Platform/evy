@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
+use evy_contracts::messages::EvyMessage;
 use evy_contracts::parts::{Blocked, PartId, PartStatus};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
-use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -82,10 +82,12 @@ pub enum Command {
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
-    /// Answer the missed-run question for one schedule version: one catch-up run, or none.
-    ResolveMissed {
-        version: String,
-        run: bool,
+    /// Press the button `choice` of a message, drawn when it was at `revision`. Ignored when the
+    /// message is closed, has changed since or has no such button.
+    AnswerMessage {
+        message: String,
+        revision: u64,
+        choice: String,
     },
     /// My answer to one pending permission question. Stale or unknown keys are ignored.
     ResolvePermission {
@@ -255,6 +257,7 @@ pub enum Event {
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
+        started_at_ms: i64,
         /// The title a new chat gets from this prompt.
         title: String,
     },
@@ -294,11 +297,15 @@ pub enum Event {
     TurnFailed {
         conversation_id: String,
         error: String,
+        /// A message of EVY in the chat says `error`, so the reply does not.
+        said: bool,
         cancelled: bool,
         /// All I asked for in it, when EVY could not read it or nothing is wrong with EVY: I can send it
         /// again, or word it another way.
         returned: Option<String>,
     },
+    /// EVY said something in a chat, or changed what it said.
+    MessageChanged(EvyMessage),
     /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
     /// may cover many records.
@@ -398,7 +405,7 @@ pub type Reply<T> = oneshot::Sender<Result<T, String>>;
 pub enum HistoryRequest {
     /// Recent local permission decisions and outcomes, newest first.
     Permissions { reply: Reply<Vec<AuditView>> },
-    /// Every saved chat, most recently updated first.
+    /// Every saved chat and every one EVY wrote in, most recently updated first.
     List {
         reply: Reply<Vec<ConversationSummary>>,
     },
@@ -426,6 +433,8 @@ pub struct ConversationHistory {
     pub title: Option<String>,
     /// Visible turns in canonical order (`completed_at_ms`, then id).
     pub turns: Vec<ConversationTurn>,
+    /// What EVY said and asked in it, oldest first.
+    pub messages: Vec<EvyMessage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -433,6 +442,7 @@ pub struct ConversationTurn {
     pub id: String,
     /// Host ID of the host that ran it.
     pub origin: String,
+    pub started_at_ms: i64,
     pub user_text: String,
     pub assistant_text: String,
     pub runtime: RuntimeKind,
@@ -440,19 +450,6 @@ pub struct ConversationTurn {
     pub tool_activity: Vec<ToolView>,
     /// What I added while it ran, in order.
     pub steering: Vec<SteeringMessage>,
-}
-
-/// Runs of one schedule that came due while EVY was closed on every host, waiting for my
-/// decision to run once now or skip.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MissedSchedule {
-    pub conversation_id: String,
-    pub prompt: String,
-    pub version: String,
-    /// Oldest first, at most the configured listing limit.
-    pub occurrences: Vec<Occurrence>,
-    /// `occurrences` reached the listing limit: there may be more. The answer covers them too.
-    pub capped: bool,
 }
 
 /// Names one pending question. Issued by the engine; the UI only echoes it back.
@@ -650,7 +647,8 @@ pub struct HostSnapshot {
     pub blocked: Option<Blocked>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
-    pub missed_schedules: Vec<MissedSchedule>,
+    /// The open messages of every conversation, oldest first.
+    pub messages: Vec<EvyMessage>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
     /// watch receiver can skip updates, so each snapshot carries the whole list.
     pub pending_approvals: Vec<ApprovalView>,
@@ -701,7 +699,7 @@ impl HostSnapshot {
             parts: Vec::new(),
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             waiting: Vec::new(),
-            missed_schedules: Vec::new(),
+            messages: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),

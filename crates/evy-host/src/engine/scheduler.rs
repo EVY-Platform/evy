@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-use crate::api::{MissedSchedule, ScheduleRank, StoreName};
+use crate::api::{ScheduleRank, StoreName};
 use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
@@ -80,7 +80,7 @@ impl Scheduler {
 
     /// The occurrences of `schedule` that have no run: those missed before `live_since`, at most
     /// `missed_listed` of them, and those due since, which are looked for only `with_live`.
-    fn due(
+    pub(super) fn due(
         &mut self,
         store: &Store,
         schedule: &Schedule,
@@ -249,7 +249,7 @@ impl Core {
         } else {
             Vec::new()
         };
-        let missed_listed = self.scheduler.settings.limits.missed_listed;
+        let wording = self.missed_wording();
         let scheduler = &mut self.scheduler;
         if scheduler.live_since != open_since {
             scheduler.live_since = open_since;
@@ -271,17 +271,19 @@ impl Core {
 
         // Election requires catch-up. Until then, discard stale questions without scanning runs.
         if !election.caught_up {
-            self.snap.missed_schedules.clear();
+            self.ask_about_missed(Vec::new())?;
             return Ok(None);
         }
-        let mut missed = Vec::new();
+        let mut questions = Vec::new();
         let mut next = None::<(ScheduledTurn, &Schedule)>;
         for schedule in schedules
             .iter()
             .filter(|schedule| schedule.status == ScheduleStatus::Active)
         {
-            let due = scheduler.due(&self.store, schedule, now, can_dispatch);
-            let (occurrences, mut live) = match due {
+            let due = scheduler
+                .due(&self.store, schedule, now, can_dispatch)
+                .and_then(|(missed, live)| Ok((wording.question(schedule, &missed)?, live)));
+            let (question, mut live) = match due {
                 Ok(due) => due,
                 Err(error) if database_failed(&error) => return Err(error),
                 // Its own fault: the others still run.
@@ -293,15 +295,7 @@ impl Core {
                     continue;
                 }
             };
-            if !occurrences.is_empty() {
-                missed.push(MissedSchedule {
-                    conversation_id: schedule.conversation_id.clone(),
-                    prompt: schedule.prompt.clone(),
-                    version: schedule.version.clone(),
-                    capped: occurrences.len() >= missed_listed,
-                    occurrences,
-                });
-            }
+            questions.extend(question);
             if !can_dispatch {
                 continue;
             }
@@ -331,12 +325,13 @@ impl Core {
                 }
             }
         }
-        self.snap.missed_schedules = missed;
-        Ok(next.map(|(turn, schedule)| DueTurn {
+        let next = next.map(|(turn, schedule)| DueTurn {
             conversation_id: schedule.conversation_id.clone(),
             prompt: schedule.prompt.clone(),
             turn,
-        }))
+        });
+        self.ask_about_missed(questions)?;
+        Ok(next)
     }
 
     /// Record the active scheduled turn's dispatch, unless the election or the schedule moved
@@ -379,22 +374,10 @@ impl Core {
         }
     }
 
-    pub(super) fn resolve_missed(&mut self, version: &str, run: bool) {
-        // Only a question that is still on screen can be answered.
-        let missed = &self.snap.missed_schedules;
-        let Some(group) = missed.iter().find(|group| group.version == version) else {
-            return;
-        };
-        if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
-            let error = error.context("recording a missed-run decision");
-            self.chat_store_said(Component::Scheduler, &error);
-        }
-    }
-
     /// The question lists at most `missed_listed` occurrences. One answer settles every
     /// missed occurrence, so a long absence asks once: the latest is queued or skipped, and it
     /// takes the older ones with it.
-    fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
+    pub(super) fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
         let Some(schedule) = self.store.schedule(schedule_id)? else {
             return Ok(());
         };

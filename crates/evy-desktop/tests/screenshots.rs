@@ -12,17 +12,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use evy_contracts::fill;
+use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
-    HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
-    PromptRefusal, RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep,
-    ToolStatus, ToolView,
+    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal,
+    RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus,
+    ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -247,6 +249,7 @@ impl Scene {
             user_text: user.into(),
             runtime,
             scheduled: false,
+            started_at_ms: now_ms(),
             title: evy_contracts::record::title_from_prompt(
                 user,
                 evy_host::config::Settings::defaults()
@@ -651,20 +654,34 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         })
         .to_value(),
     )?;
+    // Three missed weeks: one question, answered with one run.
+    let texts = &REPAIR_TEXT.missed_run;
+    let missed = EvyMessage {
+        id: "missed".into(),
+        revision: 1,
+        conversation_id: conversation.into(),
+        created_at_ms: now - 60_000,
+        kind: MessageKind::MissedRun,
+        subject: "one".into(),
+        text: fill(
+            &texts.several,
+            &[
+                ("count", "3"),
+                ("when", "Mon 9 Nov, 09:00"),
+                ("prompt", &prompt),
+            ],
+        ),
+        progress: None,
+        buttons: vec![
+            MessageButton::answer("run", &texts.run),
+            MessageButton::answer("skip", &texts.skip),
+        ],
+        details: None,
+        open: true,
+    };
+    scene.store.save_message(&missed)?;
     scene.set_snapshot(|snapshot| {
-        snapshot.missed_schedules = vec![MissedSchedule {
-            conversation_id: conversation.into(),
-            prompt: prompt.clone(),
-            version: "one".into(),
-            // Three missed weeks: one question, answered with one catch-up run.
-            occurrences: (1..=3)
-                .rev()
-                .map(|weeks| {
-                    Occurrence::due("geography-quiz", now - weeks * 7 * 24 * 60 * 60 * 1000)
-                })
-                .collect(),
-            capped: false,
-        }];
+        snapshot.messages = vec![missed];
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
             conversation_id: conversation.into(),
@@ -692,6 +709,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         user_text: prompt,
         runtime: RuntimeKind::Pi,
         scheduled: true,
+        started_at_ms: now_ms(),
     });
     scene.send(Event::ToolActivity {
         conversation_id: conversation.into(),

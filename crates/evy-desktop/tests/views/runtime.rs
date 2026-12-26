@@ -1,13 +1,11 @@
-//! What the window says and offers for the engine's state: runtime switches, readiness, the
-//! classifier and missed runs.
+//! What the window says and offers for the engine's state: runtime switches, readiness and the
+//! classifier.
 
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
-use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    Command, MissedSchedule, ModelState, OtherModel, PromptRefusal, RuntimeState, SwitchStatus,
-    SwitchStep,
+    Command, ModelState, OtherModel, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
@@ -336,35 +334,6 @@ fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     assert_eq!(refused, format!("{trouble}."));
     have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
-}
-
-#[gpui::test]
-fn the_missed_run_card_sends_the_owners_choice_and_goes_with_its_schedule(cx: &mut TestAppContext) {
-    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
-    assert!(!has(cx, "missed-run") && !has(cx, "missed-skip"));
-    let missed = |runs: i64| MissedSchedule {
-        conversation_id: "quiz".into(),
-        prompt: "Ask me a geography question".into(),
-        version: format!("missed-{runs}"),
-        occurrences: (0..runs)
-            .map(|run| Occurrence::due("geography-quiz", run))
-            .collect(),
-        capped: false,
-    };
-    for (runs, run_label, skip_label) in [(1, "Run", "Skip"), (3, "Run once", "Skip all")] {
-        fx.set_snapshot(|s| s.missed_schedules = vec![missed(runs)]);
-        cx.run_until_parked();
-        assert_eq!(label(cx, "missed-run").as_deref(), Some(run_label));
-        assert_eq!(label(cx, "missed-skip").as_deref(), Some(skip_label));
-        for (button, run) in [("missed-run", true), ("missed-skip", false)] {
-            click(cx, button);
-            let version = missed(runs).version;
-            assert_eq!(fx.commands(), vec![Command::ResolveMissed { version, run }]);
-        }
-    }
-    fx.set_snapshot(|s| s.missed_schedules.clear());
-    cx.run_until_parked();
-    assert!(!has(cx, "missed-run") && !has(cx, "missed-skip"));
 }
 
 fn highlighted(cx: &mut VisualTestContext, id: &str) -> Option<bool> {

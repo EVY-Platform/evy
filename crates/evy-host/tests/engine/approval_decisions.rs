@@ -3,6 +3,10 @@
 use super::approval_models::{approval_timeout, next_call};
 use super::*;
 
+pub(super) fn decisions(view: &ApprovalView) -> Vec<OwnerDecision> {
+    view.choices.iter().map(|c| c.decision).collect()
+}
+
 /// A policy reason's word in the audit (`vocabulary.reasons` in `config/contracts/permissions.json`).
 pub(super) fn policy_reason(name: &str) -> &'static str {
     static WORDS: LazyLock<Value> = LazyLock::new(|| {

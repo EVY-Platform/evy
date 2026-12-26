@@ -19,6 +19,7 @@ impl Core {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),
+                said: false,
                 cancelled: true,
                 returned: None,
             });

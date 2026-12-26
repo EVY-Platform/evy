@@ -4,6 +4,8 @@
 //! or a message waits, comes first, from the snapshot. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
 
+use std::collections::HashSet;
+
 use evy_host::api::{ConversationSummary, HistoryRequest, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
@@ -60,6 +62,8 @@ pub struct Sidebar {
     host_name: SharedString,
     conversations: Vec<ConversationSummary>,
     unsaved: Vec<UnsavedChat>,
+    /// The chats where a message of EVY waits for my answer.
+    asking: HashSet<String>,
     selected: Option<String>,
     tools_open: bool,
     load_error: Option<String>,
@@ -86,6 +90,7 @@ impl Sidebar {
             host_name: host_name.into(),
             conversations: Vec::new(),
             unsaved: Vec::new(),
+            asking: HashSet::new(),
             selected: None,
             tools_open: false,
             load_error: None,
@@ -203,6 +208,17 @@ impl Sidebar {
         cx.notify();
     }
 
+    pub fn set_asking(&mut self, snapshot: &HostSnapshot, cx: &mut Context<Self>) {
+        let asking: HashSet<String> = (snapshot.messages.iter())
+            .filter(|message| message.asks())
+            .map(|message| message.conversation_id.clone())
+            .collect();
+        if self.asking != asking {
+            self.asking = asking;
+            cx.notify();
+        }
+    }
+
     /// The unsaved chats to show above the saved list.
     fn unsaved_chats(&self) -> impl Iterator<Item = &UnsavedChat> {
         // Until the list arrives, any of these chats may be a saved one.
@@ -236,6 +252,7 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let selected = self.selected.as_deref() == Some(id);
         let row_id = SharedString::from(format!("conversation-{id}"));
+        let asks = (self.asking.contains(id)).then(|| SharedString::from(format!("asks-{id}")));
         let id = id.to_owned();
         let t = &current(cx).theme;
         h_flex()
@@ -266,6 +283,15 @@ impl Sidebar {
                     })
                     .child(title),
             )
+            .children(asks.map(|id| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex_none()
+                    .text_size(t.text.small)
+                    .text_color(t.palette.yellow)
+                    .child("asks me")
+            }))
             .child(
                 div()
                     .flex_none()

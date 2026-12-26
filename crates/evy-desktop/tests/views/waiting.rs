@@ -71,6 +71,7 @@ fn a_queued_message_shows_under_the_reply_in_progress(cx: &mut TestAppContext) {
         conversation_id: "c1".into(),
         error: "Stopped.".into(),
         cancelled: true,
+        said: false,
         returned: None,
     });
     let second = waiting("m1", "c1", "second");
@@ -433,6 +434,7 @@ fn a_reply_that_ends_early_stays_above_the_next_one(cx: &mut TestAppContext) {
             conversation_id: "c1".into(),
             error: "the model stopped.".into(),
             cancelled: false,
+            said: false,
             returned: None,
         });
     };
@@ -501,6 +503,7 @@ fn a_reply_that_failed_out_of_sight_is_there_when_i_look(cx: &mut TestAppContext
         conversation_id: "c1".into(),
         error: "the model stopped.".into(),
         cancelled: false,
+        said: false,
         returned: None,
     });
     fx.start_user_turn("c2", "t3", "milk", RuntimeKind::Pi);
@@ -638,6 +641,7 @@ fn the_text_of_a_stopped_task_returns_to_the_box(cx: &mut TestAppContext) {
         conversation_id: chat.clone(),
         error: "EVY stopped the task.".into(),
         cancelled: false,
+        said: false,
         returned,
     };
     fx.send(failed(Some("book it".into())));

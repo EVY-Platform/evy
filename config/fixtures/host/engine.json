@@ -108,7 +108,8 @@
     "missed": {
       "hour_ms": 3600000,
       "hours": 120,
-      "extra_ms": 30000
+      "extra_ms": 30000,
+      "peer_grace_ms": 1
     }
   },
   "short_context_tokens": 32768,
