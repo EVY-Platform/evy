@@ -1,0 +1,379 @@
+//! Runs that came due while a host could not run them: they are offered after the fix, once, when no
+//! other computer ran them, and none starts by itself.
+
+use evy_host::model::NoopModelManager;
+
+use super::*;
+use crate::pausing::Model;
+use crate::peers::{dialing, synced_pair_of};
+
+/// A one-time schedule that comes due now on the clock of `host`, which was not moved before.
+fn comes_due(host: &Host) -> Schedule {
+    let (now, due_in) = (now_ms(), FX.scheduling.scheduled_tool_due_in_ms);
+    let schedule = schedule_for(host, Frequency::Once, now, now + due_in);
+    host.pass_ms(due_in);
+    schedule
+}
+
+/// A model that a test breaks, and a host on it that names an absent computer at once.
+fn breakable_opts() -> (Model, Opts) {
+    let model = Arc::new(NoopModelManager::new());
+    let opts = Opts {
+        model: model.clone(),
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.peer_startup_grace =
+                Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
+        })
+    };
+    (Model(model), opts)
+}
+
+/// A host alone, and its model.
+async fn alone() -> (HostFixture, Model, Host) {
+    let fixture = HostFixture::new();
+    let (model, opts) = breakable_opts();
+    let host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
+    (fixture, model, host)
+}
+
+impl Host {
+    async fn blocked_by(&mut self, model: &Model) {
+        model.breaks();
+        self.wait_snap("EVY is blocked", |s| s.blocked.is_some())
+            .await;
+    }
+
+    async fn fixed_by(&mut self, model: &Model) {
+        model.works();
+        self.wait_snap("EVY is fixed", |s| s.blocked.is_none())
+            .await;
+    }
+
+    /// Its other computers have answered since the fix, and it looked at the schedules.
+    async fn stands(&mut self, eligible: usize) {
+        self.wait_snap("the host is ranked", |s| {
+            matches!(s.schedule_rank, ScheduleRank::Ranked { eligible: n, .. } if n == eligible)
+        })
+        .await;
+    }
+
+    /// Whether this host started a scheduled run, as far as its events were read.
+    fn started_a_run(&self) -> bool {
+        let run = |e: &Event| {
+            matches!(
+                e,
+                Event::TurnStarted {
+                    scheduled: true,
+                    ..
+                }
+            )
+        };
+        self.seen.iter().any(run)
+    }
+
+    /// Whether it asked about a missed run, as far as its events were read.
+    fn asked_about_a_run(&self) -> bool {
+        let question =
+            |e: &Event| matches!(e, Event::MessageChanged(m) if m.kind == MessageKind::MissedRun);
+        self.seen.iter().any(question)
+    }
+}
+
+/// The block begins and ends between two looks at the schedules.
+#[tokio::test]
+async fn a_run_due_while_blocked_is_offered_and_not_started() {
+    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
+    let fixture = HostFixture::new();
+    let model = Arc::new(NoopModelManager::new());
+    let opts = Opts {
+        model: model.clone(),
+        ..Opts::tuned(|o| {
+            o.timing.scheduler.offline_gap = 3 * hour;
+            o.timing.scheduler.tick = hour;
+        })
+    };
+    let model = Model(model);
+    let mut host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
+    host.blocked_by(&model).await;
+    let schedule = comes_due(&host);
+    host.fixed_by(&model).await;
+    host.clock.advance(hour);
+    let question = asked(&mut host).await;
+    assert_eq!(question.subject, schedule.version);
+    assert_eq!(question.conversation_id, schedule.conversation_id);
+    assert_eq!(host.snap().active_turn, None);
+    assert_eq!(host.store.runs().unwrap(), []);
+
+    host.send(answer(&question, "run"));
+    host.wait_snap("it is answered", |s| s.messages.is_empty())
+        .await;
+    host.clock.advance(hour);
+    wait_until("the run I asked for is saved", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn a_run_due_during_a_switch_is_offered_and_not_started() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = fixture.ready().await;
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("draining", |s| s.runtime.state == RuntimeState::Draining)
+        .await;
+    let schedule = comes_due(&host);
+    fixture.fakes.pi.release_turns().unwrap();
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(asked(&mut host).await.subject, schedule.version);
+    host.shutdown().await;
+    assert!(!host.started_a_run());
+    assert_eq!(host.store.runs().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_run_due_after_the_fix_goes_out_by_itself() {
+    let (_fixture, model, mut host) = alone().await;
+    host.blocked_by(&model).await;
+    host.fixed_by(&model).await;
+    let schedule = comes_due(&host);
+    wait_until("the run is saved", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    host.shutdown().await;
+    assert!(!host.asked_about_a_run());
+}
+
+#[tokio::test]
+async fn a_run_due_while_busy_with_a_task_runs_late_with_no_question() {
+    let (fixture, _model, mut host) = alone().await;
+    fixture.fakes.pi.hold_turns().unwrap();
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let schedule = comes_due(&host);
+    // The host looks at the schedules, and is not one to run them.
+    host.wait_snap("busy", |s| s.schedule_rank == ScheduleRank::NotEligible)
+        .await;
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    fixture.fakes.pi.release_turns().unwrap();
+    wait_until("the late run is saved", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    host.shutdown().await;
+    assert!(!host.asked_about_a_run());
+}
+
+#[tokio::test]
+async fn a_blocked_host_shows_no_missed_run() {
+    let (_fixture, model, mut host) = alone().await;
+    hourly_missed(&host, 1);
+    let question = asked(&mut host).await;
+    model.breaks();
+    let snap = host.wait_snap("EVY is blocked", |s| s.blocked.is_some());
+    assert_eq!(snap.await.messages, []);
+    host.fixed_by(&model).await;
+    assert_eq!(asked(&mut host).await, question, "it is the same question");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_schedule_read_blocks_and_offers_nothing() {
+    let (fixture, model, mut host) = alone().await;
+    host.blocked_by(&model).await;
+    comes_due(&host);
+    let db = rusqlite::Connection::open(store_file(&fixture, StartPart::ChatStore)).unwrap();
+    db.execute_batch("ALTER TABLE schedule_runs RENAME TO unreadable")
+        .unwrap();
+    model.works();
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.starts_with("checking schedules"), "{failure}");
+    assert_eq!(host.store.open_messages().unwrap(), []);
+    assert!(!host.asked_about_a_run() && !host.started_a_run());
+}
+
+/// Two connected hosts, each on a model of its own.
+struct Pair {
+    _temp: tempfile::TempDir,
+    a: Host,
+    b: Host,
+    fakes_b: Fakes,
+    dir_a: PathBuf,
+    dir_b: PathBuf,
+    model_a: Model,
+    model_b: Model,
+}
+
+async fn pair() -> Pair {
+    let temp = tempfile::tempdir().unwrap();
+    let ((model_a, opts_a), (model_b, opts_b)) = (breakable_opts(), breakable_opts());
+    let (a, b, _, fakes_b, dir_a, dir_b) =
+        Box::pin(synced_pair_of(temp.path(), opts_a, opts_b)).await;
+    Pair {
+        _temp: temp,
+        a,
+        b,
+        fakes_b,
+        dir_a,
+        dir_b,
+        model_a,
+        model_b,
+    }
+}
+
+impl Pair {
+    /// A schedule that both hosts hold comes due on both clocks.
+    async fn comes_due(&self) -> Schedule {
+        let due_in = FX.scheduling.missed.extra_ms;
+        let schedule = self.schedule(now_ms() + due_in).await;
+        self.a.pass_ms(due_in);
+        self.b.pass_ms(due_in);
+        schedule
+    }
+
+    async fn schedule(&self, due: i64) -> Schedule {
+        let schedule = schedule_for(&self.a, Frequency::Once, now_ms(), due);
+        wait_until("B has the schedule", || {
+            self.b.store.schedule(&schedule.id).unwrap().is_some()
+        })
+        .await;
+        schedule
+    }
+
+    async fn close(mut self) {
+        self.a.shutdown().await;
+        self.b.shutdown().await;
+        assert_intact(&self.dir_a);
+        assert_intact(&self.dir_b);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_a_peer_made_while_this_host_was_blocked_is_not_offered() {
+    let mut pair = pair().await;
+    pair.a.blocked_by(&pair.model_a).await;
+    let chat = pair.comes_due().await.conversation_id;
+    wait_until("B ran it", || pair.b.turn_ids(&chat).len() == 1).await;
+    pair.a.fixed_by(&pair.model_a).await;
+    pair.a.stands(2).await;
+    assert_eq!(pair.a.snap().messages, []);
+    assert_eq!(pair.a.turn_ids(&chat), pair.b.turn_ids(&chat));
+    pair.a.shutdown().await;
+    assert!(!pair.a.asked_about_a_run() && !pair.a.started_a_run());
+    pair.b.shutdown().await;
+}
+
+/// The other computer was able at the due time, and busy: it can still run it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovering_host_that_wins_the_election_does_not_start_a_run_an_able_peer_left() {
+    let mut pair = pair().await;
+    pair.fakes_b.hermes.hold_turns().unwrap();
+    let busy = pair.b.begin(None, &FX.prompts.long).await;
+    pair.b.wait_chunk(&busy).await;
+    pair.a.blocked_by(&pair.model_a).await;
+    let schedule = pair.comes_due().await;
+    pair.a.fixed_by(&pair.model_a).await;
+    assert_eq!(asked(&mut pair.a).await.subject, schedule.version);
+    pair.a.stands(1).await;
+    assert_eq!(pair.a.store.runs().unwrap(), []);
+    assert_eq!(pair.a.snap().active_turn, None);
+
+    // It runs it after its task, and that takes the question back.
+    pair.fakes_b.hermes.release_turns().unwrap();
+    pair.a
+        .wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    let chat = &schedule.conversation_id;
+    wait_until("B ran it", || pair.b.turn_ids(chat).len() == 1).await;
+    pair.a.shutdown().await;
+    assert!(!pair.a.started_a_run());
+    pair.b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_hosts_blocked_at_the_due_time_offer_it_and_start_nothing() {
+    let mut pair = pair().await;
+    pair.a.blocked_by(&pair.model_a).await;
+    pair.b.blocked_by(&pair.model_b).await;
+    let schedule = pair.comes_due().await;
+    let chat = &schedule.conversation_id;
+    pair.a.fixed_by(&pair.model_a).await;
+    let on_a = asked(&mut pair.a).await;
+    pair.b.fixed_by(&pair.model_b).await;
+    let on_b = asked(&mut pair.b).await;
+    assert_eq!(
+        (&on_a.subject, &on_b.subject),
+        (&schedule.version, &schedule.version)
+    );
+    pair.a.stands(2).await;
+    pair.b.stands(2).await;
+    assert_eq!(pair.a.store.runs().unwrap(), []);
+    assert_eq!(pair.b.store.runs().unwrap(), []);
+
+    pair.a.send(answer(&on_a, "run"));
+    for host in [&mut pair.a, &mut pair.b] {
+        host.wait_snap("the question is closed", |s| s.messages.is_empty())
+            .await;
+    }
+    wait_until("both have the one turn", || {
+        let turns = pair.a.turn_ids(chat);
+        turns.len() == 1 && turns == pair.b.turn_ids(chat)
+    })
+    .await;
+    assert_eq!(pair.a.store.runs().unwrap().len(), 1);
+    pair.close().await;
+}
+
+/// The other computer ran it while the two could not reach each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_that_arrives_after_the_fix_withdraws_the_offer() {
+    let mut pair = pair().await;
+    let due_in = FX.scheduling.missed.extra_ms;
+    let schedule = pair.schedule(now_ms() + due_in).await;
+    let chat = &schedule.conversation_id;
+    let id_b = pair.b.snap().host_id;
+    pair.b.shutdown().await;
+    let gone = |s: &HostSnapshot| (s.peers.iter()).all(|p| p.state != PeerState::Connected);
+    pair.a.wait_snap("B is gone", gone).await;
+    pair.a.blocked_by(&pair.model_a).await;
+    pair.a.pass_ms(due_in);
+
+    let offline = Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..Opts::default()
+    };
+    pair.b = Box::pin(restart(&pair, offline)).await;
+    pair.b.pass_ms(due_in);
+    wait_until("B ran it", || pair.b.turn_ids(chat).len() == 1).await;
+    pair.b.shutdown().await;
+
+    pair.a.fixed_by(&pair.model_a).await;
+    let question = asked(&mut pair.a).await;
+    let named = format!("could not reach {}", FX.hosts.b);
+    assert!(question.text.contains(&named), "{}", question.text);
+
+    let opts = dialing(&pair.dir_a, breakable_opts().1);
+    pair.b = Box::pin(restart(&pair, opts)).await;
+    pair.a
+        .wait_snap("the question is closed", |s| s.messages.is_empty())
+        .await;
+    wait_until("A has B's turn", || pair.a.turn_ids(chat).len() == 1).await;
+    pair.a.stands(2).await;
+    assert_eq!(pair.a.snap().messages, []);
+    assert_eq!(pair.a.store.turn_rows(chat).unwrap()[0].origin, id_b);
+    pair.a.shutdown().await;
+    assert!(!pair.a.started_a_run());
+    pair.b.shutdown().await;
+}
+
+/// B starts anew on `opts`.
+async fn restart(pair: &Pair, opts: Opts) -> Host {
+    lock_released(&pair.dir_b, "B's lock").await;
+    Host::ready(&pair.dir_b, &pair.fakes_b, opts).await
+}

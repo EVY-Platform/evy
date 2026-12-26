@@ -7,6 +7,8 @@ use evy_host::fresh::new_id;
 use evy_host::model::check::ModelTarget;
 use evy_host::runtime::fake::FakeOpen;
 
+use crate::waiting::message;
+
 use super::*;
 use crate::turns::another_model;
 
@@ -75,8 +77,13 @@ async fn no_turn_starts_before_the_checks_session_attached() {
     let schedule = schedule_for(&host, Frequency::Once, now, due);
     host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.leaves_its_run_waiting(&schedule).await;
+    let mine = message(&new_id(), &FX.prompts.greeting);
+    host.send_message(&mine);
+    host.wait_line(&[&mine]).await;
     pi.release_check().unwrap();
-    host.wait_event(is_admission).await;
+    host.echoes_next(&mine).await;
+    // The run came due before EVY was ready, so it is offered.
+    assert_eq!(asked(&mut host).await.subject, schedule.version);
     host.shutdown().await;
 }
 

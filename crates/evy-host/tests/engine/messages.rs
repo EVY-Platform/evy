@@ -246,8 +246,10 @@ async fn a_question_survives_a_restart_and_waits_with_no_time_limit() {
     host.shutdown().await;
     drop(host);
 
+    // It is asked again, in the same place, once EVY is ready.
     let mut host = fixture.ready().await;
-    assert_eq!(host.snap().messages[0], question);
+    let both = host.wait_snap("both questions", |s| s.messages.len() == 2);
+    assert_eq!(both.await.messages[0], question);
     host.send(answer(&question, "run"));
     wait_until("the run I asked for is saved", || {
         host.turn_ids(&schedule.conversation_id).len() == 1

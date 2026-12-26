@@ -917,14 +917,14 @@ sequenceDiagram
   <p>For example, “Every Sunday at 9 am, ask me a geography question” becomes a weekly rule with a prompt, a local start time and an IANA time zone. The zone defaults to the creating host’s zone, so a peer in a different zone still runs it at the intended time.</p>
   <h3>When a prompt is due</h3>
   <p>Rules run once, hourly, daily or weekly by local wall time. Recurring rules skip nonexistent times during a clock change. A one-time request for such a time fails validation. In a repeated hour, hourly rules use both instants and other rules use the first. An occurrence is keyed by schedule ID and UTC due time. An explicit <code>schedule_run</code> adds a unique manual ID.</p>
-  <p>Every second the engine checks the current schedule versions, including paused schedules, and drops obsolete cursors and retries. It waits for the <a href="#election">startup grace period and peer offers</a> before calculating missed occurrences. Only active schedules can run.</p>
-  <p>The earliest <code>open_since_ms</code> among the host and its connected peers separates missed runs from those EVY can dispatch automatically. A gap of more than 60 seconds between ticks resets the local opening time.</p>
+  <p>Every second the engine checks the current schedule versions, including paused schedules, and drops obsolete cursors and retries. It waits until its <a href="#election">connected peers have answered</a> before calculating missed occurrences. Only active schedules can run.</p>
+  <p>Each host separates missed runs from those it can start by itself with one time of its own, <code>able_since_ms</code>: since when it could run schedules. It has none while <code>blocked()</code> holds: a part is broken or being checked, a tool is being updated, the agent is being switched, EVY is closing. It is set when the block ends, and again after a gap of more than 60 seconds between ticks. A task in hand and my waiting messages only delay a run. A peer that was able at the due time does not change this host's answer: it can still run the prompt itself, and its record then closes the question here.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>When the prompt came due</th><th>What happens</th></tr></thead>
       <tbody>
-        <tr><td>While at least one host was open</td><td>The elected host runs the latest outstanding occurrence automatically. If several came due while EVY was busy, claiming the latest marks the older ones <code>Skipped</code> in the same transaction.</td></tr>
-        <tr><td>While all hosts were offline</td><td>EVY asks once per schedule, with a message in its chat that the sidebar marks. <strong>Run it now</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip</strong> skips them all. The message names my other computers that are not connected.</td></tr>
+        <tr><td>Since this host is able</td><td>The elected host runs the latest outstanding occurrence automatically. If several came due while EVY was busy, claiming the latest marks the older ones <code>Skipped</code> in the same transaction.</td></tr>
+        <tr><td>Before that: EVY was closed, asleep or blocked</td><td>If no host ran it, EVY asks once per schedule, with a message in its chat that the sidebar marks. <strong>Run it now</strong> queues the latest missed occurrence and skips earlier ones. <strong>Skip</strong> skips them all. The message names my other computers that are not connected.</td></tr>
         <tr><td>On an explicit request</td><td><code>schedule_run</code> queues a separate <code>Requested</code> event for an active schedule. It leaves the recurring rule unchanged.</td></tr>
       </tbody>
     </table>
@@ -1121,8 +1121,8 @@ sequenceDiagram
   <h3 id="election">Choosing a host for scheduled prompts</h3>
   <p>Schedule revisions and run events travel as ordinary records. Before sending a live <code>Scheduler</code> offer, the writer sends any missing records, including claims it has already saved. An offer stays valid until replaced or disconnected, even if a peer is slow.</p>
   <ol>
-    <li>Each host reports when it opened, its chosen host and an optional rank. To advertise a rank, a host needs an active runtime, a ready model and a free turn. It stays eligible while preparing a scheduled turn, until it claims the run. Shutdown and the drain phase of a switch block new runs.</li>
-    <li>With configured peers, the engine waits five seconds at startup and then requires an offer from every connected peer. A host with no configured peers skips that delay.</li>
+    <li>Each host reports since when it could run schedules, its chosen host and an optional rank. To advertise a rank, a host needs an active runtime, a ready model and a free turn. It stays eligible while preparing a scheduled turn, until it claims the run. Shutdown and the drain phase of a switch block new runs.</li>
+    <li>With configured peers, the engine gives them five seconds to connect each time it becomes able to run schedules. It then requires an offer from every connected peer that acknowledges one made since. A peer sends its records first, so what it ran while this host was blocked is here by then. A host with no configured peers skips that delay.</li>
     <li>Each engine compares eligible hosts by <a href="#host-rank">host rank</a>.</li>
     <li>The winner waits for every connected peer to select it and acknowledge its current offer generation. The engine checks this agreement again just before claiming a run.</li>
   </ol>

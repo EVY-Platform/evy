@@ -26,8 +26,8 @@ impl Core {
         }
     }
 
-    /// Asks `questions` and no others: an open message about anything else is closed.
-    pub(super) fn ask_about_missed(&mut self, questions: Vec<Question>) -> Result<()> {
+    /// Closes every open question about missed runs that is none of `questions`.
+    pub(super) fn keep_missed(&mut self, questions: &[Question]) {
         let asked = |message: &EvyMessage| {
             (questions.iter()).any(|question| question.saying.subject == message.subject)
         };
@@ -38,9 +38,14 @@ impl Core {
         for message in gone {
             self.close_message(message);
         }
+    }
+
+    /// Asks `questions` and no others.
+    pub(super) fn ask_about_missed(&mut self, questions: Vec<Question>) -> Result<()> {
+        self.keep_missed(&questions);
         for Question { since_ms, saying } in questions {
-            // It was asked about these runs before, and closed while my other computers were
-            // still to say what they ran.
+            // It was asked about these runs before, and closed while EVY was blocked or my other
+            // computers were still to say what they ran.
             let earlier = if self.open_message(saying.kind, &saying.subject).is_none() {
                 self.store.message(saying.kind, &saying.subject)?
             } else {
@@ -72,6 +77,10 @@ impl Core {
         let Some(schedule) = (schedules.iter()).find(|s| s.version == message.subject) else {
             return Ok(None);
         };
+        // One connected since it was asked, and can have run it. It is asked again once that one answers.
+        if !self.peers_answered() {
+            return Ok(None);
+        }
         let now = self.clock.now_ms();
         let (missed, _) = self.scheduler.due(&self.store, schedule, now, false)?;
         let question = self.missed_wording().question(schedule, &missed)?;

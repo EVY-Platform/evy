@@ -8,6 +8,9 @@ use evy_host::host_rank::Connectivity;
 
 use super::*;
 
+#[path = "schedules/blocked.rs"]
+mod blocked;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -318,7 +321,7 @@ async fn the_question_is_rewritten_when_the_unreached_computers_change() {
         },
         // The schedules are looked at when the test moves the clock.
         ..Opts::tuned(|o| {
-            o.timing.scheduler.offline_gap = hour;
+            o.timing.scheduler.offline_gap = 3 * hour;
             o.timing.scheduler.tick = hour;
             o.timing.scheduler.peer_startup_grace =
                 Duration::from_millis(FX.scheduling.missed.peer_grace_ms);
@@ -497,7 +500,9 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert_eq!(question.conversation_id, schedule.conversation_id);
     assert!(question.text.starts_with("Many "), "{}", question.text);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    // The switch takes it back while it goes on, and it is then the same question.
     host.switch(RuntimeKind::Hermes).await;
+    assert_eq!(asked(&mut host).await, question);
     host.send(answer(&question, "run"));
     host.send(answer(&question, "run"));
     wait_until("the catch-up run completed", || {
