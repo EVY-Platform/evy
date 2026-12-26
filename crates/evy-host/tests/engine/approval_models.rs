@@ -465,8 +465,8 @@ impl Host {
     }
 
     /// The task in `chat` ended because a check of a step could not be made: every call it `held` is
-    /// refused, the chat says `why` and nothing ran or was saved. `next` starts, and is stopped here;
-    /// it stays in line when the classifier failed for good.
+    /// refused, one notice in the chat says `why`, the reply leaves it to that, and nothing ran or was
+    /// saved. `next` starts, and is stopped here; it stays in line when the classifier failed for good.
     pub(super) async fn ended_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -482,6 +482,14 @@ impl Host {
         let ended = self.finish(chat).await;
         assert_eq!(ended.error.as_deref(), Some(unchecked(why)));
         assert!(!ended.cancelled, "I did not stop it");
+        let by_a_notice = (self.seen.iter()).any(|e| {
+            matches!(e, Event::TurnFailed { conversation_id, said: true, .. }
+                if conversation_id == chat)
+        });
+        assert!(by_a_notice, "the reply says it too");
+        let notices = self.open(chat).await.messages;
+        let texts: Vec<&str> = notices.iter().map(|notice| notice.text.as_str()).collect();
+        assert_eq!(texts, [unchecked(why)]);
         assert!(self.turn_ids(chat).is_empty());
         let dispatched = permission_records(&fixture.dir)
             .operations_in(&FX.rollback.states.interrupted)
