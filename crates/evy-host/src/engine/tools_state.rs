@@ -183,7 +183,7 @@ impl Tools {
     }
 
     /// Every tool was looked at once, so what is there is known.
-    fn looked(&self) -> bool {
+    pub(super) fn looked(&self) -> bool {
         self.entries.iter().all(|entry| entry.looked.is_some())
     }
 

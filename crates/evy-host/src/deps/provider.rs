@@ -108,6 +108,10 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// is not the tool.
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
 
+    /// Where the tool is now, as [`Provider::locate`] says it, from reading alone. An update that
+    /// never ended stays as it is.
+    async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
+
     /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
     /// is what to tell me, and its chain what to log.
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;

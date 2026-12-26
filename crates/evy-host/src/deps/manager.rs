@@ -46,6 +46,15 @@ pub struct ManagedTool {
     provider: Arc<dyn Maintained>,
 }
 
+/// How a tool is looked for.
+#[derive(Clone, Copy)]
+enum LookBy {
+    /// [`Provider::locate`](super::provider::Provider::locate), under the lock of the installs.
+    Recovering,
+    /// [`Provider::observe`](super::provider::Provider::observe).
+    Reading,
+}
+
 /// What a look at a tool found.
 #[derive(Clone, Debug)]
 pub struct Looked {
@@ -178,6 +187,20 @@ impl ToolManager {
     pub async fn look(&self) -> Result<Vec<Looked>> {
         let _held = self.lock.hold(&ProgressSink::discard()).await?;
         Ok(look_at(self.tools.iter()).await)
+    }
+
+    /// Where every tool is now, from reading alone and without waiting for another host. While one
+    /// changes the tools, those that are not found are left out: they may be there in a moment.
+    pub async fn observe(&self) -> Result<Vec<Looked>> {
+        let mut all = Vec::new();
+        for tool in &self.tools {
+            let looked = tool.looked(LookBy::Reading, &all).await;
+            all.push(looked);
+        }
+        if all.iter().any(|looked| looked.program.is_none()) && self.lock.is_held()? {
+            all.retain(|looked| looked.program.is_some());
+        }
+        Ok(all)
     }
 
     /// The latest version of each of [`Self::tools`], or what to tell me when it could not be looked
@@ -339,8 +362,16 @@ impl ManagedTool {
     }
 
     async fn look(&self, there: &[Looked]) -> Looked {
+        self.looked(LookBy::Recovering, there).await
+    }
+
+    async fn looked(&self, by: LookBy, there: &[Looked]) -> Looked {
         let looked = async {
-            let program = self.provider.locate(&self.folders(there)?).await?;
+            let needs = self.folders(there)?;
+            let program = match by {
+                LookBy::Recovering => self.provider.locate(&needs).await?,
+                LookBy::Reading => self.provider.observe(&needs).await?,
+            };
             let way = (program.as_ref()).map(|program| self.provider.update_way(program));
             anyhow::Ok((program, way.transpose()?))
         };

@@ -173,6 +173,10 @@ impl Provider for FakeTool {
         }))
     }
 
+    async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+        self.locate(needs).await
+    }
+
     async fn install(&self, _needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         progress.report("installing it");
         let newest = self.newest().await?;

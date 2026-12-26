@@ -17,7 +17,7 @@ use super::progress::ProgressSink;
 use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved};
 use crate::config::InstallSettings;
 use crate::config::timing::Backoff;
-use crate::disk::try_lock;
+use crate::disk::{is_locked, try_lock};
 
 const MESSAGES_JSON: &str = include_str!("../../../../config/install/messages.json");
 
@@ -179,6 +179,12 @@ impl InstallLock {
         }
     }
 
+    /// Whether a host has it now. A lock that is free is let go at once and none is made, so this
+    /// holds up another host for one of its tries at most.
+    pub(crate) fn is_held(&self) -> anyhow::Result<bool> {
+        is_locked(&self.file)
+    }
+
     /// `progress` says when another host has it first.
     pub(crate) async fn hold(&self, progress: &ProgressSink) -> anyhow::Result<Held> {
         let folder = self.file.parent().context("the lock is in no folder")?;
@@ -326,6 +332,10 @@ mod tests {
     impl Provider for Failing {
         async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
             Ok(self.found.lock().unwrap().clone())
+        }
+
+        async fn observe(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            self.locate(needs).await
         }
 
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {

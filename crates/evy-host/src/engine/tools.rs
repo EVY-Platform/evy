@@ -112,8 +112,10 @@ impl Core {
         op
     }
 
+    /// The first look puts back what an update that never ended left. Any later one only reads.
     fn look_at_tools(&mut self, job: Job, manager: &Arc<ToolManager>) {
         let op = self.begin_tool_job(job, false, false);
+        let first = !self.tools.looked();
         let manager = manager.clone();
         let work = async move {
             let newest = async {
@@ -122,7 +124,14 @@ impl Core {
                     Job::Look | Job::Do(_) => Vec::new(),
                 }
             };
-            let (looked, newest) = tokio::join!(manager.look(), newest);
+            let look = async {
+                if first {
+                    manager.look().await
+                } else {
+                    manager.observe().await
+                }
+            };
+            let (looked, newest) = tokio::join!(look, newest);
             let looked = looked.map_err(|e| format!("{e:#}"));
             TaskMsg::Tools(ToolMsg::Looked { op, looked, newest })
         };
