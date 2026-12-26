@@ -4,19 +4,18 @@
 use evy_contracts::accounts::AccountAction;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::settings::GOOGLE;
 
 /// The calendar Google calls the account's own.
-pub(crate) const PRIMARY: &str = "primary";
+pub(super) const PRIMARY: &str = "primary";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Call {
     Accounts,
-    Connect,
     EmailSearch(Search),
     EmailRead(Item),
     EmailDraft(Letter),
@@ -82,25 +81,19 @@ pub(crate) struct Item {
 pub(crate) struct Letter {
     pub account: String,
     pub to: Vec<String>,
-    pub cc: Option<Vec<String>>,
-    pub bcc: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "list")]
+    pub cc: Vec<String>,
+    #[serde(default, deserialize_with = "list")]
+    pub bcc: Vec<String>,
     pub subject: String,
     pub body: String,
     pub reply_to: Option<String>,
 }
 
 impl Letter {
-    pub(crate) fn cc(&self) -> &[String] {
-        self.cc.as_deref().unwrap_or_default()
-    }
-
-    pub(crate) fn bcc(&self) -> &[String] {
-        self.bcc.as_deref().unwrap_or_default()
-    }
-
     /// Everyone who gets it, blind copies included.
     pub(crate) fn recipients(&self) -> Vec<&str> {
-        (self.to.iter().chain(self.cc()).chain(self.bcc()))
+        (self.to.iter().chain(&self.cc).chain(&self.bcc))
             .map(String::as_str)
             .collect()
     }
@@ -111,18 +104,10 @@ impl Letter {
 pub(crate) struct Labels {
     pub account: String,
     pub ids: Vec<String>,
-    pub add: Option<Vec<String>>,
-    pub remove: Option<Vec<String>>,
-}
-
-impl Labels {
-    pub(crate) fn add(&self) -> &[String] {
-        self.add.as_deref().unwrap_or_default()
-    }
-
-    pub(crate) fn remove(&self) -> &[String] {
-        self.remove.as_deref().unwrap_or_default()
-    }
+    #[serde(default, deserialize_with = "list")]
+    pub add: Vec<String>,
+    #[serde(default, deserialize_with = "list")]
+    pub remove: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -153,13 +138,8 @@ pub(crate) struct NewEvent {
     pub end: String,
     pub location: Option<String>,
     pub description: Option<String>,
-    pub guests: Option<Vec<String>>,
-}
-
-impl NewEvent {
-    pub(crate) fn guests(&self) -> &[String] {
-        self.guests.as_deref().unwrap_or_default()
-    }
+    #[serde(default, deserialize_with = "list")]
+    pub guests: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -239,7 +219,8 @@ impl Call {
     pub(crate) fn parse(action: AccountAction, arguments: &Value) -> Option<Call> {
         let call = match action {
             AccountAction::Accounts => Call::Accounts,
-            AccountAction::Connect => Call::Connect,
+            // The engine opens Google's page itself.
+            AccountAction::Connect => return None,
             AccountAction::EmailSearch => Call::EmailSearch(read(arguments)?),
             AccountAction::EmailRead => Call::EmailRead(read(arguments)?),
             AccountAction::EmailDraft => Call::EmailDraft(read(arguments)?),
@@ -266,7 +247,7 @@ impl Call {
     /// `None` for a call that is about no account's data.
     pub(crate) fn holder(&self) -> Option<Holder<'_>> {
         let account = match self {
-            Call::Accounts | Call::Connect | Call::NotesAppAccounts => return None,
+            Call::Accounts | Call::NotesAppAccounts => return None,
             Call::NotesAppFind(call) => return Some(Holder::NotesApp(&call.notes_account)),
             Call::NotesAppRead(call) => return Some(Holder::NotesApp(&call.notes_account)),
             Call::NotesCreate(call) => return Some(Holder::NotesApp(&call.notes_account)),
@@ -300,14 +281,14 @@ impl Call {
                     (GOOGLE.kept_labels.iter().chain([&GOOGLE.notes_label]))
                         .any(|kept| kept.eq_ignore_ascii_case(label.trim()))
                 };
-                let mut labels = call.add().iter().chain(call.remove()).peekable();
+                let mut labels = call.add.iter().chain(&call.remove).peekable();
                 some_ids(&call.ids) && labels.peek().is_some() && !labels.any(kept)
             }
             Call::EmailTrash(call) => some_ids(&call.ids),
             Call::CalendarEvents(call) => ([&call.from, &call.to].into_iter())
                 .all(|time| matches!(When::parse(time), Some(When::At(_)))),
             Call::CalendarCreate(call) => {
-                let guests: Vec<&str> = call.guests().iter().map(String::as_str).collect();
+                let guests: Vec<&str> = call.guests.iter().map(String::as_str).collect();
                 bare(&guests) && span(&call.start, &call.end)
             }
             Call::CalendarUpdate(call) => match (&call.start, &call.end) {
@@ -320,6 +301,11 @@ impl Call {
             _ => true,
         }
     }
+}
+
+/// A list the model may also leave out or give as `null`.
+fn list<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::deserialize(from)?.unwrap_or_default())
 }
 
 fn read<T: DeserializeOwned>(arguments: &Value) -> Option<T> {
@@ -366,7 +352,8 @@ impl When {
     }
 }
 
-/// Whether `end` comes after `start`, in the same form.
+/// Whether `end` fits `start`, in the same form. An all-day event ends the day after its last day, and
+/// a timed one may end as it starts.
 fn span(start: &str, end: &str) -> bool {
     match (When::parse(start), When::parse(end)) {
         (Some(When::Day(start)), Some(When::Day(end))) => start < end,

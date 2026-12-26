@@ -10,32 +10,24 @@ use html5ever::tokenizer::{
 use serde_json::Value;
 
 use super::call::Letter;
-
-/// The email a reply answers: its own id and those of the emails before it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Answered {
-    pub message_id: String,
-    pub references: String,
-}
+use super::http::text;
 
 /// `letter` from `from`, encoded as Gmail takes it. Its addresses and subject were checked to be free
-/// of line breaks as they were read.
-pub(super) fn compose(from: &str, letter: &Letter, answered: Option<&Answered>) -> String {
+/// of line breaks as they were read. A reply points at the email whose top part is `answered`.
+pub(super) fn compose(from: &str, letter: &Letter, answered: Option<&Value>) -> String {
     let mut lines = vec![format!("From: {from}")];
-    for (header, addresses) in [
-        ("To", &letter.to[..]),
-        ("Cc", letter.cc()),
-        ("Bcc", letter.bcc()),
-    ] {
+    for (header, addresses) in [("To", &letter.to), ("Cc", &letter.cc), ("Bcc", &letter.bcc)] {
         if !addresses.is_empty() {
             lines.push(format!("{header}: {}", addresses.join(",\r\n ")));
         }
     }
     lines.push(format!("Subject: {}", header_text(&letter.subject)));
-    if let Some(answered) = answered {
-        lines.push(format!("In-Reply-To: {}", answered.message_id));
-        let before = answered.references.split_whitespace();
-        let all: Vec<&str> = before.chain([answered.message_id.as_str()]).collect();
+    let answered = answered.map(|top| (top, header(top, "Message-ID").trim()));
+    // Without an id of its own nothing can point at it.
+    if let Some((top, id)) = answered.filter(|(_, id)| !id.is_empty()) {
+        lines.push(format!("In-Reply-To: {id}"));
+        let before = header(top, "References").split_whitespace();
+        let all: Vec<&str> = before.chain([id]).collect();
         lines.push(format!("References: {}", all.join("\r\n ")));
     }
     lines.extend(
@@ -102,12 +94,12 @@ impl Content {
     /// The text of `part`. The names of its files are kept, and whether Gmail left a text out, as it
     /// does with a very long one, or gave one that cannot be decoded.
     fn read(&mut self, part: &Value) -> String {
-        let name = part["filename"].as_str().unwrap_or_default();
+        let name = text(part, "filename");
         if !name.is_empty() {
             self.attachments.push(name.to_owned());
             return String::new();
         }
-        let kind = part["mimeType"].as_str().unwrap_or_default();
+        let kind = text(part, "mimeType");
         let inner = part["parts"].as_array().into_iter().flatten();
         let mut texts: Vec<(bool, String)> = inner
             .map(|part| (part["mimeType"] == "text/plain", self.read(part)))
@@ -231,20 +223,14 @@ fn new_line(out: &mut String, empty: bool) {
     }
 }
 
+/// Adds `text`, with one space for each white space in it.
 fn push_words(out: &mut String, text: &str) {
-    if text.starts_with(char::is_whitespace) && !out.ends_with(char::is_whitespace) {
-        out.push(' ');
-    }
-    let mut words = text.split_whitespace().peekable();
-    let any = words.peek().is_some();
-    while let Some(word) = words.next() {
-        out.push_str(word);
-        if words.peek().is_some() {
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.ends_with(char::is_whitespace) {
             out.push(' ');
         }
-    }
-    if any && text.ends_with(char::is_whitespace) {
-        out.push(' ');
     }
 }
 

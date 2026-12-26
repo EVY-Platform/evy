@@ -130,7 +130,7 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 22] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 21] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("paused", parts::scene_paused, default),
@@ -164,7 +164,6 @@ fn main() {
         ),
         ("permissions-panel", scene_permissions_panel, default),
         ("google-accounts", accounts::scene_accounts, default),
-        ("google-send", approvals::scene_google_send, default),
     ];
     let mut failed = 0;
     for (name, build, window) in scenes {

@@ -63,7 +63,6 @@ enum Whose {
     Someone,
 }
 
-/// Whose address `target` gives, for an operation in an account.
 fn whose(op: &Operation, target: &str) -> Option<Whose> {
     let account = op.account()?;
     addresses(target).next()?;

@@ -111,7 +111,7 @@ impl Host {
         .await;
     }
 
-    async fn go_on_with(&mut self, model: &Model, chat: &str) -> Hook {
+    pub(super) async fn go_on_with(&mut self, model: &Model, chat: &str) -> Hook {
         model.works();
         self.goes_on(chat).await;
         self.hook(self.snap().runtime.session_id.expect("a native session"))

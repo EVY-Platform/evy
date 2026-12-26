@@ -23,7 +23,7 @@ use gpui_kit::component::{
 
 use crate::format::{ago, capitalized, escape_controls};
 use crate::panel;
-use crate::settings::{AppAction, DesktopSettings, current};
+use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
 
 #[derive(Debug)]
 pub struct ToolsPanel {
@@ -153,15 +153,8 @@ impl ToolsPanel {
         let part = |part: &str| format!("tool-{}-{part}", tool.tool);
         let version =
             (tool.version.as_deref()).map(|version| fill(&texts.version, &[("version", version)]));
-        v_flex()
-            .id(SharedString::from(format!("tool-{}", tool.tool)))
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
+        let id = SharedString::from(format!("tool-{}", tool.tool));
+        section(t, v_flex().id(id).test_support())
             .child(
                 h_flex()
                     .gap(t.spacing.md)
@@ -307,6 +300,17 @@ impl ToolsPanel {
             .child(cancel)
             .into_any_element()
     }
+}
+
+/// The space and the line around the accounts, and around each tool.
+fn section<E: Styled>(t: &ThemeSettings, around: E) -> E {
+    around
+        .px(t.spacing.xl)
+        .py(t.spacing.lg)
+        .gap(t.spacing.xs)
+        .line_height(t.line_heights.small)
+        .border_b(t.border_width)
+        .border_color(t.palette.border)
 }
 
 /// A line of text. Steps and failures may hold what an installer printed.

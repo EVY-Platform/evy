@@ -204,7 +204,6 @@ pub(super) struct Detail {
 }
 
 impl Detail {
-    /// Of the allowed operation `op`, a call of `tool`.
     pub(super) fn of(tool: String, op: Operation, target: Option<facts::Target>) -> Detail {
         Detail {
             tool,

@@ -138,7 +138,7 @@ pub(crate) struct Limits {
     /// The largest answer EVY reads from Google.
     pub response_bytes: usize,
     pub notes_found: usize,
-    /// How many emails, notes and events EVY remembers it listed.
+    /// How many emails, notes, calendars and events EVY remembers it listed.
     pub listed: usize,
     /// What EVY repeats of an error Google gives.
     pub error_bytes: usize,

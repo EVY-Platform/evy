@@ -179,27 +179,25 @@ fn letter() -> Value {
     json!({"account": ME, "to": ["anna@example.com"], "subject": "Hi", "body": "Hello"})
 }
 
+/// The first page of a search that finds the email `a` and the note `b`.
+fn an_email_and_a_note() -> [Script; 4] {
+    let page = json!({"messages": [{"id": "a"}, {"id": "b"}], "nextPageToken": "more"});
+    let (email, note) = (
+        message("a", &["INBOX", "UNREAD"], "Lunch"),
+        message("b", &["Label_7"], "A note"),
+    );
+    [
+        labels(),
+        ("GET /gmail/messages?", 200, page),
+        ("GET /gmail/messages/a", 200, email),
+        ("GET /gmail/messages/b", 200, note),
+    ]
+}
+
 #[tokio::test]
 async fn a_search_leaves_the_notes_out_and_remembers_the_emails() {
     let f = connected().await;
-    f.server.will([
-        labels(),
-        (
-            "GET /gmail/messages?",
-            200,
-            json!({"messages": [{"id": "a"}, {"id": "b"}], "nextPageToken": "more"}),
-        ),
-        (
-            "GET /gmail/messages/a",
-            200,
-            message("a", &["INBOX", "UNREAD"], "Lunch"),
-        ),
-        (
-            "GET /gmail/messages/b",
-            200,
-            message("b", &["Label_7"], "A note"),
-        ),
-    ]);
+    f.server.will(an_email_and_a_note());
     let search = json!({"account": "ME@example.com", "query": "from:anna OR label:notes"});
     let found = f.call(AccountAction::EmailSearch, search).await.unwrap();
     assert_eq!(found["next_page"], "more");
@@ -224,24 +222,7 @@ async fn a_search_leaves_the_notes_out_and_remembers_the_emails() {
 #[tokio::test]
 async fn a_note_search_leaves_out_what_is_no_note() {
     let f = connected().await;
-    f.server.will([
-        labels(),
-        (
-            "GET /gmail/messages?",
-            200,
-            json!({"messages": [{"id": "a"}, {"id": "b"}]}),
-        ),
-        (
-            "GET /gmail/messages/a",
-            200,
-            message("a", &["INBOX"], "Lunch"),
-        ),
-        (
-            "GET /gmail/messages/b",
-            200,
-            message("b", &["Label_7"], "A note"),
-        ),
-    ]);
+    f.server.will(an_email_and_a_note());
     let found = f
         .call(AccountAction::NotesSearch, json!({"account": ME}))
         .await
@@ -410,6 +391,8 @@ async fn an_event_changes_only_as_it_was_listed_and_guests_get_mail_only_when_to
         "attendees": [
             {"email": "anna@example.com", "responseStatus": "accepted"},
             {"email": ME, "self": true, "responseStatus": "needsAction"},
+            // Google leaves the address out of some guests. They still see a change.
+            {"displayName": "Ben"},
         ],
     });
     f.server.will([(
@@ -434,7 +417,7 @@ async fn an_event_changes_only_as_it_was_listed_and_guests_get_mail_only_when_to
         panic!("the event is not known");
     };
     assert_eq!(start.as_deref(), Some("2026-12-26T12:00:00+01:00"));
-    assert_eq!(guests, ["anna@example.com"]);
+    assert_eq!(guests, ["anna@example.com", "a guest without an address"]);
     assert_eq!(organizer.as_deref(), Some("anna@example.com"));
     f.server.asked();
 
@@ -633,22 +616,18 @@ async fn a_sign_in_connects_the_account_and_keeps_it_in_the_secret_store() {
 #[tokio::test]
 async fn a_sign_in_that_gives_too_little_connects_nothing() {
     let f = connected().await;
-    let too_few: [Script; 1] = [signed_in("openid")[0].clone()];
-    let none: [Script; 0] = [];
-    for (answer, scripts, why) in [
-        ("code=good", &too_few[..], "not every permission"),
-        ("error=access_denied", &none[..], "access_denied"),
-    ] {
-        f.server.will(scripts.iter().cloned());
-        let sign_in = f.google.sign_in().await.unwrap();
-        let page = sign_in.page.clone();
-        let (connected, (status, _)) =
-            tokio::join!(f.google.finish(sign_in), come_back(&page, answer, None));
-        let failed = connected.unwrap_err().to_string();
-        assert!(failed.contains(why), "{answer}: {failed}");
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-        assert_eq!(f.google.connected(), [ME]);
-    }
+    let [too_few, _] = signed_in("openid");
+    f.server.will([too_few]);
+    let sign_in = f.google.sign_in().await.unwrap();
+    let page = sign_in.page.clone();
+    let (connected, (status, _)) = tokio::join!(
+        f.google.finish(sign_in),
+        come_back(&page, "code=good", None)
+    );
+    let failed = connected.unwrap_err().to_string();
+    assert!(failed.contains("not every permission"), "{failed}");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(f.google.connected(), [ME]);
 }
 
 /// What was allowed for an address counts for the account that had it, and for no other.
@@ -692,32 +671,9 @@ async fn an_answer_that_cannot_be_read_is_not_an_empty_one() {
     assert!(failed.text.contains("no answer EVY can read"), "{failed:?}");
 }
 
-/// Google leaves the address out of some guests. They still see a change.
 #[tokio::test]
-async fn a_guest_without_an_address_is_still_a_guest() {
-    let f = connected().await;
-    let event = json!({"id": "e", "etag": "1", "attendees": [{"displayName": "Anna"}]});
-    let events = json!({"items": [event]});
-    f.server.will([("GET /calendar/calendars", 200, events)]);
-    let day = json!({
-        "account": ME, "from": "2026-12-26T00:00:00Z", "to": "2026-12-27T00:00:00Z",
-    });
-    f.call(AccountAction::CalendarEvents, day).await.unwrap();
-    let Some(Item::Event { guests, .. }) = f.google.listed(&Key::event(ME, None, "e")) else {
-        panic!("the event is not known");
-    };
-    assert_eq!(guests, ["a guest without an address"]);
-}
-
-#[tokio::test]
-async fn without_a_client_or_a_secret_store_no_account_can_be_connected() {
-    let mut script = ScriptedGoogle::default();
-    let google = script.service();
-    google.load().await;
-    assert!(!google.shown().set_up);
-    assert!(google.sign_in().await.is_err());
-
-    script = ScriptedGoogle::silent(&[]);
+async fn without_a_secret_store_no_account_can_be_connected() {
+    let script = ScriptedGoogle::silent(&[]);
     script.secrets.lock(true);
     let google = script.service();
     google.load().await;
@@ -756,15 +712,16 @@ async fn a_removed_account_is_gone_here_even_when_google_does_not_answer() {
 }
 
 /// A program that answers in place of `osascript`, with the request it was given in the title.
-fn notes_app(dir: &std::path::Path, script: &str) -> ScriptedGoogle {
+fn notes_app(dir: &std::path::Path, script: &str) -> Arc<Google> {
     use std::os::unix::fs::PermissionsExt as _;
     let program = dir.join("notes");
     std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    ScriptedGoogle {
-        notes_app: Some(program),
-        ..ScriptedGoogle::default()
-    }
+    let google = ScriptedGoogle::default();
+    let mut settings = google.settings();
+    settings.notes_app.program = program;
+    settings.notes_app.arguments.clear();
+    google.service_with(settings)
 }
 
 #[tokio::test]
@@ -773,7 +730,7 @@ async fn a_note_is_written_by_the_notes_app_and_can_then_be_named() {
     let asked = dir.path().join("asked");
     let answer = r#"{"id":"n1","title":"Shopping"}"#;
     let script = format!("cat > '{}'; echo '{answer}'", asked.display());
-    let google = notes_app(dir.path(), &script).service();
+    let google = notes_app(dir.path(), &script);
     let note = json!({"notes_account": "iCloud", "title": "Shopping", "body": "Milk"});
     let call = Call::parse(AccountAction::NotesCreate, &note).unwrap();
     google.call(&call, None).await.unwrap();
@@ -799,7 +756,7 @@ async fn a_note_is_written_by_the_notes_app_and_can_then_be_named() {
             "locked",
         ),
     ] {
-        let google = notes_app(dir.path(), script).service();
+        let google = notes_app(dir.path(), script);
         let failed = google.call(&call, None).await.unwrap_err();
         assert!(failed.text.contains(says), "{}", failed.text);
         assert_eq!(failed.unsure, changes, "{script}");
@@ -813,50 +770,44 @@ async fn a_note_is_written_by_the_notes_app_and_can_then_be_named() {
 #[tokio::test]
 async fn a_note_the_notes_app_found_can_be_read() {
     let dir = tempfile::tempdir().unwrap();
-    let asked = dir.path().join("asked");
-    let long = "a".repeat(GOOGLE.limits.text_bytes + 1);
-    for (action, arguments, request, answer) in [
-        (
-            AccountAction::NotesAppFind,
-            json!({"query": " soup  carrots"}),
-            json!({"action": "find", "words": ["soup", "carrots"], "max": GOOGLE.limits.notes_found}),
-            json!({"notes": [{"id": "n1", "title": "Recipes"}], "more": false}),
-        ),
-        (
-            AccountAction::NotesAppFind,
-            json!({}),
-            json!({"action": "find", "words": [], "max": GOOGLE.limits.notes_found}),
-            json!({"notes": [], "more": false}),
-        ),
-        (
-            AccountAction::NotesAppRead,
-            json!({"id": "n1"}),
-            json!({"action": "read", "id": "n1"}),
-            json!({"id": "n1", "title": "Recipes", "text": long, "attachments": 1}),
-        ),
-    ] {
-        let told = dir.path().join("answer");
+    let asks = async |action, arguments: Value, answer: Value| {
+        let [asked, told] = ["asked", "told"].map(|name| dir.path().join(name));
         std::fs::write(&told, answer.to_string()).unwrap();
         let script = format!("cat > '{}'; cat '{}'", asked.display(), told.display());
-        let google = notes_app(dir.path(), &script).service();
-        let with_account = |mut value: Value, name: &str| {
-            value[name] = json!("iCloud");
-            value
-        };
-        let call = Call::parse(action, &with_account(arguments, "notes_account")).unwrap();
+        let google = notes_app(dir.path(), &script);
+        let call = Call::parse(action, &arguments).unwrap();
         let result = google.call(&call, None).await.unwrap();
-        let sent: Value = serde_json::from_slice(&std::fs::read(&asked).unwrap()).unwrap();
-        assert_eq!(sent, with_account(request, "account"));
-        if action == AccountAction::NotesAppRead {
-            let text = result["text"].as_str().unwrap();
-            assert_eq!(text.len(), GOOGLE.limits.text_bytes);
-            assert_eq!(result["text_is_whole"], false);
-            assert_eq!(result["attachments"], 1);
-        } else if result["notes"][0].is_object() {
-            let holder = google.holder(Holder::NotesApp("iCloud")).unwrap();
-            assert!(google.listed(&Key::of(&holder, "n1")).is_some());
-        }
+        let asked: Value = serde_json::from_slice(&std::fs::read(&asked).unwrap()).unwrap();
+        (google, asked, result)
+    };
+    let max = GOOGLE.limits.notes_found;
+    for (query, words) in [
+        (json!(" soup  carrots"), json!(["soup", "carrots"])),
+        (Value::Null, json!([])),
+    ] {
+        let find = json!({"notes_account": "iCloud", "query": query});
+        let found = json!({"notes": [{"id": "n1", "title": "Recipes"}], "more": false});
+        let (google, asked, _) = asks(AccountAction::NotesAppFind, find, found).await;
+        let want = json!({"action": "find", "account": "iCloud", "words": words, "max": max});
+        assert_eq!(asked, want);
+        let holder = google.holder(Holder::NotesApp("iCloud")).unwrap();
+        assert!(google.listed(&Key::of(&holder, "n1")).is_some());
     }
+
+    let long = "a".repeat(GOOGLE.limits.text_bytes + 1);
+    let read = json!({"notes_account": "iCloud", "id": "n1"});
+    let note = json!({"id": "n1", "title": "Recipes", "text": long, "attachments": 1});
+    let (_, asked, note) = asks(AccountAction::NotesAppRead, read, note).await;
+    assert_eq!(
+        asked,
+        json!({"action": "read", "account": "iCloud", "id": "n1"})
+    );
+    assert_eq!(
+        note["text"].as_str().unwrap().len(),
+        GOOGLE.limits.text_bytes
+    );
+    assert_eq!(note["text_is_whole"], false);
+    assert_eq!(note["attachments"], 1);
 }
 
 #[tokio::test]

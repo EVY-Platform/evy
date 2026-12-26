@@ -242,13 +242,12 @@ pub(crate) struct Resource {
     /// never one.
     pub names: Vec<String>,
     /// For what is in an account.
-    #[serde(default)]
+    #[serde(skip)]
     pub beside: Beside,
 }
 
 /// What tells a request about one of my accounts, or one service of it, from a request about another.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Beside {
     /// The addresses of my other accounts.
     pub accounts: Vec<String>,

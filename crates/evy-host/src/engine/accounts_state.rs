@@ -1,5 +1,5 @@
-//! What the engine keeps of my accounts: the service, the sign-in whose page is open and what the app is
-//! told of both.
+//! What the engine keeps of my accounts: the service, the sign-in under way and what the app is told of
+//! both.
 
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ pub(super) struct Accounts {
     pub failure: Option<String>,
 }
 
-/// The sign-in whose page is open.
+/// The sign-in under way.
 pub(super) struct SigningIn {
     pub op: u64,
     /// Where to say how it ended, when it was asked for in a chat.

@@ -24,7 +24,6 @@ use crate::tools::ToolRequest;
 use crate::tools::google::call::Call;
 use crate::tools::google::{Connected, Failure};
 
-/// The subject of what EVY says about accounts.
 const SUBJECT: &str = "accounts";
 
 /// An allowed check that a call used up. One of EVY's own tools has none.
@@ -122,8 +121,7 @@ impl Core {
                 Err(why) => self.accounts.failure = Some(why),
             },
             AccountsMsg::Unsure { key } => {
-                let calls = self.launched.iter_mut().flat_map(|l| l.calls.iter_mut());
-                for allowed in calls
+                for allowed in (self.calls())
                     .filter(|c| c.key == key)
                     .filter_map(|c| c.allowed.as_mut())
                 {

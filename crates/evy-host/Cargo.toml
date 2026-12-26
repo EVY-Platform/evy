@@ -25,7 +25,7 @@ futures.workspace = true
 iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
 libc.workspace = true
-reqwest = { workspace = true, features = ["form", "query"] }
+reqwest = { workspace = true, features = ["form"] }
 rusqlite.workspace = true
 rustix.workspace = true
 serde.workspace = true

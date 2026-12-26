@@ -31,7 +31,7 @@ pub struct AccountTool {
     pub action: AccountAction,
     /// It drives an app that only a Mac has, so no other computer lists it.
     #[serde(default)]
-    pub mac_only: bool,
+    mac_only: bool,
     pub input_schema: serde_json::Value,
 }
 
@@ -79,7 +79,7 @@ pub struct GoogleAccounts {
     /// This copy of EVY has a Google client, so an account can be connected.
     pub set_up: bool,
     pub accounts: Vec<GoogleAccount>,
-    /// Google's page is open.
+    /// A sign-in is under way.
     pub signing_in: bool,
     /// Why the last sign-in or removal failed, or why the sign-ins cannot be read.
     pub failure: Option<String>,

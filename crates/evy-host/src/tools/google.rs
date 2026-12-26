@@ -1,6 +1,6 @@
 //! The owner's Google accounts, for the account tools of EVY's MCP server: signing in, keeping the
 //! sign-ins in the system's secret store, and Gmail and Google Calendar over their REST APIs. Apple's
-//! notes are read from Gmail and written through the Notes app.
+//! notes are read from Gmail and from the Notes app, and written through the app.
 //!
 //! Nothing here decides whether a call may run: the engine passes on only a call it allowed.
 
@@ -16,7 +16,7 @@ mod notes;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod scripts;
 pub(crate) mod settings;
-pub(crate) mod sign_in;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 
@@ -32,11 +32,12 @@ use tokio::time::Instant;
 use self::account::{Account, Kept, Token};
 use self::call::{Call, Holder};
 pub(crate) use self::http::Failure;
-use self::http::{Body, Request, accepted, send};
+use self::http::{Request, accepted, send};
 use self::keychain::Secrets;
 use self::listed::{Item, Key, Listed};
 use self::settings::{GOOGLE, GoogleSettings};
-use self::sign_in::SignIn;
+use self::sign_in::{Code, SignIn};
+use crate::channel;
 use crate::text::head;
 
 /// An account that a sign-in connected.
@@ -54,6 +55,16 @@ enum Store {
     Read(Vec<Account>),
     /// Why it cannot be used.
     Failed(String),
+}
+
+impl Store {
+    /// None until they are read.
+    fn accounts(&self) -> &[Account] {
+        match self {
+            Store::Read(accounts) => accounts,
+            Store::Reading | Store::Failed(_) => &[],
+        }
+    }
 }
 
 struct State {
@@ -131,18 +142,15 @@ impl Google {
     /// What the app shows. The engine fills in the rest.
     pub(crate) fn shown(&self) -> GoogleAccounts {
         let state = self.state();
-        let (accounts, failure) = match &state.store {
-            Store::Reading => (Vec::new(), None),
-            Store::Read(accounts) => (
-                (accounts.iter())
-                    .map(|account| GoogleAccount {
-                        email: account.email.clone(),
-                        signed_out: matches!(state.tokens.get(&account.id), Some(None)),
-                    })
-                    .collect(),
-                None,
-            ),
-            Store::Failed(why) => (Vec::new(), Some(why.clone())),
+        let accounts = (state.store.accounts().iter())
+            .map(|account| GoogleAccount {
+                email: account.email.clone(),
+                signed_out: matches!(state.tokens.get(&account.id), Some(None)),
+            })
+            .collect();
+        let failure = match &state.store {
+            Store::Failed(why) => Some(why.clone()),
+            Store::Reading | Store::Read(_) => None,
         };
         GoogleAccounts {
             set_up: self.settings.client.is_some(),
@@ -152,21 +160,18 @@ impl Google {
         }
     }
 
-    /// The addresses of the connected accounts.
     pub(crate) fn connected(&self) -> Vec<String> {
-        match &self.state().store {
-            Store::Read(accounts) => accounts.iter().map(|a| a.email.clone()).collect(),
-            _ => Vec::new(),
-        }
+        let state = self.state();
+        (state.store.accounts().iter())
+            .map(|account| account.email.clone())
+            .collect()
     }
 
     fn account(&self, address: &str) -> Option<Account> {
-        match &self.state().store {
-            Store::Read(accounts) => (accounts.iter())
-                .find(|account| account.email.eq_ignore_ascii_case(address.trim()))
-                .cloned(),
-            _ => None,
-        }
+        let state = self.state();
+        (state.store.accounts().iter())
+            .find(|account| account.email.eq_ignore_ascii_case(address.trim()))
+            .cloned()
     }
 
     /// What a saved permission is about: the address of a connected account as Google writes it, or the
@@ -206,40 +211,48 @@ impl Google {
         SignIn::start(&self.settings, client).await
     }
 
-    /// Waits until `sign_in` ended, and keeps its account.
-    pub(crate) async fn finish(&self, sign_in: SignIn) -> Result<Connected> {
-        let keep = |account: Account, token: Token| async move {
-            let (id, email) = (account.id.clone(), account.email.clone());
-            let mut new = true;
-            self.change(|accounts| {
-                new = !(accounts.iter()).any(|kept| kept.email == email && kept.id == id);
+    /// Waits until `sign_in` ended, and keeps its account before the browser says that it is connected.
+    pub(crate) async fn finish(&self, mut sign_in: SignIn) -> Result<Connected> {
+        let Code { code, done } = sign_in.wait(self.settings.timing.sign_in).await?;
+        let connected = self.keep(&sign_in, code).await;
+        channel::answer(done, connected.is_ok());
+        connected
+    }
+
+    async fn keep(&self, sign_in: &SignIn, code: Result<String, String>) -> Result<Connected> {
+        let code =
+            code.map_err(|why| anyhow::anyhow!("Google did not connect the account: {why}"))?;
+        let (account, token) = sign_in.exchange(&self.http, &self.settings, code).await?;
+        let (id, email) = (account.id.clone(), account.email.clone());
+        let new = self
+            .change(|accounts| {
+                let new = !(accounts.iter()).any(|kept| kept.email == email && kept.id == id);
                 accounts.retain(|kept| kept.id != id && kept.email != email);
                 accounts.push(account);
+                new
             })
             .await?;
-            let mut state = self.state();
-            state.tokens.insert(id, Some(token));
-            if new {
-                state.listed.forget(&email);
-            }
-            Ok(Connected { email, new })
-        };
-        sign_in.finish(&self.http, &self.settings, keep).await
+        let mut state = self.state();
+        state.tokens.insert(id, Some(token));
+        if new {
+            state.listed.forget(&email);
+        }
+        Ok(Connected { email, new })
     }
 
     /// Changes what the secret store keeps, and then what EVY uses.
-    async fn change(&self, change: impl FnOnce(&mut Vec<Account>)) -> Result<()> {
+    async fn change<T>(&self, change: impl FnOnce(&mut Vec<Account>) -> T) -> Result<T> {
         let _saving = self.saving.lock().await;
         let mut accounts = match &self.state().store {
             Store::Read(accounts) => accounts.clone(),
             Store::Reading => anyhow::bail!("EVY is still reading its Google sign-ins"),
             Store::Failed(why) => anyhow::bail!("{why}"),
         };
-        change(&mut accounts);
+        let changed = change(&mut accounts);
         let kept = Kept { accounts };
         self.secrets.write(serde_json::to_vec(&kept)?).await?;
         self.state().store = Store::Read(kept.accounts);
-        Ok(())
+        Ok(changed)
     }
 
     /// Forgets the account, and then has Google end the sign-in. `Err`: EVY still has it. The answer is
@@ -255,11 +268,10 @@ impl Google {
             state.tokens.remove(&account.id);
             state.listed.forget(&account.email);
         }
-        let mut revoke = Request::new(
-            reqwest::Method::POST,
+        let revoke = Request::form(
             self.settings.endpoints.revoke.clone(),
+            vec![("token", account.refresh_token)],
         );
-        revoke.body = Body::Form(vec![("token", account.refresh_token)]);
         let deadline = Instant::now() + self.settings.timing.request;
         let answer = send(&self.http, &revoke, None, deadline).await;
         Ok(answer.is_ok_and(|(status, _)| status.is_success()))
@@ -268,48 +280,46 @@ impl Google {
     /// Does what `call` says, to the `version` of the event it was allowed for. The engine asks for the
     /// sign-in itself.
     pub(crate) async fn call(&self, call: &Call, version: Option<&str>) -> Result<Value, Failure> {
-        let Some(Holder::Google(account)) = call.holder() else {
-            return self.without_account(call).await;
-        };
-        let account = (self.account(account))
-            .ok_or_else(|| Failure::new("This account is not connected to EVY."))?;
-        let session = Session {
-            google: self,
-            account,
-            version,
-            deadline: Instant::now() + self.settings.timing.request,
-        };
+        let on = |account: &str| self.session(account, version);
         match call {
-            Call::EmailSearch(call) => session.email_search(call).await,
-            Call::EmailRead(call) => session.email_read(call).await,
-            Call::EmailDraft(letter) => session.email_draft(letter).await,
-            Call::EmailSend(letter) => session.email_send(letter).await,
-            Call::EmailOrganize(call) => session.email_organize(call).await,
-            Call::EmailTrash(call) => session.email_trash(call).await,
-            Call::CalendarList(_) => session.calendar_list().await,
-            Call::CalendarEvents(call) => session.calendar_events(call).await,
-            Call::CalendarCreate(call) => session.calendar_create(call).await,
-            Call::CalendarUpdate(call) => session.calendar_update(call).await,
-            Call::CalendarDelete(call) => session.calendar_delete(call).await,
-            Call::CalendarRespond(call) => session.calendar_respond(call).await,
-            Call::NotesSearch(call) => session.notes_search(call).await,
-            Call::NotesRead(call) => session.notes_read(call).await,
-            _ => Err(Failure::new("This tool needs no account.")),
-        }
-    }
-
-    async fn without_account(&self, call: &Call) -> Result<Value, Failure> {
-        match call {
+            Call::Accounts => self.list_accounts(),
             Call::NotesAppAccounts => self.notes_app_accounts().await,
+            Call::EmailSearch(call) => on(&call.account)?.email_search(call).await,
+            Call::EmailRead(call) => on(&call.account)?.email_read(call).await,
+            Call::EmailDraft(call) => on(&call.account)?.email_draft(call).await,
+            Call::EmailSend(call) => on(&call.account)?.email_send(call).await,
+            Call::EmailOrganize(call) => on(&call.account)?.email_organize(call).await,
+            Call::EmailTrash(call) => on(&call.account)?.email_trash(call).await,
+            Call::CalendarList(call) => on(&call.account)?.calendar_list().await,
+            Call::CalendarEvents(call) => on(&call.account)?.calendar_events(call).await,
+            Call::CalendarCreate(call) => on(&call.account)?.calendar_create(call).await,
+            Call::CalendarUpdate(call) => on(&call.account)?.calendar_update(call).await,
+            Call::CalendarDelete(call) => on(&call.account)?.calendar_delete(call).await,
+            Call::CalendarRespond(call) => on(&call.account)?.calendar_respond(call).await,
+            Call::NotesSearch(call) => on(&call.account)?.notes_search(call).await,
+            Call::NotesRead(call) => on(&call.account)?.notes_read(call).await,
             Call::NotesAppFind(call) => self.notes_app_find(call).await,
             Call::NotesAppRead(call) => self.notes_app_read(call).await,
             Call::NotesCreate(call) => self.notes_create(call).await,
             Call::NotesAppend(call) => self.notes_append(call).await,
-            _ => self.list_accounts(),
         }
     }
 
-    /// The connected accounts, for the model.
+    fn session<'a>(
+        &'a self,
+        address: &str,
+        version: Option<&'a str>,
+    ) -> Result<Session<'a>, Failure> {
+        let account = (self.account(address))
+            .ok_or_else(|| Failure::new("This account is not connected to EVY."))?;
+        Ok(Session {
+            google: self,
+            account,
+            version,
+            deadline: Instant::now() + self.settings.timing.request,
+        })
+    }
+
     fn list_accounts(&self) -> Result<Value, Failure> {
         let shown = self.shown();
         if let Some(why) = shown.failure {
@@ -341,14 +351,15 @@ impl Google {
         let Some(client) = &self.settings.client else {
             return Err(Failure::new("This copy of EVY has no Google client."));
         };
-        let mut refresh =
-            Request::new(reqwest::Method::POST, self.settings.endpoints.token.clone());
-        refresh.body = Body::Form(vec![
-            ("client_id", client.id.clone()),
-            ("client_secret", client.secret.clone()),
-            ("refresh_token", account.refresh_token.clone()),
-            ("grant_type", "refresh_token".to_owned()),
-        ]);
+        let refresh = Request::form(
+            self.settings.endpoints.token.clone(),
+            vec![
+                ("client_id", client.id.clone()),
+                ("client_secret", client.secret.clone()),
+                ("refresh_token", account.refresh_token.clone()),
+                ("grant_type", "refresh_token".to_owned()),
+            ],
+        );
         let (status, answer) = send(&self.http, &refresh, None, deadline).await?;
         if answer["error"] == "invalid_grant" {
             self.state().tokens.insert(account.id.clone(), None);
@@ -377,7 +388,7 @@ impl Session<'_> {
         accepted(answer)
     }
 
-    /// Remembers an email or a note of the account.
+    /// Remembers an email, a note or a calendar of the account.
     fn list(&self, id: &str, item: Item) {
         self.google.list(Key::of(&self.account.email, id), item);
     }

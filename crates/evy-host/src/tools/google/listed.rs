@@ -1,17 +1,22 @@
 //! What EVY has listed from the accounts, by id. A tool that acts on an id takes only one listed
 //! before, so the question can say which email or event it is, and who else is in it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use super::call::PRIMARY;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
     /// The Google account's address, or what a saved permission calls the Notes app's account.
-    pub holder: String,
+    holder: String,
     /// The calendar an event is in.
-    pub calendar: Option<String>,
-    pub id: String,
+    calendar: Option<String>,
+    id: String,
+}
+
+/// Whether `calendar` is the main one of the account `email`, which has two names.
+pub(crate) fn is_main(email: &str, calendar: &str) -> bool {
+    calendar == PRIMARY || calendar.eq_ignore_ascii_case(email)
 }
 
 impl Key {
@@ -24,17 +29,13 @@ impl Key {
         }
     }
 
-    /// An event of the account `email`, whose main calendar has two names.
+    /// An event of the account `email`.
     pub(crate) fn event(email: &str, calendar: Option<&String>, id: &str) -> Key {
-        let other = calendar.filter(|calendar| !calendar.eq_ignore_ascii_case(email));
+        let other = calendar.filter(|calendar| !is_main(email, calendar));
         Key {
             calendar: Some(other.map_or(PRIMARY, String::as_str).to_owned()),
             ..Key::of(email, id)
         }
-    }
-
-    pub(crate) fn is_in_main(&self) -> bool {
-        self.calendar.as_deref() == Some(PRIMARY)
     }
 }
 
@@ -63,34 +64,29 @@ pub(crate) enum Item {
     },
 }
 
-/// The latest `max` items.
+/// The latest items, the last listed at the end.
 #[derive(Default)]
-pub(super) struct Listed {
-    items: HashMap<Key, Item>,
-    order: VecDeque<Key>,
-}
+pub(super) struct Listed(VecDeque<(Key, Item)>);
 
 impl Listed {
+    /// Adds `item`, and keeps at most `max`.
     pub(super) fn add(&mut self, key: Key, item: Item, max: usize) {
-        if self.items.insert(key.clone(), item).is_some() {
-            self.order.retain(|known| *known != key);
-        }
-        self.order.push_back(key);
-        while self.order.len() > max {
-            if let Some(oldest) = self.order.pop_front() {
-                self.items.remove(&oldest);
-            }
+        self.0.retain(|(known, _)| *known != key);
+        self.0.push_back((key, item));
+        if self.0.len() > max {
+            self.0.pop_front();
         }
     }
 
     pub(super) fn get(&self, key: &Key) -> Option<&Item> {
-        self.items.get(key)
+        (self.0.iter())
+            .find(|(known, _)| known == key)
+            .map(|(_, item)| item)
     }
 
     /// Nothing of `holder` is known any more.
     pub(super) fn forget(&mut self, holder: &str) {
-        self.items.retain(|key, _| key.holder != holder);
-        self.order.retain(|key| key.holder != holder);
+        self.0.retain(|(key, _)| key.holder != holder);
     }
 }
 

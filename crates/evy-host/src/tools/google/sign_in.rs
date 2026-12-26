@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -21,15 +22,13 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::account::{Account, Token};
-use super::http::{Body, Request, send};
+use super::http::{Request, send, text};
 use super::settings::{Client, GoogleSettings};
-use crate::channel;
 use crate::fresh::secret;
 use crate::tools::ingress::same_secret;
 
 /// A sign-in whose page can be opened.
 pub(crate) struct SignIn {
-    /// Google's page.
     pub page: Url,
     client: Client,
     redirect: String,
@@ -40,9 +39,9 @@ pub(crate) struct SignIn {
 }
 
 /// What the browser came back with. The answer is whether the sign-in worked, which it then shows.
-struct Code {
-    code: Result<String, String>,
-    done: oneshot::Sender<bool>,
+pub(super) struct Code {
+    pub code: Result<String, String>,
+    pub done: oneshot::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -105,56 +104,38 @@ impl SignIn {
         })
     }
 
-    /// Waits for the browser and exchanges its code. `keep` then saves the account, before the browser
-    /// says that it is connected.
-    pub(super) async fn finish<T, K: Future<Output = Result<T>>>(
-        mut self,
-        http: &reqwest::Client,
-        settings: &GoogleSettings,
-        keep: impl FnOnce(Account, Token) -> K,
-    ) -> Result<T> {
-        let came = tokio::time::timeout(settings.timing.sign_in, &mut self.code).await;
-        let Code { code, done } = came
-            .context("nobody finished the sign-in page in time")?
-            .context("the sign-in was closed")?;
-        let connected = async {
-            let code = match code {
-                Ok(code) => code,
-                Err(why) => bail!("Google did not connect the account: {why}"),
-            };
-            let (account, token) = self.exchange(http, settings, code).await?;
-            keep(account, token).await
-        }
-        .await;
-        channel::answer(done, connected.is_ok());
-        connected
+    /// Waits at most `limit` for the browser to come back.
+    pub(super) async fn wait(&mut self, limit: Duration) -> Result<Code> {
+        let came = tokio::time::timeout(limit, &mut self.code).await;
+        came.context("nobody finished the sign-in page in time")?
+            .context("the sign-in was closed")
     }
 
-    async fn exchange(
+    pub(super) async fn exchange(
         &self,
         http: &reqwest::Client,
         settings: &GoogleSettings,
         code: String,
     ) -> Result<(Account, Token)> {
         let deadline = Instant::now() + settings.timing.request;
-        let mut request = Request::new(reqwest::Method::POST, settings.endpoints.token.clone());
-        request.body = Body::Form(vec![
-            ("client_id", self.client.id.clone()),
-            ("client_secret", self.client.secret.clone()),
-            ("code", code),
-            ("code_verifier", self.verifier.clone()),
-            ("grant_type", "authorization_code".to_owned()),
-            ("redirect_uri", self.redirect.clone()),
-        ]);
+        let request = Request::form(
+            settings.endpoints.token.clone(),
+            vec![
+                ("client_id", self.client.id.clone()),
+                ("client_secret", self.client.secret.clone()),
+                ("code", code),
+                ("code_verifier", self.verifier.clone()),
+                ("grant_type", "authorization_code".to_owned()),
+                ("redirect_uri", self.redirect.clone()),
+            ],
+        );
         let (status, answer) = asked(http, &request, None, deadline).await?;
         ensure!(
             status.is_success(),
             "Google refused the sign-in: {}",
             answer["error"].as_str().unwrap_or("no reason")
         );
-        let granted: Vec<&str> = (answer["scope"].as_str().unwrap_or_default())
-            .split(' ')
-            .collect();
+        let granted: Vec<&str> = text(&answer, "scope").split(' ').collect();
         // Google writes the short scopes, `openid` and `email`, in its own way.
         let missing = (settings.scopes.iter())
             .any(|scope| scope.starts_with("https:") && !granted.contains(&scope.as_str()));

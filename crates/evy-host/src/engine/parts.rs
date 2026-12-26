@@ -70,7 +70,6 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
-    /// The owner's Google accounts.
     pub(super) google: Arc<Google>,
 }
 

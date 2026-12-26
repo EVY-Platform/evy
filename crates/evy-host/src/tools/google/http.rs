@@ -35,19 +35,18 @@ impl Failure {
     }
 }
 
-pub(super) enum Body {
+enum Body {
     None,
     Json(Value),
     Form(Vec<(&'static str, String)>),
 }
 
 pub(super) struct Request {
-    pub method: Method,
-    pub url: Url,
-    pub query: Vec<(&'static str, String)>,
-    pub body: Body,
+    method: Method,
+    url: Url,
+    body: Body,
     /// Only while the thing still has this version.
-    pub etag: Option<String>,
+    etag: Option<String>,
 }
 
 impl Request {
@@ -59,19 +58,23 @@ impl Request {
         Request {
             method,
             url,
-            query: Vec::new(),
             body: Body::None,
             etag: None,
         }
     }
 
-    pub(super) fn with(mut self, name: &'static str, value: impl Into<String>) -> Request {
-        self.query.push((name, value.into()));
+    pub(super) fn form(url: Url, fields: Vec<(&'static str, String)>) -> Request {
+        let mut request = Request::new(Method::POST, url);
+        request.body = Body::Form(fields);
+        request
+    }
+
+    pub(super) fn with(mut self, name: &str, value: impl AsRef<str>) -> Request {
+        (self.url.query_pairs_mut()).append_pair(name, value.as_ref());
         self
     }
 
-    /// `value` when there is one.
-    pub(super) fn with_some(self, name: &'static str, value: Option<&String>) -> Request {
+    pub(super) fn with_some(self, name: &str, value: Option<&String>) -> Request {
         match value {
             Some(value) => self.with(name, value),
             None => self,
@@ -99,7 +102,7 @@ pub(super) fn below(base: &Url, path: &[&str]) -> Url {
 }
 
 /// Google's answer: its status and its JSON, `Null` when it sent none.
-pub(super) type Answer = (StatusCode, Value);
+type Answer = (StatusCode, Value);
 
 /// Sends `request` once, under `token`, and reads the whole answer before `deadline`.
 pub(super) async fn send(
@@ -110,9 +113,6 @@ pub(super) async fn send(
 ) -> Result<Answer, Failure> {
     let changes = token.is_some() && request.method != Method::GET;
     let mut builder = client.request(request.method.clone(), request.url.clone());
-    if !request.query.is_empty() {
-        builder = builder.query(&request.query);
-    }
     if let Some(token) = token {
         builder = builder.bearer_auth(token);
     }
@@ -175,6 +175,11 @@ async fn body(response: Response) -> Result<Vec<u8>, BodyLost> {
         }
     }
     Ok(bytes)
+}
+
+/// The text of the field `name` of what Google or the Notes app answered, or nothing.
+pub(super) fn text<'a>(value: &'a Value, name: &str) -> &'a str {
+    value[name].as_str().unwrap_or_default()
 }
 
 /// The JSON of an answer that says yes, or what Google says is wrong.

@@ -22,9 +22,9 @@ pub(super) struct ApprovalText {
     pub clipped_explanation: String,
     pub labels: FactLabels,
     pub account_labels: BTreeMap<Line, String>,
-    /// The words for each account tool that is checked.
     /// Shown for a value that is given and empty.
     pub empty_value: String,
+    /// The words for each account tool that is checked.
     pub account_steps: BTreeMap<AccountAction, StepText>,
     pub accounts: AccountTexts,
     /// The first line of a question's details: which runtime asked with which tool.

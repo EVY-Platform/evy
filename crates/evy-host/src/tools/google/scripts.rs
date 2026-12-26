@@ -1,7 +1,6 @@
 //! Google accounts for tests: sign-ins kept in memory, and a server of the test's own in Google's place.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
@@ -16,7 +15,7 @@ use super::settings::{Client, GOOGLE, GoogleSettings};
 
 /// A secret store in memory. A clone is the same store.
 #[derive(Clone, Default)]
-pub(crate) struct Memory(Arc<Mutex<Inner>>);
+pub(super) struct Memory(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
@@ -26,11 +25,11 @@ struct Inner {
 
 #[cfg(test)]
 impl Memory {
-    pub(crate) fn secret(&self) -> Option<Vec<u8>> {
+    pub(super) fn secret(&self) -> Option<Vec<u8>> {
         self.0.lock().expect("secrets lock").secret.clone()
     }
 
-    pub(crate) fn lock(&self, locked: bool) {
+    pub(super) fn lock(&self, locked: bool) {
         self.0.lock().expect("secrets lock").locked = locked;
     }
 }
@@ -62,12 +61,10 @@ impl Secrets for Memory {
 #[derive(Clone, Default)]
 pub struct ScriptedGoogle {
     /// Answers for every address of Google's: the token endpoint is `token` below it, and so on.
-    pub(crate) server: Option<Url>,
+    pub(super) server: Option<Url>,
     /// The addresses connected from the start. The refresh token of each is its address.
-    pub(crate) accounts: Vec<String>,
-    /// Runs in place of `osascript`.
-    pub notes_app: Option<PathBuf>,
-    pub(crate) secrets: Memory,
+    pub(super) accounts: Vec<String>,
+    pub(super) secrets: Memory,
 }
 
 impl std::fmt::Debug for ScriptedGoogle {
@@ -104,7 +101,7 @@ impl ScriptedGoogle {
         }
     }
 
-    pub(crate) fn settings(&self) -> GoogleSettings {
+    pub(super) fn settings(&self) -> GoogleSettings {
         let mut settings = GOOGLE.clone();
         if let Some(server) = &self.server {
             let at = |path: &str| server.join(path).expect("a path of the test's server");
@@ -120,10 +117,6 @@ impl ScriptedGoogle {
                 secret: "secret".to_owned(),
             });
         }
-        if let Some(program) = &self.notes_app {
-            settings.notes_app.program.clone_from(program);
-            settings.notes_app.arguments.clear();
-        }
         settings
     }
 
@@ -132,7 +125,7 @@ impl ScriptedGoogle {
         self.service_with(self.settings())
     }
 
-    pub(crate) fn service_with(&self, settings: GoogleSettings) -> Arc<Google> {
+    pub(super) fn service_with(&self, settings: GoogleSettings) -> Arc<Google> {
         if !self.accounts.is_empty() {
             let accounts = (self.accounts.iter()).map(|email| Account {
                 id: format!("id of {email}"),

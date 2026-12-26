@@ -57,8 +57,7 @@ impl Core {
         for id in waiting {
             self.close_operation(&id, Denial::UnknownAccount, None);
         }
-        let calls = (self.launched.iter_mut()).flat_map(|launched| &mut launched.calls);
-        for allowed in calls.filter_map(|call| call.allowed.as_mut()) {
+        for allowed in self.calls().filter_map(|call| call.allowed.as_mut()) {
             (allowed.staged).retain(|grant| grant.account.as_deref() != Some(account));
             let on = allowed.detail.as_ref().and_then(|d| d.account.as_deref());
             if on == Some(account) {

@@ -8,7 +8,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use super::call::{FindNote, MoreNote, NewNote, OneNote};
-use super::http::Failure;
+use super::http::{Failure, text};
 use super::listed::{Item, Key};
 use super::settings::GOOGLE;
 use super::{Google, cut};
@@ -44,9 +44,9 @@ impl Google {
             "id": call.id,
         });
         let mut note = self.notes_app(&request, false).await?;
-        let (text, whole) = cut(note["text"].as_str().unwrap_or_default());
-        let text = text.to_owned();
-        note["text"] = json!(text);
+        let (first, whole) = cut(text(&note, "text"));
+        let first = first.to_owned();
+        note["text"] = json!(first);
         note["text_is_whole"] = json!(whole);
         Ok(note)
     }

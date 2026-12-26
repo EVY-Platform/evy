@@ -5,14 +5,10 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::call::{ChangedEvent, DeletedEvent, Events, NewEvent, PRIMARY, Response, When};
-use super::http::{Failure, Request, below};
+use super::http::{Failure, Request, below, text};
 use super::listed::{Item, Key};
 use super::settings::GOOGLE;
 use super::{Session, cut};
-
-fn text<'a>(value: &'a Value, name: &str) -> &'a str {
-    value[name].as_str().unwrap_or_default()
-}
 
 /// Google's form of a time. The other form is cleared, for an event that had it.
 fn time(at: &str) -> Value {
@@ -109,9 +105,8 @@ impl Session<'_> {
             for calendar in answer["items"].as_array().into_iter().flatten() {
                 let own = calendar["summaryOverride"].as_str();
                 let name = own.unwrap_or_else(|| text(calendar, "summary"));
-                let key = Key::of(&self.account.email, text(calendar, "id"));
-                self.google.list(
-                    key,
+                self.list(
+                    text(calendar, "id"),
                     Item::Calendar {
                         name: name.to_owned(),
                     },
@@ -143,10 +138,7 @@ impl Session<'_> {
         let answer = self.send(&list).await?;
         let events = answer["items"].as_array().into_iter().flatten();
         let events: Vec<Value> = events
-            .map(|event| {
-                self.list_event(call.calendar.as_ref(), event);
-                shown(event)
-            })
+            .map(|event| self.list_event(call.calendar.as_ref(), event))
             .collect();
         Ok(json!({
             "time_zone": answer["timeZone"],
@@ -155,12 +147,13 @@ impl Session<'_> {
         }))
     }
 
-    /// Remembers `event`, unless Google sent nothing to remember.
-    fn list_event(&self, calendar: Option<&String>, event: &Value) {
+    /// Remembers `event`. The answer is what the model is told of it.
+    fn list_event(&self, calendar: Option<&String>, event: &Value) -> Value {
         if let Some(id) = event["id"].as_str() {
             let key = Key::event(&self.account.email, calendar, id);
             self.google.list(key, item(event));
         }
+        shown(event)
     }
 
     pub(super) async fn calendar_create(&self, call: &NewEvent) -> Result<Value, Failure> {
@@ -176,7 +169,7 @@ impl Session<'_> {
                 event.insert(name.into(), json!(value));
             }
         }
-        let guests = call.guests();
+        let guests = &call.guests;
         if !guests.is_empty() {
             let guests: Vec<Value> = guests.iter().map(|g| json!({"email": g})).collect();
             event.insert("attendees".into(), json!(guests));
@@ -185,8 +178,7 @@ impl Session<'_> {
             .with("sendUpdates", updates(!guests.is_empty()))
             .json(Value::Object(event));
         let created = self.send(&create).await?;
-        self.list_event(call.calendar.as_ref(), &created);
-        Ok(json!({"created": shown(&created)}))
+        Ok(json!({"created": self.list_event(call.calendar.as_ref(), &created)}))
     }
 
     pub(super) async fn calendar_update(&self, call: &ChangedEvent) -> Result<Value, Failure> {
@@ -211,8 +203,7 @@ impl Session<'_> {
             .only_if(self.etag()?)
             .json(Value::Object(change));
         let changed = self.send(&update).await?;
-        self.list_event(calendar, &changed);
-        Ok(json!({"changed": shown(&changed)}))
+        Ok(json!({"changed": self.list_event(calendar, &changed)}))
     }
 
     pub(super) async fn calendar_delete(&self, call: &DeletedEvent) -> Result<Value, Failure> {
@@ -240,7 +231,6 @@ impl Session<'_> {
             .only_if(etag)
             .json(json!({"attendees": guests}));
         let answered = self.send(&answer).await?;
-        self.list_event(calendar, &answered);
-        Ok(json!({"answered": call.answer, "event": shown(&answered)}))
+        Ok(json!({"answered": call.answer, "event": self.list_event(calendar, &answered)}))
     }
 }

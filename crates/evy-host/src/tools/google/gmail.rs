@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::call::{Emails, Item as OneItem, Labels, Letter, NotesSearch, Search};
-use super::http::{Failure, Request, below};
+use super::http::{Failure, Request, below, text};
 use super::listed::Item;
-use super::mime::{self, Answered, compose, content, header};
+use super::mime::{self, compose, content, header};
 use super::settings::GOOGLE;
 use super::{Session, cut};
 
@@ -20,7 +20,6 @@ use super::{Session, cut};
 struct LabelIds(HashMap<String, String>);
 
 impl LabelIds {
-    /// Gmail's own labels have their name as id, in capitals.
     fn find(&self, name: &str) -> Option<&str> {
         let name = name.trim();
         (self.0.iter())
@@ -41,10 +40,6 @@ fn has_label(message: &Value, id: Option<&str>) -> bool {
 fn sent_at(message: &Value) -> Option<String> {
     let ms = message["internalDate"].as_str()?.parse().ok()?;
     Some(format_utc_ms(ms))
-}
-
-fn text<'a>(value: &'a Value, name: &str) -> &'a str {
-    value[name].as_str().unwrap_or_default()
 }
 
 impl Session<'_> {
@@ -165,15 +160,8 @@ impl Session<'_> {
             .with("metadataHeaders", "Message-ID")
             .with("metadataHeaders", "References");
         let message = self.send(&headers).await?;
-        let top = &message["payload"];
-        let answered = Answered {
-            message_id: header(top, "Message-ID").trim().to_owned(),
-            references: header(top, "References").to_owned(),
-        };
-        // Without an id of its own nothing can point at it.
-        let answered = Some(&answered).filter(|a| !a.message_id.is_empty());
         Ok(json!({
-            "raw": compose(from, letter, answered),
+            "raw": compose(from, letter, Some(&message["payload"])),
             "threadId": message["threadId"],
         }))
     }
@@ -207,12 +195,13 @@ impl Session<'_> {
                 })
                 .collect()
         };
-        let (add, remove) = (ids(call.add())?, ids(call.remove())?);
+        let (add, remove) = (ids(&call.add)?, ids(&call.remove)?);
         self.relabel(&call.ids, &add, &remove).await?;
         Ok(json!({"changed": call.ids.len()}))
     }
 
     pub(super) async fn email_trash(&self, call: &Emails) -> Result<Value, Failure> {
+        // Gmail's own labels have their name as id, in capitals.
         let (add, remove) = (["TRASH".to_owned()], ["INBOX".to_owned()]);
         self.relabel(&call.ids, &add, &remove).await?;
         Ok(json!({"moved_to_bin": call.ids.len()}))

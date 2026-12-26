@@ -21,7 +21,6 @@ pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
     )
 });
 
-/// `config/contracts/tool-facts.json`.
 /// The names the runtimes call the other account tools by. Each call is checked.
 pub(crate) static ACCOUNT_TOOLS: LazyLock<BTreeMap<String, AccountAction>> = LazyLock::new(|| {
     (ACCOUNTS.here().filter(|tool| !tool.action.is_own()))
@@ -29,6 +28,7 @@ pub(crate) static ACCOUNT_TOOLS: LazyLock<BTreeMap<String, AccountAction>> = Laz
         .collect()
 });
 
+/// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolFacts {

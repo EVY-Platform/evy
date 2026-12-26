@@ -103,13 +103,14 @@ impl Core {
         launched.calls.push(call);
     }
 
+    /// Every call of the launch that has no report yet.
+    pub(super) fn calls(&mut self) -> impl Iterator<Item = &mut Call> {
+        (self.launched.iter_mut()).flat_map(|launched| &mut launched.calls)
+    }
+
     /// The turn `generation` ended: its unreported calls keep only what their reports need.
     pub(super) fn end_calls_of(&mut self, generation: u64) {
-        let calls = self
-            .launched
-            .iter_mut()
-            .flat_map(|launched| launched.calls.iter_mut());
-        for call in calls.filter(|call| call.generation == generation) {
+        for call in self.calls().filter(|call| call.generation == generation) {
             if let Some(allowed) = &mut call.allowed {
                 allowed.detail = None;
             }
@@ -120,13 +121,7 @@ impl Core {
     pub(super) fn live_calls(&mut self) -> impl Iterator<Item = &mut Call> {
         let live = (self.turn.as_ref())
             .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
-        (self
-            .launched
-            .as_mut()
-            .map(|launched| launched.calls.iter_mut()))
-        .into_iter()
-        .flatten()
-        .filter(move |call| {
+        self.calls().filter(move |call| {
             (live.as_ref()).is_some_and(|(g, s)| call.generation == *g && call.session == *s)
         })
     }

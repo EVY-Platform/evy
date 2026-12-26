@@ -10,7 +10,7 @@ use crate::engine::policy::table::{Audience, EffectKind};
 use crate::engine::policy::{Beside, Destination, Effect, Facts, Place, Scope};
 use crate::tools::google::Google;
 use crate::tools::google::call::{self, Call, Letter, OneNote};
-use crate::tools::google::listed::{Item, Key};
+use crate::tools::google::listed::{Item, Key, is_main};
 
 evy_contracts::wire_enum! {
     /// One line of what a question shows of a call.
@@ -86,8 +86,8 @@ impl Step {
 
     fn letter(&mut self, letter: &Letter) {
         self.all(Line::To, &letter.to);
-        self.all(Line::Cc, letter.cc());
-        self.all(Line::Bcc, letter.bcc());
+        self.all(Line::Cc, &letter.cc);
+        self.all(Line::Bcc, &letter.bcc);
         self.line(Line::Subject, &letter.subject);
         self.line(Line::Message, &letter.body);
     }
@@ -162,7 +162,7 @@ fn beside(holder: &str, nature: &str, google: &Google) -> Beside {
 /// what is in any calendar but that one, and EVY cannot look up who does.
 fn other_calendar(holder: &str, id: Option<&String>, google: &Google) -> Option<String> {
     let id = id?;
-    if Key::event(holder, Some(id), "").is_in_main() {
+    if is_main(holder, id) {
         return None;
     }
     Some(match google.listed(&Key::of(holder, id)) {
@@ -214,8 +214,8 @@ fn describe(
         }
         Call::EmailOrganize(call) => {
             several(&call.ids, email, step, facts)?;
-            step.all(Line::Add, call.add());
-            step.all(Line::Remove, call.remove());
+            step.all(Line::Add, &call.add);
+            step.all(Line::Remove, &call.remove);
         }
         Call::EmailTrash(call) => several(&call.ids, email, step, facts)?,
         Call::CalendarEvents(call) => {
@@ -233,11 +233,11 @@ fn describe(
             step.line(Line::End, &call.end);
             step.some(Line::Location, call.location.as_ref());
             step.some(Line::Description, call.description.as_ref());
-            step.all(Line::Guests, call.guests());
-            if !call.guests().is_empty() {
+            step.all(Line::Guests, &call.guests);
+            if !call.guests.is_empty() {
                 facts.effect = shared();
                 return Ok(Some(Reached {
-                    who: call.guests().to_vec(),
+                    who: call.guests.clone(),
                     audience: Audience::New,
                 }));
             }
@@ -249,8 +249,53 @@ fn describe(
                 }));
             }
         }
-        Call::CalendarUpdate(_) | Call::CalendarDelete(_) | Call::CalendarRespond(_) => {
-            return event(call, holder, google, step, facts);
+        Call::CalendarUpdate(call) => {
+            let event = event(
+                call.calendar.as_ref(),
+                &call.id,
+                holder,
+                google,
+                step,
+                facts,
+            )?;
+            step.some(Line::Title, call.title.as_ref());
+            step.some(Line::Start, call.start.as_ref());
+            step.some(Line::End, call.end.as_ref());
+            step.some(Line::Location, call.location.as_ref());
+            step.some(Line::Description, call.description.as_ref());
+            step.guests(&event.guests, call.notify_guests);
+            let reached = existing(event.guests, event.calendar);
+            if reached.is_some() {
+                facts.effect = shared();
+            }
+            return Ok(reached);
+        }
+        Call::CalendarDelete(call) => {
+            let event = event(
+                call.calendar.as_ref(),
+                &call.id,
+                holder,
+                google,
+                step,
+                facts,
+            )?;
+            step.guests(&event.guests, call.notify_guests);
+            return Ok(existing(event.guests, event.calendar));
+        }
+        Call::CalendarRespond(call) => {
+            let event = event(
+                call.calendar.as_ref(),
+                &call.id,
+                holder,
+                google,
+                step,
+                facts,
+            )?;
+            step.line(Line::Answer, call.answer.as_str());
+            step.some(Line::Organizer, event.organizer.as_ref());
+            // The owner's own event tells its guests.
+            let who = event.organizer.map_or(event.guests, |one| vec![one]);
+            return Ok(existing(who, event.calendar));
         }
         Call::NotesCreate(call) => {
             step.line(Line::Title, &call.title);
@@ -261,76 +306,62 @@ fn describe(
             step.line(Line::Message, &call.text);
             facts.resource.document = Some(call.id.clone());
         }
-        Call::CalendarList(_) | Call::Accounts | Call::Connect | Call::NotesAppAccounts => {}
+        Call::CalendarList(_) | Call::Accounts | Call::NotesAppAccounts => {}
     }
     Ok(None)
 }
 
-/// A call that changes or answers an event. Its guests have it in their own calendars, so they see a
-/// change or a deletion whether or not Google emails them. So do those a calendar is shared with.
+/// Who has the event a call changes or answers.
+struct Attended {
+    /// Where it is, unless that is the main calendar.
+    calendar: Option<String>,
+    guests: Vec<String>,
+    organizer: Option<String>,
+}
+
+/// Adds the event `id` of `calendar` to `step` and `facts`, in the version EVY listed.
 fn event(
-    call: &Call,
+    calendar: Option<&String>,
+    id: &str,
     holder: &str,
     google: &Google,
     step: &mut Step,
     facts: &mut Facts,
-) -> Result<Option<Reached>, Denial> {
-    let (calendar, id) = match call {
-        Call::CalendarUpdate(call) => (&call.calendar, &call.id),
-        Call::CalendarDelete(call) => (&call.calendar, &call.id),
-        Call::CalendarRespond(call) => (&call.calendar, &call.id),
-        _ => return Ok(None),
-    };
-    let key = Key::event(holder, calendar.as_ref(), id);
+) -> Result<Attended, Denial> {
     let Some(Item::Event {
         title,
         start,
         guests,
         organizer,
         etag,
-    }) = google.listed(&key)
+    }) = google.listed(&Key::event(holder, calendar, id))
     else {
         return Err(Denial::NotListed);
     };
-    facts.resource.document = Some(id.clone());
+    facts.resource.document = Some(id.to_owned());
     facts.resource.names.push(title.clone());
     facts.target_version = Some(etag);
-    let calendar = other_calendar(holder, calendar.as_ref(), google);
+    let calendar = other_calendar(holder, calendar, google);
     step.some(Line::Calendar, calendar.as_ref());
     let event = start.map_or(title.clone(), |start| format!("{title} ({start})"));
     step.line(Line::Event, &event);
-    let mut who = match call {
-        Call::CalendarRespond(call) => {
-            step.line(Line::Answer, call.answer.as_str());
-            step.some(Line::Organizer, organizer.as_ref());
-            // The owner's own event tells its guests.
-            organizer.map_or(guests, |organizer| vec![organizer])
-        }
-        Call::CalendarUpdate(call) => {
-            step.some(Line::Title, call.title.as_ref());
-            step.some(Line::Start, call.start.as_ref());
-            step.some(Line::End, call.end.as_ref());
-            step.some(Line::Location, call.location.as_ref());
-            step.some(Line::Description, call.description.as_ref());
-            step.guests(&guests, call.notify_guests);
-            if !guests.is_empty() || calendar.is_some() {
-                facts.effect = shared();
-            }
-            guests
-        }
-        Call::CalendarDelete(call) => {
-            step.guests(&guests, call.notify_guests);
-            guests
-        }
-        _ => guests,
-    };
+    Ok(Attended {
+        calendar,
+        guests,
+        organizer,
+    })
+}
+
+/// Whom a step on an event reaches. Its guests have it in their own calendars, so they see a change or
+/// a deletion whether or not Google emails them. So do those a calendar is shared with.
+fn existing(mut who: Vec<String>, calendar: Option<String>) -> Option<Reached> {
     if who.is_empty() {
         who.extend(calendar);
     }
-    Ok((!who.is_empty()).then_some(Reached {
+    (!who.is_empty()).then_some(Reached {
         who,
         audience: Audience::Existing,
-    }))
+    })
 }
 
 fn shared() -> Effect {

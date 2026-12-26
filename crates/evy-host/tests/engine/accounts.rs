@@ -103,7 +103,6 @@ async fn connected_host(opts: Opts) -> (Google, HostFixture, Model, Host) {
     (google, fixture, model, host)
 }
 
-/// A host with both accounts connected.
 async fn host() -> (Google, HostFixture, Host) {
     let (google, fixture, _, host) = breakable_host().await;
     (google, fixture, host)
@@ -127,7 +126,8 @@ impl Host {
         self.call_tool(name, arguments.clone()).await
     }
 
-    /// Runs the account tool `name` as a runtime does. I give `decision` to its question.
+    /// Runs the account tool `name` as a runtime does. I give `decision` to its question, which comes
+    /// back with the answer.
     async fn use_account(
         &mut self,
         hook: &Hook,
@@ -135,7 +135,7 @@ impl Host {
         name: &str,
         arguments: &Value,
         decision: OwnerDecision,
-    ) -> Value {
+    ) -> (ApprovalView, Value) {
         let waiting = hook.ask(id, &step(name, arguments));
         let question = self.questions(1).await;
         self.answer(&question, decision);
@@ -146,7 +146,7 @@ impl Host {
             .await
             .expect("an answer of Google's");
         assert!(hook.report(&allow).await.is_some());
-        result
+        (question, result)
     }
 }
 
@@ -186,10 +186,8 @@ async fn an_account_tool_runs_only_once_for_the_call_i_allowed() {
     assert!(hook.report(&allow).await.is_some());
 
     // An allowed call that was not made ends with its turn.
-    let waiting = hook.ask("late", &step("email_send", &letter(HOME)));
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Approve);
-    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    let late = step("email_send", &letter(HOME));
+    assert!(allowed(&host.approve(&hook, "late", &late).await));
     assert!(host.stop(&chat).await.cancelled);
     assert!(host.tool("email_send", &letter(HOME)).await.is_err());
     let (chat, _) = host.streaming(&FX.approvals.prompt).await;
@@ -207,7 +205,7 @@ async fn a_saved_permission_is_one_accounts_and_ends_when_it_is_removed() {
     let (google, _fixture, mut host) = host().await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let remember = OwnerDecision::Remember;
-    let found = host
+    let (_, found) = host
         .use_account(&hook, "first", "email_search", &search(HOME), remember)
         .await;
     assert_eq!(found["emails"][0]["subject"], "Lunch");
@@ -296,15 +294,10 @@ async fn a_step_in_an_account_is_asked_once_and_as_what_it_does() {
             approve,
         ),
     ] {
-        let waiting = hook.ask(&format!("{name} {kind:?}"), &step(name, &arguments));
-        let question = host.questions(1).await;
+        let id = format!("{name} {kind:?}");
+        let (question, _) = (host.use_account(&hook, &id, name, &arguments, decision)).await;
         assert_eq!(question.kind, kind, "{name}");
         assert!(question.question.contains(asks), "{}", question.question);
-        host.answer(&question, decision);
-        let allow = waiting.await.unwrap().expect("an answer");
-        assert!(allowed(&allow), "{allow}");
-        host.tool(name, &arguments).await.unwrap();
-        assert!(hook.report(&allow).await.is_some());
     }
     assert_eq!(google.sent(), 2);
     assert!(host.stop(&chat).await.cancelled);
@@ -375,25 +368,6 @@ async fn an_event_changes_only_from_the_version_i_was_shown() {
 }
 
 #[tokio::test]
-async fn a_send_that_may_have_been_made_is_recorded_as_unknown() {
-    let (google, fixture, mut host) = host().await;
-    google.breaks.store(true, Ordering::SeqCst);
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let send = step("email_send", &letter(HOME));
-    let allow = host.approve(&hook, "send", &send).await;
-    let said = host.tool("email_send", &letter(HOME)).await.unwrap_err();
-    assert!(said.contains("may have been made"), "{said}");
-    let failed = json!("failed");
-    assert!(hook.report_with(&allow, &failed, None).await.is_some());
-    assert_eq!(google.sent(), 1);
-    let audit = permission_records(&fixture.dir).audit().unwrap();
-    let ended = |outcome: &str| audit.iter().filter(|row| row.outcome == outcome).count();
-    assert_eq!((ended("unknown"), ended("failed")), (1, 0), "{audit:?}");
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn an_email_sent_before_a_pause_is_not_sent_again() {
     let (google, _fixture, model, mut host) = breakable_host().await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
@@ -416,23 +390,25 @@ async fn an_email_sent_before_a_pause_is_not_sent_again() {
 
 #[tokio::test]
 async fn i_am_asked_whether_to_repeat_a_send_that_may_have_been_made() {
-    let (google, _fixture, model, mut host) = breakable_host().await;
+    let (google, fixture, model, mut host) = breakable_host().await;
     google.breaks.store(true, Ordering::SeqCst);
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let send = step("email_send", &letter(HOME));
     let allow = host.approve(&hook, "send", &send).await;
-    host.tool("email_send", &letter(HOME)).await.unwrap_err();
+    let said = host.tool("email_send", &letter(HOME)).await.unwrap_err();
+    assert!(said.contains("may have been made"), "{said}");
     let failed = json!("failed");
     assert!(hook.report_with(&allow, &failed, None).await.is_some());
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    let ended = |outcome: &str| audit.iter().filter(|row| row.outcome == outcome).count();
+    assert_eq!((ended("unknown"), ended("failed")), (1, 0), "{audit:?}");
     model.breaks();
     // It names the letter, and not what it says.
     let question = host.unsure().await;
     let asked = "email_send account: home@example.com, to: anna@example.com, subject: Hi”";
     assert!(question.text.contains(asked), "{}", question.text);
     host.send(choose(&question, "skip"));
-    model.works();
-    host.goes_on(&chat).await;
-    let hook = host.hook(host.snap().runtime.session_id.expect("a native session"));
+    let hook = host.go_on_with(&model, &chat).await;
     let again = hook.check("again", &send).await;
     assert!(denied(&again, reason("skipped")), "{again}");
     assert_eq!(google.sent(), 1);
@@ -446,7 +422,8 @@ async fn the_agent_learns_that_no_account_can_be_connected() {
     let (chat, _hook) = host.streaming(&FX.approvals.prompt).await;
     let refused = host.tool("google_connect", &json!({})).await.unwrap_err();
     assert!(refused.contains("no Google client"), "{refused}");
-    assert!(!host.snap().google.signing_in);
+    let google = host.snap().google;
+    assert!(!google.set_up && !google.signing_in);
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
@@ -472,7 +449,8 @@ async fn connecting_opens_googles_page_and_a_new_page_replaces_it() {
         "{}?state={}&error=access_denied",
         asked["redirect_uri"], asked["state"]
     );
-    reqwest::get(back).await.unwrap();
+    let page = reqwest::get(back).await.unwrap();
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
     let ended = host
         .wait_snap("the end of the sign-in", |s| !s.google.signing_in)
         .await;

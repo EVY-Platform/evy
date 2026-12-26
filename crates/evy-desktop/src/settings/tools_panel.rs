@@ -83,7 +83,7 @@ pub struct AccountTexts {
     /// This copy of EVY has no Google client.
     pub not_set_up: String,
     pub signed_out: String,
-    /// Google's page is open.
+    /// Shown while a sign-in is under way.
     pub signing_in: String,
     pub connect: String,
     pub open_again: String,

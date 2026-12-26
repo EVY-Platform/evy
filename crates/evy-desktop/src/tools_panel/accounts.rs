@@ -14,7 +14,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 
-use super::{Removal, ToolsPanel, line};
+use super::{Removal, ToolsPanel, line, section};
 
 impl ToolsPanel {
     pub(super) fn render_accounts(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -32,15 +32,7 @@ impl ToolsPanel {
             .then(|| line("google-signing-in", &texts.signing_in, t.palette.yellow));
         let failure = (google.failure.as_deref())
             .map(|failure| line("google-failure", failure, t.palette.red));
-        v_flex()
-            .id("google-accounts")
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
+        section(t, v_flex().id("google-accounts").test_support())
             .child(
                 line("google-title", &texts.title, t.palette.foreground)
                     .text_size(t.text.normal)
