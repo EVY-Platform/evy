@@ -13,10 +13,11 @@ use std::net::SocketAddr;
 use std::os::unix::ffi::OsStringExt as _;
 
 use evy_contracts::os::{Os, PerOs};
+use evy_contracts::parts::FixKind;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, RuntimeState};
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
-use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::config::{Environment, HostConfig, Settings, parts};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::RuntimeAdapter;
@@ -293,6 +294,32 @@ fn the_checks_of_a_held_call_fit_its_deadline() {
     let once = engine.intent.timeout + engine.page_subject.timeout + score;
     let deadline = engine.approvals.timeout;
     assert!(once * 2 < deadline, "{once:?} twice, within {deadline:?}");
+}
+
+const PARTS: &str = include_str!("../../../config/parts.json");
+
+/// A misspelt fix is not skipped in silence: EVY does not start with such a list.
+#[test]
+fn a_fix_name_outside_the_closed_list_does_not_load() {
+    parts::parse(PARTS).unwrap();
+    let misspelt = PARTS.replace("\"reinstall\"", "\"install_again\"");
+    assert_ne!(misspelt, PARTS);
+    let error = parts::parse(&misspelt).unwrap_err().to_string();
+    assert!(error.contains("install_again"), "{error}");
+}
+
+#[test]
+fn every_list_of_fixes_ends_at_tell_me_and_names_known_kinds() {
+    let written: serde_json::Value = serde_json::from_str(PARTS).unwrap();
+    for (part, written) in (parts::packaged().iter()).zip(written.as_array().unwrap()) {
+        assert_eq!(part.fixes.last(), Some(&FixKind::TellMe), "{:?}", part.id);
+        let names: Vec<&str> = part.fixes.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(serde_json::json!(names), written["fixes"]);
+        let mut once = names.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), names.len(), "{:?} has each fix once", part.id);
+    }
 }
 
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.

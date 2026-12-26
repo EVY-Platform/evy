@@ -33,6 +33,7 @@ use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
+use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
@@ -628,6 +629,10 @@ impl RuntimeAdapter for HermesAdapter {
             self.settle(&rules, evys, None, || Ok(()))?;
         }
         Ok(())
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.programs.holds().clone()
     }
 
     fn programs(&self) -> Vec<Resolved> {

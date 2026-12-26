@@ -1,7 +1,7 @@
 //! What EVY says and asks in a chat.
 
-use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, SettingsPage};
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX, SettingsPage};
+use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
 use evy_host::fresh::now_ms;
@@ -230,4 +230,68 @@ fn the_missed_run_question_is_a_message_in_its_schedules_conversation(cx: &mut T
     };
     say(&fx, cx, &closed);
     assert!(!has(cx, "asks-quiz") && !has(cx, "message-q-yes"));
+}
+
+/// The message of a fix in the chat `chat`, which EVY shows and has in its snapshot.
+fn show_fix(fx: &Harness, cx: &mut VisualTestContext, fix: &EvyMessage) {
+    fx.set_snapshot(|s| {
+        s.messages = vec![fix.clone()];
+        s.blocked = Some(Blocked::Failed { parts: Vec::new() });
+    });
+    say(fx, cx, fix);
+}
+
+fn fix(progress: Option<&str>, button: MessageButton) -> EvyMessage {
+    EvyMessage {
+        kind: MessageKind::Fix,
+        progress: progress.map(str::to_owned),
+        buttons: vec![button],
+        ..question("c1")
+    }
+}
+
+#[gpui::test]
+fn a_fix_shows_its_progress_and_stop(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    let stop = MessageButton::answer(STOP_FIX, &REPAIR_TEXT.fix.stop);
+    let mut said = fix(Some("Installing Ollama: 42%\nInstalling Pi…"), stop);
+    show_fix(&fx, cx, &said);
+    assert!(has(cx, "message-q-progress"));
+    // The header says it in every chat, and stops it too.
+    let line = "Installing Ollama: 42% · Installing Pi…";
+    assert_eq!(label(cx, "status-line").as_deref(), Some(line));
+    for button in ["message-q-stop", "stop-fix"] {
+        assert_eq!(label(cx, button).as_deref(), Some("Stop"));
+        click(cx, button);
+        assert_eq!(fx.commands(), [answered(STOP_FIX)]);
+    }
+    click(cx, "new-chat");
+    assert!(!has(cx, "message-q") && has(cx, "stop-fix"));
+
+    // It is ending: there is nothing to press.
+    said.progress = Some(REPAIR_TEXT.fix.stopping.clone());
+    said.buttons.clear();
+    show_fix(&fx, cx, &said);
+    let line = label(cx, "status-line");
+    assert_eq!(line.as_ref(), Some(&REPAIR_TEXT.fix.stopping));
+    assert!(!has(cx, "stop-fix"));
+}
+
+#[gpui::test]
+fn a_stopped_fix_shows_one_button(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    let held = &REPAIR_TEXT.fix.held.stopped;
+    show_fix(
+        &fx,
+        cx,
+        &fix(None, MessageButton::answer("go_on", &held.button)),
+    );
+    assert!(!has(cx, "message-q-stop") && !has(cx, "stop-fix"));
+    assert!(!has(cx, "message-q-progress"));
+    let button = label(cx, "message-q-go_on");
+    assert_eq!(button.as_ref(), Some(&held.button));
+    click(cx, "message-q-go_on");
+    assert_eq!(fx.commands(), [answered("go_on")]);
 }

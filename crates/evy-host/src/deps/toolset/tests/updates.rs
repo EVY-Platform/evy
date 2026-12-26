@@ -9,7 +9,7 @@ use evy_contracts::fill;
 use evy_contracts::installs::Source;
 
 use super::site::{Computer, FX, lines};
-use crate::deps::installs::{Installs, Look};
+use crate::deps::installs::{InstallHolds, Installs, Look};
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::{
     AfterFailure, FailedUpdate, Maintained as _, Provider as _, Resolved, Servers, UpdateProgress,
@@ -378,7 +378,9 @@ async fn only_what_evy_installed_is_removed() {
 
     // The next install starts afresh.
     let settings = computer.config.settings.install();
-    let mut installs = Installs::new("Hermes", std::sync::Arc::new(hermes), settings);
+    let hermes = std::sync::Arc::new(hermes);
+    let holds = InstallHolds::default();
+    let mut installs = Installs::new(("hermes", "Hermes"), hermes, settings, &holds);
     assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
     computer.ensure("hermes").await.unwrap();
 }

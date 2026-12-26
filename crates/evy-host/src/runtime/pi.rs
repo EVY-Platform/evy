@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
+use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
@@ -465,6 +466,10 @@ impl RuntimeAdapter for PiAdapter {
             settle(&set)?;
         }
         Ok(())
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.programs.holds().clone()
     }
 
     fn programs(&self) -> Vec<Resolved> {

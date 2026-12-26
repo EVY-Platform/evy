@@ -11,11 +11,11 @@ use evy_contracts::fill;
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles};
 
 use super::audit::Code;
+use super::fixes::Wanted;
 use super::launched::ToolCalls;
 use super::messages_state::Saying;
-use super::parts::FixState;
 use super::turn::{SessionPlan, Turn};
-use super::turn_state::{FixRequest, PauseCause, Resume, TurnEnd, TurnPhase};
+use super::turn_state::{PauseCause, Resume, TurnEnd, TurnPhase};
 use super::{AfterStop, Core, Preparation, StartReason};
 use crate::api::{ChunkKind, Event};
 use crate::config::Component;
@@ -49,16 +49,6 @@ impl Core {
     /// The first part that is not ready, as a reason to pause.
     pub(super) fn part_in_the_way(&self) -> Option<PauseCause> {
         part_of(&self.blocked_by_parts()?)
-    }
-
-    /// The fix a check of `tool` asks for, while it is not over.
-    pub(super) fn wanted_fix(&self, tool: &str) -> Option<PauseCause> {
-        let fix = self.hooks.fix.as_ref().filter(|fix| fix.tool == tool)?;
-        (*fix.state.borrow() == FixState::Wanted).then(|| {
-            PauseCause::Fix(FixRequest {
-                why: fix.why.clone(),
-            })
-        })
     }
 
     /// Pauses the running turn when a part it needs failed. Called after every input.
@@ -230,12 +220,12 @@ impl Core {
         if then.is_some() {
             return self.judge_end();
         }
-        let fixing = matches!(cause, PauseCause::Fix(_));
-        let state = (self.hooks.fix.as_ref()).filter(|_| fixing);
-        match state.map(|fix| fix.state.borrow().clone()) {
-            Some(FixState::Wanted) => return,
-            Some(FixState::Stopped(held)) => return self.fail_turn(held),
-            Some(FixState::Done) | None => {}
+        if let PauseCause::Fix(fix) = cause {
+            match self.wanted_fix(&fix.tool) {
+                Wanted::Waits(_) => return,
+                Wanted::Refused(told) => return self.fail_turn(told),
+                Wanted::Nothing => {}
+            }
         }
         // A switch that lets the task finish does not hold it up.
         if self.blocked_by_parts().is_some() || self.tools.holding().is_some() || self.ask_unsure()

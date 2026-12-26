@@ -11,6 +11,8 @@ use evy_test_support::waits;
 
 use super::*;
 use crate::config::Settings;
+use crate::process_group::group_alive;
+use crate::process_group::tests::{ROUNDS, chain, often};
 use crate::runtime::browser::macos_app;
 
 /// `config/fixtures/host/app_install.json`.
@@ -443,10 +445,16 @@ fn a_cleanup_command_is_waited_for_and_bounded() {
     settings.cleanup_timeout = Duration::from_millis(FX.cleanup.limit_ms);
     run(settings, &FX.cleanup.endless).unwrap_err();
     let group = evy_test_support::processes::read_pid_file(&pid);
-    let ended = waits::reached_blocking(TIMING.timeout(), || {
-        !crate::process_group::group_alive(group)
-    });
-    assert!(ended, "it still runs");
+    assert!(!group_alive(group), "it still runs");
+
+    settings.cleanup_timeout /= 4;
+    settings.cleanup_poll = often();
+    for _ in 0..ROUNDS {
+        let (folder, script) = chain();
+        run(settings, &script).unwrap_err();
+        let group = evy_test_support::processes::read_pid_file(&folder.path().join("pid"));
+        assert!(!group_alive(group), "what it started still runs");
+    }
 }
 
 #[test]

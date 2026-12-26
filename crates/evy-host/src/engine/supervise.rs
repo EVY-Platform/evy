@@ -8,8 +8,8 @@
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. A run of [`EngineSettings::restart_settled`] and `RestartRuntime` reset the
 //!   counter.
-//! - **Repair:** a runtime whose agent is not one EVY can use ([`UnfitInstall`]) is reinstalled once,
-//!   then fails ([`Core::repair`]).
+//! - **Repair:** a runtime that failed for good is for the fixes ([`super::fixes`]). An agent that is not
+//!   one EVY can use ([`UnfitInstall`]) is reinstalled once ([`Core::repair`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use super::fixes_state::{Stopper, Target};
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::{PauseCause, TurnEnd};
@@ -55,6 +56,7 @@ pub(super) enum Runtime {
         op: u64,
         why: StartReason,
         step: Option<String>,
+        stopper: Stopper,
     },
     Running(Arc<AcpConnection>),
     /// The next supervised restart is due at `until`, after `preparation`.
@@ -64,6 +66,8 @@ pub(super) enum Runtime {
     },
     Failed {
         error: String,
+        /// The agent does not fit, which showed at a start for this reason.
+        unfit: Option<(UnfitInstall, StartReason)>,
     },
 }
 
@@ -210,7 +214,7 @@ impl Core {
             AfterStop::Fail { why } => {
                 let text = self.stopped_text(&why, &how_it_stopped(stopped, left, cleanup));
                 self.log.warn(Component::Engine, text.clone());
-                self.runtime = Runtime::Failed { error: text };
+                self.set_failed(text);
             }
             AfterStop::Update => self.on_stopped_for_update(cleanup),
             // What is left could go on with a step while the next launch does it again.
@@ -249,10 +253,12 @@ impl Core {
         let prepares = preparation != Preparation::Skip;
         let op = self.next_op();
         self.show_starting(kind);
+        let stopper = Stopper::default();
         self.runtime = Runtime::Starting {
             op,
             why,
             step: prepares.then(|| preparing(kind)),
+            stopper: stopper.clone(),
         };
 
         let target = self.adapter(kind);
@@ -282,6 +288,13 @@ impl Core {
             let result = result.map(Box::new);
             TaskMsg::Started { op, result }
         };
+        let work = async move {
+            let started = stopper.run(work).await;
+            started.unwrap_or_else(|| TaskMsg::Started {
+                op,
+                result: Err(LaunchEnded(stopper.why()).into()),
+            })
+        };
         self.spawn_task(work, move |panic| TaskMsg::Started {
             op,
             result: Err(anyhow!("starting {kind} panicked: {panic}")),
@@ -299,6 +312,7 @@ impl Core {
             && *current == op
         {
             *s = step;
+            self.hear_launch();
         }
     }
 
@@ -332,6 +346,7 @@ impl Core {
                 op: current,
                 why,
                 step,
+                ..
             } if *current == op => (*why, step.is_none()),
             _ => {
                 if result.is_ok() {
@@ -348,6 +363,16 @@ impl Core {
             self.revoke_launch();
         }
         if let Err(e) = &result
+            && let Some(LaunchEnded(why)) = e.downcast_ref()
+        {
+            if !prepared {
+                return self.set_failed(why.clone());
+            }
+            // What the start began is ended first.
+            let why = why.clone();
+            return self.stop(None, self.kind, AfterStop::Fail { why });
+        }
+        if let Err(e) = &result
             && e.is::<ProgramsChanged>()
         {
             let line = format!("{e:#}; preparing {} again", self.kind);
@@ -357,7 +382,17 @@ impl Core {
         let result = match unfit_install(&result) {
             None => result,
             Some(unfit) => match self.beyond_repair(self.kind, &unfit) {
-                None => return self.repair(&unfit, why),
+                // A switch has steps of its own around its launches, and ends by itself.
+                None if matches!(why, StartReason::Switch | StartReason::RollBack) => {
+                    return self.repair(&unfit, why);
+                }
+                None => {
+                    self.fail_start(&anyhow!(unfit.to_string()));
+                    if let Runtime::Failed { unfit: found, .. } = &mut self.runtime {
+                        *found = Some((unfit, why));
+                    }
+                    return;
+                }
                 // Starting the same build again would not help.
                 Some(e) if why == StartReason::Supervised => return self.fail_start(&e),
                 Some(e) => Err(e),
@@ -383,14 +418,17 @@ impl Core {
         }
     }
 
-    /// Why `kind`, whose agent is `unfit`, is not reinstalled: it was, and has not run since, or EVY
-    /// did not install it. `None` when it can be.
+    /// Why `kind`, whose agent is `unfit`, is not reinstalled: its install waits for me, or it was, and has
+    /// not run since, or EVY did not install it. `None` when it can be.
     pub(super) fn beyond_repair(
         &self,
         kind: RuntimeKind,
         unfit: &UnfitInstall,
     ) -> Option<anyhow::Error> {
         let why = || -> Result<Option<String>> {
+            if self.hold_of(&Target::Part(PartId::agent(kind))).is_some() {
+                return Ok(Some(format!("{unfit}. {}", MESSAGES.stopped)));
+            }
             if self.reinstalled(kind)? {
                 let why = format!("{unfit}. EVY reinstalled {kind} and it still does not fit.");
                 return Ok(Some(why));
@@ -425,7 +463,7 @@ impl Core {
     }
 
     /// Reinstalls the runtime, whose agent is `unfit`, and starts it again, for `why`.
-    fn repair(&mut self, unfit: &UnfitInstall, why: StartReason) {
+    pub(super) fn repair(&mut self, unfit: &UnfitInstall, why: StartReason) {
         let kind = self.kind;
         self.log
             .warn(Component::Engine, format!("{unfit}; reinstalling {kind}"));
@@ -455,7 +493,21 @@ impl Core {
     fn fail_start(&mut self, error: &anyhow::Error) {
         let error = format!("{error:#}");
         self.log.error(Component::Engine, error.clone());
-        self.runtime = Runtime::Failed { error };
+        self.set_failed(error);
+    }
+
+    pub(super) fn set_failed(&mut self, error: String) {
+        self.runtime = Runtime::Failed { error, unfit: None };
+    }
+
+    /// Ends the launch that runs or is due, for `why`. The runtime is failed once it ended.
+    pub(super) fn end_launch(&mut self, why: String) {
+        match &mut self.runtime {
+            Runtime::Starting { stopper, .. } => stopper.stop(why),
+            Runtime::Stopping { then, .. } => *then = AfterStop::Fail { why },
+            Runtime::Backoff { .. } => self.set_failed(why),
+            Runtime::Stopped | Runtime::Running(_) | Runtime::Failed { .. } => {}
+        }
     }
 
     /// Settles which model the agent's cached sessions are for, before any is used: another than
@@ -590,9 +642,7 @@ impl Core {
                     delays.len()
                 ),
             );
-            self.runtime = Runtime::Failed {
-                error: format!("{kind} keeps stopping: {error}"),
-            };
+            self.set_failed(format!("{kind} keeps stopping: {error}"));
         }
     }
 
@@ -682,7 +732,7 @@ impl Core {
             Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
                 RuntimeState::Starting
             }
-            Runtime::Failed { error } => RuntimeState::Failed {
+            Runtime::Failed { error, .. } => RuntimeState::Failed {
                 error: error.clone(),
             },
             Runtime::Running(_) => {
@@ -697,6 +747,18 @@ impl Core {
         }
     }
 }
+
+/// A launch that was ended before it was done, and why.
+#[derive(Debug)]
+struct LaunchEnded(String);
+
+impl std::fmt::Display for LaunchEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LaunchEnded {}
 
 /// Why nothing starts after a stop that ended not all of the last launch.
 pub(super) fn still_running(left: &LeftRunning, error: Option<String>) -> anyhow::Error {

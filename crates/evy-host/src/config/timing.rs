@@ -48,6 +48,7 @@ pub struct Timing {
     pub model: ModelTiming,
     pub checks: CheckTiming,
     pub install: InstallTiming,
+    pub fixes: FixTiming,
     pub tool_updates: ToolUpdateTiming,
     pub pi: PiTiming,
     pub hermes: HermesTiming,
@@ -222,6 +223,16 @@ pub struct ModelTiming {
     pub stop_wait: Duration,
     #[serde(rename = "stop_poll_ms", with = "ms")]
     pub stop_poll: Duration,
+}
+
+/// The durations of [`FixSettings`](super::operational::FixSettings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixTiming {
+    #[serde(rename = "silent_timeout_ms", with = "ms")]
+    pub silent_timeout: Duration,
+    #[serde(rename = "repeat_window_ms", with = "ms")]
+    pub repeat_window: Duration,
 }
 
 /// When EVY looks for new versions of its tools by itself.

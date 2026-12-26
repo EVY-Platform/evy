@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::{Feature, ModelBinding, RuntimeKind};
 use evy_contracts::{fill, wire_name};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, ModelSettings, Settings};
+use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
@@ -156,6 +158,7 @@ struct Knobs {
     release: Option<String>,
     fail_condemn: usize,
     fail_prepare: usize,
+    close_prompt: usize,
     fail_start: usize,
     program_changed: usize,
     other_protocol: usize,
@@ -191,6 +194,8 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    prompts: AtomicUsize,
+    holds: InstallHolds,
     /// The next `prepare` installs the agent again.
     condemned: AtomicBool,
     knobs: Mutex<Knobs>,
@@ -218,6 +223,8 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            prompts: AtomicUsize::new(0),
+            holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
             features: FoundFeatures::new(kind),
@@ -294,6 +301,11 @@ impl FakeAdapter {
         self.knobs().release = Some(version.to_owned());
     }
 
+    /// The agent is not installed any more.
+    pub fn take_away(&self) {
+        self.condemned.store(true, Ordering::SeqCst);
+    }
+
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
         self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
@@ -307,6 +319,17 @@ impl FakeAdapter {
 
     pub fn fail_next_prepare(&self) {
         self.knobs().fail_prepare += 1;
+    }
+
+    /// The agent is gone, and I close the password prompt of its next install.
+    pub fn close_next_prompt(&self) {
+        self.take_away();
+        self.knobs().close_prompt += 1;
+    }
+
+    /// How often a `prepare` asked for my password.
+    pub fn prompts(&self) -> usize {
+        self.prompts.load(Ordering::SeqCst)
     }
 
     pub fn fail_next_starts(&self, n: usize) {
@@ -572,12 +595,13 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        self.prepares.fetch_add(1, Ordering::SeqCst);
         progress.report(format!("preparing {}…", self.agent_name()));
         let (fail, gate) = {
             let mut k = self.knobs();
             (take(&mut k.fail_prepare), k.prepare_gate.take())
         };
+        // It is counted once it took its gate: a test then sets the gate of the next.
+        self.prepares.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = gate {
             gate.notified().await;
         }
@@ -585,6 +609,15 @@ impl RuntimeAdapter for FakeAdapter {
             bail!("scripted prepare failure");
         }
         if self.condemned.load(Ordering::SeqCst) {
+            let program = self.kind.features_program();
+            if self.holds.reason(program).is_some() {
+                bail!("the install of {program} is held");
+            }
+            if take(&mut self.knobs().close_prompt) {
+                self.prompts.fetch_add(1, Ordering::SeqCst);
+                self.holds.hold(program, HoldReason::ClosedPrompt);
+                bail!("I closed the password prompt");
+            }
             self.reinstall();
         }
         self.features.read(&self.agent())?;
@@ -596,6 +629,10 @@ impl RuntimeAdapter for FakeAdapter {
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.name_model(profiles::binding(self.kind, model));
         Ok(())
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.holds.clone()
     }
 
     fn programs(&self) -> Vec<Resolved> {

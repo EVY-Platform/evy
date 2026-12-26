@@ -1,6 +1,7 @@
 //! Runs that came due while a host could not run them: they are offered after the fix, once, when no
 //! other computer ran them, and none starts by itself.
 
+use evy_contracts::messages::MessageKind;
 use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::log::LogSink;
 use evy_host::model::NoopModelManager;
@@ -194,8 +195,9 @@ async fn a_blocked_host_shows_no_missed_run() {
     hourly_missed(&host, 1);
     let question = asked(&mut host).await;
     model.breaks();
-    let snap = host.wait_snap("EVY is blocked", |s| s.blocked.is_some());
-    assert_eq!(snap.await.messages, []);
+    let blocked = |s: &HostSnapshot| s.blocked.is_some();
+    let messages = host.wait_snap("EVY is blocked", blocked).await.messages;
+    assert!(messages.iter().all(|m| m.kind == MessageKind::Fix));
     host.fixed_by(&model).await;
     assert_eq!(asked(&mut host).await, question, "it is the same question");
     host.shutdown().await;
@@ -611,7 +613,7 @@ async fn a_computer_that_comes_and_goes_leaves_two_questions_in_the_chat() {
     pair.a.fixed_by(&pair.model_a).await;
     pair.a.stands(1).await;
     pair.a.shutdown().await;
-    let said = |e: &Event| matches!(e, Event::MessageChanged(_));
+    let said = |e: &Event| matches!(e, Event::MessageChanged(m) if m.kind != MessageKind::Fix);
     assert!(!pair.a.seen[answered..].iter().any(said));
 }
 

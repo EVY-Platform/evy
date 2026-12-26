@@ -58,10 +58,14 @@ impl Window {
         self.host_on(RuntimeKind::Pi).await
     }
 
+    /// The host of the next result, whatever works of it.
+    pub(super) async fn started(&mut self) -> Host {
+        Host::of(self.result().await.expect("EVY starts"), Clock::manual().1)
+    }
+
     /// [`Self::host`], when it runs on `kind`.
     pub(super) async fn host_on(&mut self, kind: RuntimeKind) -> Host {
-        let started = self.result().await.expect("EVY starts");
-        let mut host = Host::of(started, Clock::manual().1);
+        let mut host = self.started().await;
         host.wait_ready(kind).await;
         host
     }
@@ -454,7 +458,7 @@ async fn a_saved_stop_is_read_before_anything_starts() {
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
     let hold = &saved["file"]["holds"][0];
     let tool = hold["tool"].as_str().unwrap();
-    host.wait_logged(&format!("{tool} stays stopped")).await;
+    host.wait_logged(&format!("{tool} waits for me")).await;
     // Only the line that says EVY starts came before it.
     let logged = |event: &&Event| matches!(event, Event::Log(_));
     assert_eq!(host.seen.iter().filter(logged).count(), 2);
@@ -462,7 +466,7 @@ async fn a_saved_stop_is_read_before_anything_starts() {
 }
 
 /// `local.json` as it is on disk.
-fn local_file(fixture: &HostFixture) -> Value {
+pub(super) fn local_file(fixture: &HostFixture) -> Value {
     let path = DataLayout::new(&fixture.dir).local_file();
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -759,7 +763,8 @@ async fn a_new_chat_history_keeps_a_stop() {
     let fixture = HostFixture::new();
     set_up(&fixture).await;
     let mut local = local_file(&fixture);
-    local["holds"] = json!([{"tool": "ollama", "why": "stopped"}]);
+    // Of the agent that is not in use: the stop of a part that works after all is over.
+    local["holds"] = json!([{"tool": "hermes", "why": "stopped"}]);
     let kept = draft(None, None, &FX.prompts.greeting);
     local["drafts"] = json!([kept]);
     let path = DataLayout::new(&fixture.dir).local_file();
@@ -767,9 +772,8 @@ async fn a_new_chat_history_keeps_a_stop() {
 
     let mut window = Window::open(&fixture);
     window.ask(StartRequest::StartFresh(StoreName::Chat));
-    let started = window.result().await.expect("EVY starts");
-    let mut host = Host::of(started, Clock::manual().1);
-    host.wait_logged("ollama stays stopped").await;
+    let mut host = window.started().await;
+    host.wait_logged("hermes waits for me").await;
     let logged = |event: &&Event| matches!(event, Event::Log(_));
     assert_eq!(host.seen.iter().filter(logged).count(), 2);
     host.shutdown().await;

@@ -28,6 +28,30 @@ crate::wire_enum! {
     }
 }
 
+/// The answer to the message of a fix that ends it.
+pub const STOP_FIX: &str = "stop";
+
+/// Why EVY does not go on with an install or a fix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HoldReason {
+    /// I pressed Stop.
+    Stopped,
+    /// I closed the password prompt.
+    ClosedPrompt,
+    /// Nothing here can ask for an administrator's password, so I have to run `command` myself.
+    NoAdministrator { command: String },
+    /// A download failed.
+    Network,
+}
+
+impl HoldReason {
+    /// It is my decision, or needs me: only I end it, also after EVY starts again.
+    pub fn lasts(&self) -> bool {
+        *self != HoldReason::Network
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessageButton {
@@ -78,6 +102,12 @@ impl EvyMessage {
     /// Whether it waits for me, and not for work that goes on meanwhile.
     pub fn asks(&self) -> bool {
         self.open && self.progress.is_none() && self.answers().next().is_some()
+    }
+
+    /// What EVY does now to fix what does not work.
+    pub fn fixing(&self) -> Option<&str> {
+        let fixes = self.open && self.kind == MessageKind::Fix;
+        self.progress.as_deref().filter(|_| fixes)
     }
 
     fn answers(&self) -> impl Iterator<Item = &MessageButton> {

@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::ModelSettings;
+use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -193,6 +194,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.
     fn programs(&self) -> Vec<Resolved>;
+
+    /// The tools its `prepare` does not install, whatever is missing.
+    fn install_holds(&self) -> InstallHolds;
 
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
     /// agent that `prepare` or `start` found to be none EVY can use

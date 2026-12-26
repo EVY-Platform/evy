@@ -49,8 +49,9 @@ impl Core {
         match message.kind {
             MessageKind::MissedRun => self.answer_missed(message, choice),
             MessageKind::UnsureAction => self.answer_unsure(message, choice),
-            kind @ (MessageKind::Fix | MessageKind::Notice) => {
-                let line = format!("nothing acts on an answer to a {} message", kind.as_str());
+            MessageKind::Fix => self.answer_fix(&message.subject, choice),
+            MessageKind::Notice => {
+                let line = "nothing acts on an answer to a notice";
                 self.log.error(Component::Engine, line);
             }
         }
@@ -61,6 +62,11 @@ impl Core {
         if let Err(error) = self.store.save_message(&message) {
             return self.store_failed(StoreName::Chat, &error);
         }
+        self.show_message(message);
+    }
+
+    /// Shows `message`, which is saved.
+    pub(super) fn show_message(&mut self, message: EvyMessage) {
         let open = &mut self.snap.messages;
         open.retain(|m| m.id != message.id);
         if message.open {

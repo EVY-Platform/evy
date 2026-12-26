@@ -10,6 +10,7 @@
     "agents_model": "its own model, {model}, does not work: {reason}",
     "session": "it did not open a chat: {error}",
     "left_running": "a process of the last launch is still running ({ids})",
+    "no_network": "it could not be downloaded",
     "not_stopped": "a process of the last launch may still be running ({error})"
   },
   "steps": {
@@ -34,6 +35,48 @@
   "messages": {
     "conversation": "A message from EVY",
     "copy_details": "Copy the details"
+  },
+  "fix": {
+    "working": "{trouble}. EVY is fixing it.",
+    "kinds": {
+      "install": { "doing": "Installing {name}", "did": "installed {name}", "stopped": "I stopped the install of {name}" },
+      "reinstall": { "doing": "Installing {name} again", "did": "installed {name} again", "stopped": "I stopped the install of {name}" },
+      "put_back": { "doing": "Putting back the earlier {name}", "did": "put back the earlier {name}", "stopped": "I stopped EVY from putting back the earlier {name}" },
+      "start_again": { "doing": "Starting {name} again", "did": "started {name} again", "stopped": "I stopped EVY from starting {name} again" },
+      "download_again": { "doing": "Downloading {name} again", "did": "downloaded {name} again", "stopped": "I stopped the download of {name}" },
+      "other_agent": { "doing": "Changing to the other agent", "did": "changed to the other agent", "stopped": "I stopped the change to the other agent" }
+    },
+    "checking": { "doing": "Checking {name}", "did": "checked {name}", "stopped": "I stopped the work on {name}" },
+    "going_on": "{doing}…",
+    "step": "{doing}: {step}",
+    "stopping": "Stopping…",
+    "still_running": "Stopping… This still runs: {left}",
+    "stop": "Stop",
+    "fixed": "EVY {did}. {name} works again.",
+    "works_again": "{name} works again.",
+    "on_other_agent": "{trouble}, and EVY could not fix it. EVY is running on {agent} now.",
+    "told": "EVY can’t fix this by itself. {trouble}.",
+    "tried": "What EVY tried: {tried}.",
+    "try_again": "Try again",
+    "held": {
+      "stopped": { "text": "{stopped}. EVY can’t work until {name} does.", "tool": "{stopped}. EVY can’t use it until it is installed.", "button": "Install now" },
+      "closed_prompt": { "text": "EVY needs my password to install {name}, and I didn’t enter it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask again" },
+      "no_administrator": { "text": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "tool": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "button": "Try again" },
+      "network": { "text": "EVY couldn’t download {name}. It needs the internet for that.", "tool": "EVY couldn’t download {name}. It needs the internet for that.", "button": "Try again" }
+    },
+    "update_closed": "EVY needs my password to update {name}, and I didn’t enter it. The version that is there stays.",
+    "update_unavailable": "EVY can’t ask for an administrator’s password here, so it can’t update {name}. The version that is there stays. I can run this myself: {command}",
+    "record": {
+      "line": "{kind}: {how}",
+      "failed": "tried, and {reason}",
+      "not_available": "not available",
+      "skipped": "does not apply: {reason}",
+      "silent": "it said nothing for {minutes} minutes",
+      "interrupted": "EVY closed in the middle of it",
+      "needs": "what it needs stopped working",
+      "fits": "its install is not at fault",
+      "repeated": "it broke again soon after EVY fixed it"
+    }
   },
   "unchecked": {
     "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",

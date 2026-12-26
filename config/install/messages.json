@@ -30,5 +30,6 @@
   "waiting": "waiting for another EVY on this computer to finish installing",
   "failed": "{tool} could not be installed: {reason}. {next}",
   "retried": "EVY can try again in {minutes}.",
-  "stopped": "EVY will ask again the next time it starts."
+  "stopped": "EVY does not try again until I say so.",
+  "by_me": "I stopped its install"
 }

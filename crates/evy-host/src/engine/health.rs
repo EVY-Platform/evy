@@ -205,7 +205,7 @@ impl Core {
 
     fn agent_found(&self, part: &Part) -> Found {
         match &self.runtime {
-            Runtime::Failed { error } => return Found::failed(error),
+            Runtime::Failed { error, .. } => return Found::failed(error),
             Runtime::Stopping {
                 then: AfterStop::Fail { why },
                 ..
@@ -429,6 +429,32 @@ impl Core {
         for part in parts {
             self.request_full_check(part, Asker::Health);
         }
+    }
+
+    /// Forgets how `part` and what needs it were, and has them checked in full.
+    pub(super) fn check_anew(&mut self, id: PartId) {
+        for (part, subject) in self.subjects() {
+            if (part.id == id || part.needs.contains(&id))
+                && let Some(check) = self.health.of_mut(&subject)
+            {
+                check.begin_again();
+            }
+        }
+    }
+
+    /// The part `id` as its checks left it. `None`: it is not required, or a check of it is due.
+    pub(super) fn settled_part(&self, id: PartId) -> Option<PartStatus> {
+        let part = self.required_parts().find(|part| part.id == id)?;
+        let due = (self.subjects().iter())
+            .filter(|(of, _)| of.id == id)
+            .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due));
+        Some(self.status_of(part)).filter(|status| !due && status.health != PartHealth::Checking)
+    }
+
+    /// The part `id` as it is now. `None`: it is not required.
+    pub(super) fn part_now(&self, id: PartId) -> Option<PartStatus> {
+        let part = self.required_parts().find(|part| part.id == id)?;
+        Some(self.status_of(part))
     }
 
     /// A check that was asked for has not ended.

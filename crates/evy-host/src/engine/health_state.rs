@@ -190,6 +190,14 @@ impl FullCheck {
         self.wanted |= self.running.is_none();
     }
 
+    /// What it was of may have changed: it is as if it had never been checked.
+    pub(super) fn begin_again(&mut self) {
+        *self = FullCheck {
+            wanted: true,
+            ..FullCheck::default()
+        };
+    }
+
     /// Takes the result of the quick look `op`, unless it was of what was there before. The full
     /// check follows when it failed, and when it finds again what a look before it missed: only that
     /// check makes the part ready.

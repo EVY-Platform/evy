@@ -258,9 +258,7 @@ impl Core {
             Err(e) => {
                 self.log
                     .error(Component::Engine, format!("going back failed too: {e:#}"));
-                self.runtime = Runtime::Failed {
-                    error: format!("{e:#}"),
-                };
+                self.set_failed(format!("{e:#}"));
             }
         }
     }

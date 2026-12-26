@@ -13,6 +13,7 @@ use crate::config::Component;
 use crate::engine::Core;
 use crate::engine::audit::{AuditReason, Code};
 use crate::engine::facts::OWN_TOOLS;
+use crate::engine::fixes::Wanted;
 use crate::engine::messages_state::Saying;
 use crate::engine::operations::Event as Audit;
 use crate::engine::policy::Category;
@@ -88,7 +89,16 @@ impl Core {
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
         }
-        let Some(cause) = (self.wanted_fix(tool)).or_else(|| self.part_in_the_way()) else {
+        let wanted = match self.request_fix(tool) {
+            Wanted::Nothing => None,
+            Wanted::Waits(cause) => Some(cause),
+            Wanted::Refused(told) => {
+                deny(reply, Denial::Unavailable);
+                self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
+                return None;
+            }
+        };
+        let Some(cause) = wanted.or_else(|| self.part_in_the_way()) else {
             return Some(reply);
         };
         if let Some(turn) = self.turn.as_mut() {

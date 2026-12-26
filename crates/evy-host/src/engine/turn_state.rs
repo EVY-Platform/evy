@@ -64,7 +64,9 @@ pub(super) enum PauseCause {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FixRequest {
-    /// What is being fixed, in a sentence without its full stop.
+    /// The tool whose call asked for it.
+    pub(super) tool: String,
+    /// What is missing, in a sentence without its full stop.
     pub(super) why: String,
 }
 

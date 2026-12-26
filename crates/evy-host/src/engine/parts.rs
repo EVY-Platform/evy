@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Duration;
 
 use anyhow::Result;
+use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 #[cfg(feature = "test-support")]
 use tokio::sync::oneshot;
@@ -14,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::checks::{HostChecks, NoChecks, PartChecks};
 use super::clock::Clock;
+use super::fixes_state::{FixHandler, Need};
 use super::history::Gate;
 use super::intent::ollama::OllamaExtractor;
 use super::intent::steer::SteerReader;
@@ -177,27 +179,10 @@ pub struct EngineHooks {
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
     /// How often the stores were read for what became of a task's steps.
     pub step_reads: Arc<AtomicUsize>,
-    /// A fix that a check of a step asks for.
-    pub fix: Option<FixSeam>,
-}
-
-/// A fix that fails no part, as a check asks for it.
-#[derive(Clone, Debug)]
-pub struct FixSeam {
-    /// The tool whose check asks for it.
-    pub tool: String,
-    /// What is fixed, in a sentence without its full stop.
-    pub why: String,
-    pub state: watch::Receiver<FixState>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FixState {
-    /// It is needed, or runs.
-    Wanted,
-    Done,
-    /// I stopped it. The text is what the task it paused ends with.
-    Stopped(String),
+    /// What makes some of the fixes, instead of what EVY has for them.
+    pub fixes: Vec<(PartId, FixKind, FixHandler)>,
+    /// What some tools need, and the fix that a call of one asks for.
+    pub needs: Vec<Need>,
 }
 
 /// One operation whose classifier inputs the engine projected.
