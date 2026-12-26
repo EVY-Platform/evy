@@ -30,6 +30,8 @@ pub(super) enum Subject {
     Server { gave_up: bool },
     /// EVY's own model.
     EvysModel,
+    /// Claude, for the host's own questions.
+    Claude,
     /// The agent of this launch.
     Agent(u64),
     /// The model only the agent's profile names.

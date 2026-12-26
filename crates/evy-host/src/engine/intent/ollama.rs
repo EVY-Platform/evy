@@ -1,40 +1,27 @@
-//! The local model's answers for the host, each one tool-free call to Ollama's native chat
-//! endpoint: what the owner asked for in a turn, what a web page is about, and whether a message
-//! sent during a task is about that task.
+//! The local model as it answers the host's questions ([`super::reader`]), each one tool-free call to
+//! Ollama's native chat endpoint.
 //!
-//! All use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
+//! It is the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
 //! or loaded twice. The model manager pulls it, this never does: with the model missing a call
-//! fails as [`Failure::MissingWeights`].
-//!
-//! Every call is a new conversation with a versioned prompt and reply schema
-//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
-//! `config/contracts/steer.json`), at temperature zero.
+//! fails as [`Failure::MissingWeights`]. Only an Ollama on this computer is asked.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::Result;
-use async_trait::async_trait;
-use evy_contracts::{OLLAMA, fill};
+use evy_contracts::OLLAMA;
 use reqwest::StatusCode;
+#[cfg(feature = "test-support")]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
-use crate::config::SteerSettings;
+use super::Failure;
+use super::contract::{Chat, IntentOptions};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::config::limits::IntentLimits;
-use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
-use crate::engine::intent::Failure;
-use crate::engine::intent::contract::{
-    Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
-};
-use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
-use crate::engine::policy::table::PERMISSIONS;
+use crate::config::{ModelTiming, Settings};
 #[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
-use crate::text::head;
 
 /// Whether the model can run here, without loading or pulling it.
 #[cfg(feature = "test-support")]
@@ -48,15 +35,18 @@ pub struct Probe {
     pub digest: Option<String>,
 }
 
-pub(crate) struct OllamaExtractor {
+/// What a question and its answer may be at most.
+#[derive(Clone, Copy)]
+pub(super) struct MaxBytes {
+    pub request: usize,
+    pub response: usize,
+}
+
+pub(crate) struct OllamaAnswers {
     origin: OllamaOrigin,
     model: String,
-    timeout: Duration,
     #[cfg(feature = "test-support")]
     probe_timeout: Duration,
-    limits: IntentLimits,
-    page: PageSubjectSettings,
-    steer: SteerSettings,
     http: reqwest::Client,
 }
 
@@ -118,40 +108,26 @@ struct ShowReply {
     requires: Option<String>,
 }
 
-impl OllamaExtractor {
-    pub(crate) fn new(settings: &Settings) -> OllamaExtractor {
+impl OllamaAnswers {
+    pub(crate) fn new(settings: &Settings) -> OllamaAnswers {
         let model = settings.model();
-        OllamaExtractor::with(
-            model.ollama().clone(),
-            model.id(),
-            settings.engine(),
-            model.timing(),
-        )
+        OllamaAnswers::with(model.ollama().clone(), model.id(), model.timing())
     }
 
     /// The client uses no proxy and follows no redirect, so a request reaches the configured origin
     /// and nothing else.
-    fn with(
-        origin: OllamaOrigin,
-        model: &str,
-        engine: &EngineSettings,
-        timing: ModelTiming,
-    ) -> OllamaExtractor {
+    pub(super) fn with(origin: OllamaOrigin, model: &str, timing: ModelTiming) -> OllamaAnswers {
         let http = reqwest::Client::builder()
             .connect_timeout(timing.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .expect("reqwest client");
-        OllamaExtractor {
+        OllamaAnswers {
             origin,
             model: model.to_owned(),
-            timeout: engine.intent.timeout,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
-            limits: engine.intent.limits,
-            page: engine.page_subject.clone(),
-            steer: engine.steer.clone(),
             http,
         }
     }
@@ -233,56 +209,21 @@ impl OllamaExtractor {
             .await?)
     }
 
-    /// Extract the owner's request. A message that cannot be sent whole is a failure
-    /// ([`Failure::OversizedRequest`]) and is never shortened. Every piece of evidence in the reply must
-    /// be the owner's own words. A failure is its reason code only.
-    pub(crate) async fn run(&self, message: &str) -> Result<Candidates, Failure> {
-        let chat = INTENT.chat();
-        let request = self.request(&chat, user_turn(message), self.limits.max_request_bytes)?;
-        let reply = self
-            .chat(&request, self.timeout, self.limits.max_response_bytes)
-            .await?;
-        if reply.used() >= chat.options.num_ctx {
-            return Err(Failure::Truncated);
-        }
-        let candidates =
-            Candidates::parse(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)?;
-        candidates
-            .validate(message)
-            .map_err(|_invalid| Failure::InvalidEvidence)?;
-        Ok(candidates)
-    }
-
-    /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
-    /// (a permission category, or the unknown word).
-    pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
-        let limits = &self.page.limits;
-        let user = page_turn(page, limits.max_field_bytes);
-        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
-        let named: PageSubjectReply =
-            (self.ask(&PAGE_SUBJECT.chat(), user, bytes, self.page.timeout)).await?;
-        if !PERMISSIONS.vocabulary.subjects().contains(&named.subject) {
-            return Err(Failure::InvalidReply);
-        }
-        Ok(named.subject)
-    }
-
-    /// The model's reply to `user` under `chat`. A request or a reply over its size of `max_bytes`
-    /// is a failure; neither is ever shortened.
-    async fn ask<T: DeserializeOwned>(
+    /// The model's reply to `user` under `chat`, as JSON text. A request or a reply over its size of
+    /// `max_bytes` is a failure; neither is ever shortened.
+    pub(super) async fn answer(
         &self,
         chat: &Chat<'_>,
         user: String,
-        max_bytes: (usize, usize),
+        max_bytes: MaxBytes,
         timeout: Duration,
-    ) -> Result<T, Failure> {
-        let (max_request, max_response) = max_bytes;
-        let request = self.request(chat, user, max_request)?;
-        let reply = self.chat(&request, timeout, max_response).await?;
+    ) -> Result<String, Failure> {
+        let request = self.request(chat, user, max_bytes.request)?;
+        let reply = self.chat(&request, timeout, max_bytes.response).await?;
         if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
+        Ok(reply.message.content)
     }
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
@@ -376,76 +317,6 @@ impl OllamaExtractor {
     }
 }
 
-#[async_trait]
-impl IntentExtractor for OllamaExtractor {
-    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
-        self.run(&message).await
-    }
-}
-
-#[async_trait]
-impl PageNamer for OllamaExtractor {
-    async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
-        self.name_page(&page).await
-    }
-}
-
-#[async_trait]
-impl SteerReader for OllamaExtractor {
-    async fn read(&self, question: SteerQuestion) -> SteerReading {
-        let limits = &self.steer.limits;
-        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
-        let user = STEER.user_turn(&question);
-        (self
-            .ask(&STEER.chat(), user, bytes, self.steer.timeout)
-            .await)
-            .map(|read: SteerReply| read.about)
-            .into()
-    }
-}
-
-/// The user turn of a naming: the address line, then the title line, each value cut to
-/// `max_bytes` at a character boundary.
-fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
-    let u = &PAGE_SUBJECT.user;
-    let cut = |text: &str| head(text, max_bytes).to_owned();
-    let title = page
-        .title
-        .as_deref()
-        .map_or_else(|| u.no_title.clone(), cut);
-    [
-        fill(&u.address, &[("address", &cut(&page.address))]),
-        fill(&u.title, &[("title", &title)]),
-    ]
-    .join(&u.separator)
-}
-
-/// The user turn: the owner's message verbatim, then what the owner quoted, each as its own
-/// section.
-fn user_turn(message: &str) -> String {
-    let u = &INTENT.user;
-    let quoted: Vec<String> = quoted_spans(message)
-        .into_iter()
-        .map(|(start, end)| {
-            let quote = message
-                .get(start..end)
-                .expect("quoted_spans returns char_indices positions");
-            fill(&u.quoted_item, &[("text", quote)])
-        })
-        .collect();
-    let quoted = if quoted.is_empty() {
-        u.none.clone()
-    } else {
-        quoted.join("\n")
-    };
-    [
-        fill(&u.message, &[("text", message)]),
-        fill(&u.quoted, &[("items", &quoted)]),
-        u.no_selections.clone(),
-    ]
-    .join(&u.separator)
-}
-
 /// Whether dotted version `running` is older than `required`. Unparseable versions are not
 /// compared.
 #[cfg(feature = "test-support")]
@@ -461,6 +332,3 @@ fn older(running: &str, required: &str) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
-mod tests;

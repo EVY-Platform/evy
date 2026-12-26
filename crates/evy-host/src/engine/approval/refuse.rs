@@ -7,7 +7,7 @@ use evy_contracts::parts::{Blocked, PartId, troubles};
 use tokio::sync::oneshot;
 
 use super::native::answer_native;
-use super::unchecked::{CLASSIFIER, Cause, Part, Unmade};
+use super::unchecked::{CLASSIFIER, Cause, Unmade};
 use super::{Asks, OpState, deny};
 use crate::acp::PermissionReply;
 use crate::config::Component;
@@ -50,8 +50,10 @@ impl Core {
             self.say(Saying::notice(chat, about, told.clone()));
         }
         self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
-        if matches!(cause, Cause::Prerequisite(Part::Model)) {
-            self.request_full_check(PartId::LocalModel, Asker::Health);
+        if let Cause::Prerequisite(part) = cause
+            && part != PartId::Classifier
+        {
+            self.request_full_check(part, Asker::Health);
         }
     }
 

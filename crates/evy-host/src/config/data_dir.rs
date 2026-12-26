@@ -19,6 +19,7 @@ struct LayoutNames {
     db: &'static str,
     local_file: &'static str,
     sync_addr: &'static str,
+    models: &'static str,
     logs: &'static str,
     host_log: &'static str,
     ollama_log: &'static str,
@@ -40,6 +41,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     db: "evy.db",
     local_file: "local.json",
     sync_addr: "sync.addr",
+    models: "models.json",
     logs: "logs",
     host_log: "host.log",
     ollama_log: "ollama.log",
@@ -63,6 +65,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// evy.db                        SQLite
 /// local.json                    what must be readable without the stores: my drafts and my stops
 /// sync.addr                     bound sync socket addresses (written by the engine)
+/// models.json                   which model each layer asks, when I chose one (EVY only reads it)
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
 /// logs/hermes-gateway.log       output of the Hermes gateway
@@ -112,6 +115,10 @@ impl DataLayout {
 
     pub fn db(&self) -> PathBuf {
         self.root.join(LAYOUT.db)
+    }
+
+    pub(crate) fn models_file(&self) -> PathBuf {
+        self.root.join(LAYOUT.models)
     }
 
     /// `local.json`: read and written while the lock is held.

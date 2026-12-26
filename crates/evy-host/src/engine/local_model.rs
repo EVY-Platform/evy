@@ -2,6 +2,9 @@
 
 use super::Core;
 use crate::config::Component;
+use crate::config::claude::Layer;
+use crate::runtime::profiles;
+use evy_contracts::parts::PartId;
 
 impl Core {
     /// Starts the model manager, once: for the first runtime that accepts its settings.
@@ -17,11 +20,21 @@ impl Core {
         self.check_model_context();
     }
 
+    /// The part that answers `layer`, one of the host's own questions.
+    pub(super) fn part_of(&self, layer: Layer) -> PartId {
+        if self.config.settings.model().layers().is_claude(layer) {
+            PartId::Claude
+        } else {
+            PartId::LocalModel
+        }
+    }
+
     /// Logs a warning when the model serves less context than the selected runtime plans for: the
-    /// model manager does not know which runtime is selected.
+    /// model manager does not know which runtime is selected. One that chats with Claude plans for none.
     pub(super) fn check_model_context(&mut self) {
-        let expected = self.adapter(self.selected).context_window();
-        if let Some(len) = self.snap.model.context_length
+        let planned = profiles::binding(self.selected, self.config.settings.model()).context;
+        if let Some(expected) = planned
+            && let Some(len) = self.snap.model.context_length
             && len < expected
             && self.context_warned != Some(len)
         {

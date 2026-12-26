@@ -150,10 +150,6 @@ impl RuntimeAdapter for Hooked {
         self.inner.kind()
     }
 
-    fn context_window(&self) -> u64 {
-        self.inner.context_window()
-    }
-
     fn check_settings(&self) -> Result<()> {
         self.inner.check_settings()
     }

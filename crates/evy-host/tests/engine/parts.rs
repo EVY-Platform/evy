@@ -19,6 +19,8 @@ use super::*;
 
 #[path = "parts/agents.rs"]
 mod agents;
+#[path = "parts/claude.rs"]
+mod claude;
 #[path = "parts/steps.rs"]
 mod steps;
 
@@ -26,8 +28,8 @@ mod steps;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Of {
     Server,
-    /// EVY's own model.
     Model,
+    Claude,
     /// The model only the agent's profile names.
     AgentsModel,
     Agent,
@@ -37,6 +39,7 @@ fn of(checked: &Checked) -> Of {
     match checked {
         Checked::Server { .. } => Of::Server,
         Checked::Agent { .. } => Of::Agent,
+        Checked::Claude => Of::Claude,
         Checked::Model(target) if target.model == Settings::defaults().model().id() => Of::Model,
         Checked::Model(_) => Of::AgentsModel,
     }
@@ -273,7 +276,7 @@ async fn a_host_with_every_part_ready_is_not_blocked() {
     assert_eq!(snap.blocked, None);
     let required: Vec<PartId> = (packaged().iter())
         .map(|part| part.id)
-        .filter(|id| *id != PartId::Hermes)
+        .filter(|id| ![PartId::Hermes, PartId::Claude].contains(id))
         .collect();
     assert_eq!(ids(&snap.parts), required);
     for part in &snap.parts {

@@ -46,7 +46,7 @@ If you run Ollama yourself, start it with `OLLAMA_CONTEXT_LENGTH=65536 ollama se
 
 ### Configuration
 
-EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`) or the Ollama address (`EVY_OLLAMA_URL`), export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default.
+EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`) or the Ollama address (`EVY_OLLAMA_URL`), export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default. While you develop, each part of EVY that asks a model can [use Claude](docs/dev_notes.md#using-claude-while-you-develop) in place of the local model.
 
 | System | Data directory |
 | --- | --- |

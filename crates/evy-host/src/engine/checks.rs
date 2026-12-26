@@ -10,6 +10,7 @@ use evy_contracts::parts::{REPAIR_TEXT, SubCheck};
 
 use crate::config::Settings;
 use crate::model::check::{ModelChecks, ModelFault, ModelTarget};
+use crate::model::claude::{Claude, ClaudeFault};
 
 /// What a check is asked of: the part as it is there now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub enum Checked {
         program: Option<PathBuf>,
     },
     Model(ModelTarget),
+    /// The owner's Claude Code.
+    Claude,
     /// Where the programs of an agent were found.
     Agent {
         programs: Vec<PathBuf>,
@@ -32,6 +35,7 @@ pub enum CheckFault {
     /// Its program is not where it was found.
     Gone(PathBuf),
     Model(ModelFault),
+    Claude(ClaudeFault),
     /// An agent refused to open a session, with this error.
     Session(String),
 }
@@ -51,12 +55,14 @@ pub trait PartChecks: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct HostChecks {
     model: ModelChecks,
+    claude: Claude,
 }
 
 impl HostChecks {
-    pub fn new(settings: &Settings) -> HostChecks {
+    pub fn new(settings: &Settings, claude: Claude) -> HostChecks {
         HostChecks {
             model: ModelChecks::new(settings),
+            claude,
         }
     }
 }
@@ -78,6 +84,7 @@ impl PartChecks for HostChecks {
         match of {
             Checked::Server { .. } | Checked::Agent { .. } => self.check(of).await?,
             Checked::Model(target) => self.model.listed(target).await?,
+            Checked::Claude => drop(self.claude.program()?),
         }
         Ok(Vec::new())
     }
@@ -89,6 +96,7 @@ impl PartChecks for HostChecks {
                 self.model.server(address).await?;
             }
             Checked::Model(target) => self.model.answers(target).await?,
+            Checked::Claude => self.claude.answers().await?,
             Checked::Agent { programs } => there(programs).await?,
         }
         Ok(())
@@ -97,10 +105,13 @@ impl PartChecks for HostChecks {
 
 /// What [`EngineParts::new`](super::EngineParts::new) starts with, so that an engine nobody gave its
 /// checks never says a part works.
+#[cfg(feature = "test-support")]
 pub(super) struct NoChecks;
 
+#[cfg(feature = "test-support")]
 const NO_CHECKS: &str = "no check";
 
+#[cfg(feature = "test-support")]
 #[async_trait]
 impl PartChecks for NoChecks {
     async fn look(&self, of: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
@@ -118,6 +129,12 @@ impl From<ModelFault> for CheckFault {
     }
 }
 
+impl From<ClaudeFault> for CheckFault {
+    fn from(fault: ClaudeFault) -> CheckFault {
+        CheckFault::Claude(fault)
+    }
+}
+
 impl CheckFault {
     /// What to tell me, after the part's name.
     pub fn reason(&self) -> String {
@@ -130,7 +147,16 @@ impl CheckFault {
             CheckFault::Model(ModelFault::Silent { address }) => {
                 fill(&texts.silent, &[("address", address)])
             }
-            CheckFault::Model(ModelFault::Late) => texts.late.clone(),
+            CheckFault::Model(ModelFault::Late) | CheckFault::Claude(ClaudeFault::Late) => {
+                texts.late.clone()
+            }
+            CheckFault::Claude(ClaudeFault::NoProgram { program }) => {
+                fill(&texts.no_claude, &[("program", program)])
+            }
+            CheckFault::Claude(ClaudeFault::Refused(error)) => fill(
+                &texts.claude_refused,
+                &[("error", error.trim_end_matches('.'))],
+            ),
             CheckFault::Session(error) => fill(&texts.session, &[("error", error)]),
             CheckFault::Model(ModelFault::Refused(error)) => {
                 fill(&texts.refused, &[("error", error)])
@@ -138,7 +164,10 @@ impl CheckFault {
             CheckFault::Model(ModelFault::NotListed { address, model }) => {
                 fill(&texts.not_listed, &[("address", address), ("model", model)])
             }
-            CheckFault::Model(ModelFault::WrongAnswer) => texts.wrong_answer.clone(),
+            CheckFault::Model(ModelFault::WrongAnswer)
+            | CheckFault::Claude(ClaudeFault::WrongAnswer | ClaudeFault::TooLong) => {
+                texts.wrong_answer.clone()
+            }
             CheckFault::Model(ModelFault::TooSlow { took, limit }) => {
                 let values = [("took", &*seconds(took)), ("limit", &*seconds(limit))];
                 fill(&texts.too_slow, &values)
@@ -159,10 +188,18 @@ mod tests {
 
     use super::*;
     use crate::config::defaults::MODEL;
+    use crate::deps::environment::HostEnvironment;
 
     type Asked = Arc<Mutex<Vec<String>>>;
 
     const HAS: &str = "small";
+
+    fn checks() -> HostChecks {
+        let settings = Settings::defaults();
+        let nobody = HostEnvironment::from_vars([]);
+        let claude = Claude::new(&settings, PathBuf::new(), nobody);
+        HostChecks::new(&settings, claude)
+    }
 
     /// As a model server that has one model, which answers the plain question.
     async fn respond(State(asked): State<Asked>, uri: Uri) -> Json<Value> {
@@ -190,7 +227,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new().fallback(respond).with_state(asked.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let checks = HostChecks::new(&Settings::defaults());
+        let checks = checks();
         let paths = &OLLAMA.paths;
         let server = Checked::Server {
             address: address.clone(),
@@ -222,7 +259,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let [one, two] = ["one", "two"].map(|name| folder.path().join(name));
         std::fs::write(&one, "").unwrap();
-        let checks = HostChecks::new(&Settings::defaults());
+        let checks = checks();
         let agent = |programs: &[&PathBuf]| Checked::Agent {
             programs: programs.iter().map(|program| (*program).clone()).collect(),
         };

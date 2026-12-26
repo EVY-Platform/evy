@@ -120,11 +120,12 @@ impl Environment {
 }
 
 /// The variables that name a program.
-const PROGRAMS: [EnvTarget; 4] = [
+const PROGRAMS: [EnvTarget; 5] = [
     EnvTarget::OllamaBinary,
     EnvTarget::PiBinary,
     EnvTarget::PiAcpBinary,
     EnvTarget::HermesBinary,
+    EnvTarget::ClaudeBinary,
 ];
 
 /// Where EVY looks for the programs it uses, before their usual places.
@@ -231,7 +232,7 @@ pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<Strin
         return Ok(None);
     };
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        bail!("{name} must be an Ollama model name such as name:tag, without spaces");
+        bail!("{name} must be a model name, without spaces");
     }
     Ok(Some(text))
 }

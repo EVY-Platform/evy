@@ -643,7 +643,7 @@ fn explained(error: anyhow::Error, failure: &str) -> anyhow::Error {
 }
 
 /// Whether `program` is a file this account may run.
-fn runnable(program: &Path) -> bool {
+pub(crate) fn runnable(program: &Path) -> bool {
     program.is_file() && rustix::fs::access(program, rustix::fs::Access::EXEC_OK).is_ok()
 }
 

@@ -277,3 +277,47 @@ fn two_launches_do_not_interleave() {
     });
     assert!(written());
 }
+
+/// Hermes knows Anthropic's address and the model's context itself, and finds the login of the owner's
+/// Claude Code.
+#[test]
+fn the_choice_of_claude_is_written_and_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = adapter(tmp.path());
+    launch(&local).unwrap();
+    let before = tree(&local);
+    let env = crate::config::Environment::from_pairs([("EVY_CHAT_MODEL", "claude")]);
+    let settings = crate::config::Settings::resolve(&env).unwrap();
+    let config = config_in(tmp.path()).with_settings(settings);
+    let owner = || {
+        let place = ("CLAUDE_CONFIG_DIR".into(), "/its/place".into());
+        HostEnvironment::from_vars(owner().vars().iter().cloned().chain([place]))
+    };
+
+    let claude = HermesAdapter::for_owner(&config, owner());
+    claude.write_model(&claude.model).unwrap();
+    let mut expected = before.clone();
+    let chosen = json!({ "provider": "anthropic", "default": "claude-sonnet-5-6" });
+    expected["model"] = chosen;
+    assert_eq!(tree(&claude), expected);
+    let binding = launch(&claude).unwrap();
+    assert_eq!(
+        binding,
+        profiles::binding(RuntimeKind::Hermes, &claude.model)
+    );
+    assert_eq!(
+        tree(&claude),
+        expected,
+        "a launch adds none of the local model's"
+    );
+
+    let passed = |a: &HermesAdapter| {
+        let env = a.environment().unwrap();
+        env.iter().any(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+    };
+    assert!(passed(&claude));
+    let local = HermesAdapter::for_owner(&config_in(tmp.path()), owner());
+    assert!(!passed(&local));
+    local.write_model(&local.model).unwrap();
+    assert_eq!(tree(&local), before);
+}

@@ -1,0 +1,39 @@
+{
+  "model": "claude-sonnet-5-6",
+  "provider": "anthropic",
+  "pi": {
+    "api": "anthropic-messages",
+    "pass": ["ANTHROPIC_OAUTH_TOKEN"],
+    "signed_in": ["auth", "check", "--provider", "{provider}"],
+    "sign_in": "PI_CODING_AGENT_DIR={agent} {pi} auth login {provider}"
+  },
+  "hermes": {
+    "pass": ["CLAUDE_CONFIG_DIR"]
+  },
+  "code": {
+    "program": "claude",
+    "args": [
+      "--print",
+      "--model", "{model}",
+      "--system-prompt", "{system}",
+      "--json-schema", "{schema}",
+      "--output-format", "json",
+      "--tools", "",
+      "--strict-mcp-config",
+      "--setting-sources", "",
+      "--disable-slash-commands",
+      "--no-session-persistence"
+    ],
+    "pass": ["HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
+    "max_output_bytes": 262144,
+    "plain": {
+      "system": "Answer the question in as few words as you can.",
+      "schema": {
+        "type": "object",
+        "properties": { "answer": { "type": "string" } },
+        "required": ["answer"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

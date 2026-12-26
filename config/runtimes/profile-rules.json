@@ -157,15 +157,15 @@
         },
         {
           "path": "model.base_url",
-          "launches": "all"
+          "launches": "some"
         },
         {
           "path": "model.context_length",
-          "launches": "all"
+          "launches": "some"
         },
         {
           "path": "model.ollama_num_ctx",
-          "launches": "all"
+          "launches": "some"
         }
       ]
     },

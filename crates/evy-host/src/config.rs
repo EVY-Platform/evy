@@ -5,6 +5,7 @@
 //! ([`environment`]), validated and derived into URLs ([`endpoints`]) once, at the application
 //! boundary. [`HostConfig`] carries it; each component receives only the part it uses.
 
+pub mod claude;
 mod data_dir;
 pub(crate) mod defaults;
 pub mod endpoints;
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use claude::{LayerModels, Source};
 use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
 use evy_contracts::os::Os;
@@ -211,6 +213,7 @@ pub struct ModelSettings {
     context_variable: String,
     host_variable: String,
     use_proxy: bool,
+    layers: LayerModels,
 }
 
 impl ModelSettings {
@@ -272,6 +275,11 @@ impl ModelSettings {
     pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
     }
+
+    /// Which layers ask Claude in place of this model.
+    pub fn layers(&self) -> &LayerModels {
+        &self.layers
+    }
 }
 
 impl Settings {
@@ -315,6 +323,7 @@ impl Settings {
 
         let home = env.system_path(EnvTarget::Home);
         let data_dir = data_directory(os, env, home.as_deref())?;
+        let layers = LayerModels::resolve(env, data_dir.as_deref(), cfg!(debug_assertions))?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
             name: HOST.name.clone(),
@@ -349,6 +358,7 @@ impl Settings {
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
+            layers,
         };
 
         let tools = tool_settings(&operational);
@@ -460,8 +470,14 @@ impl Settings {
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
             EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
+            EnvTarget::ChatModel
+            | EnvTarget::RequestsModel
+            | EnvTarget::PagesModel
+            | EnvTarget::SteeringModel => Some(Source::Local.as_str().to_owned()),
+            EnvTarget::ClaudeModel => Some(self.model.layers.claude_model().to_owned()),
             EnvTarget::DataDir
             | EnvTarget::DataHome
+            | EnvTarget::ClaudeBinary
             | EnvTarget::OllamaBinary
             | EnvTarget::PiBinary
             | EnvTarget::PiAcpBinary

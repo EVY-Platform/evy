@@ -62,6 +62,12 @@ pub mod settings_keys {
         &STORAGE.settings_keys.name
     }
 
+    /// What the profile of `kind` was last given to chat with. None is saved: the local model.
+    pub fn chat_model(kind: RuntimeKind) -> String {
+        let prefix = &STORAGE.settings_keys.chat_model_prefix;
+        format!("{prefix}{}", kind.as_str())
+    }
+
     /// The install EVY rebuilt because its agent did not fit, until that agent runs.
     pub fn reinstalled(kind: RuntimeKind) -> String {
         let prefix = &STORAGE.settings_keys.reinstalled_prefix;

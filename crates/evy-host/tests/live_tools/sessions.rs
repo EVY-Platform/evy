@@ -349,5 +349,5 @@ async fn pi_a_stopped_reply_then_a_new_import() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes; run by scripts/pre-push.sh --live"]
 async fn hermes_a_stopped_reply_then_a_new_import() {
-    a_stopped_reply_then_a_new_import(HermesAdapter::new).await;
+    Box::pin(a_stopped_reply_then_a_new_import(HermesAdapter::new)).await;
 }

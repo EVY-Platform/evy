@@ -174,9 +174,6 @@ pub trait RuntimeAdapter: Send + Sync {
     /// `None` leaves every `~` path unresolved.
     fn file_home(&self) -> Option<PathBuf>;
 
-    /// The context the runtime plans its chats for: the model must serve at least this much.
-    fn context_window(&self) -> u64;
-
     /// Whether the runtime can run with its settings. The engine asks before every start, before
     /// it prepares a switch, and before it starts the model, which is given the same settings.
     fn check_settings(&self) -> Result<()>;

@@ -97,6 +97,7 @@ impl Core {
             Required::Always => true,
             Required::AgentInUse => part.id == PartId::agent(self.kind),
             Required::ModelOnThisComputer => self.snap.model.local,
+            Required::HostAsksClaude => self.config.settings.model().layers().host_asks_claude(),
         }
     }
 
@@ -155,6 +156,7 @@ impl Core {
             },
             Check::Ollama => self.server_found(part),
             Check::Model => self.model_found(part),
+            Check::Claude => self.last_check(part),
             Check::AgentSession => self.agent_found(part),
         }
     }
@@ -266,6 +268,7 @@ impl Core {
                 gave_up: gave_up(state),
             }),
             Check::Model => (*state == ModelState::Ready).then_some(Subject::EvysModel),
+            Check::Claude => Some(Subject::Claude),
             Check::AgentSession => {
                 self.conn()?;
                 Some(Subject::Agent(self.launched.as_ref()?.number))
@@ -355,6 +358,7 @@ impl Core {
                 program: self.tools.server_program().map(|p| p.program.clone()),
             },
             Subject::EvysModel => Checked::Model(self.evys_target()),
+            Subject::Claude => Checked::Claude,
             Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
             Subject::Agent(_) => {
                 let programs = self.adapter(self.kind).programs();
@@ -373,6 +377,10 @@ impl Core {
                 format!("{} {version}", self.snap.model.endpoint)
             }
             Subject::EvysModel => said(&self.evys_target()),
+            Subject::Claude => {
+                let layers = self.config.settings.model().layers();
+                layers.claude_model().to_owned()
+            }
             Subject::AgentsModel { target, .. } => said(target),
             Subject::Agent(launch) => match &self.snap.runtime.agent {
                 Some(agent) => format!("{} {}, launch {launch}", agent.name, agent.version),
@@ -410,7 +418,7 @@ impl Core {
         check.wanted
             && check.running.is_none()
             && match subject {
-                Subject::Server { .. } => true,
+                Subject::Server { .. } | Subject::Claude => true,
                 Subject::Agent(_) => self.turn.is_none(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
                     self.turn.is_none() && !self.health.asks_a_model()

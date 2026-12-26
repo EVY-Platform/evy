@@ -10,6 +10,7 @@
 //! (checked against Ollama 0.40.21).
 
 pub mod check;
+pub mod claude;
 mod install;
 mod servers;
 
