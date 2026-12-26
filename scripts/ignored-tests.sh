@@ -7,8 +7,8 @@
 # Both run ignored tests as a check of scripts/check.sh, whose function is one line:
 #   check_<name>() { cargo nextest run ... --run-ignored only --profile <profile>; }
 # The profile's `default-filter` in .config/nextest.toml selects them, and nextest itself says here
-# which tests that is. The command may take --release, --locked, --workspace, -p <package> and --lib;
-# another way to select tests on the command line fails, as this script would not see it. So does a
+# which tests that is. The command may take --release, --locked, --workspace, -p <package>, --lib and
+# --test <name>; another way to select tests on the command line fails, as this script would not see it. So does a
 # workflow that runs ignored tests with a command of its own. scripts/lib/ci-checks.awk finds the
 # checks the workflows run, and `scripts/pre-push.sh --list` names those of the hook.
 #
