@@ -7,6 +7,7 @@ use evy_contracts::runtime_names::{Feature, Features};
 use evy_host::api::{Draft, ModelState, ModelStatus, StartRequest};
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
+use evy_host::runtime::fake::agent_command;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 use evy_test_support::processes::kill;
@@ -919,7 +920,7 @@ async fn the_variable_alone_marks_a_process() {
     // The fake agent waits for its first request. macOS shows its environment, unlike that of the
     // system's own programs.
     let start = |name: &str, mark: Option<&str>| {
-        let mut command = tokio::process::Command::new(AGENT);
+        let mut command = agent_command(AGENT);
         command
             .arg("--state-dir")
             .arg(tmp.path().join(name))
