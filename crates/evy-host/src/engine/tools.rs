@@ -62,7 +62,7 @@ impl Core {
             return self.begin_tool_change(change, manager);
         }
         match self.tools.answer(action, tool, &self.tool_uses()) {
-            Answer::Does if asked || self.tools.entry(tool).may_try() => {
+            Answer::Does if asked || self.may_update(tool) => {
                 self.begin_tool_change(change, manager);
             }
             Answer::Does | Answer::Nothing => {}
@@ -71,6 +71,14 @@ impl Core {
                 self.tools.entry_mut(tool).failure = Some(refused);
             }
         }
+    }
+
+    /// EVY may update `tool` by itself: its latest version did not fail, and its update does not wait for me.
+    fn may_update(&self, tool: usize) -> bool {
+        let name = &self.tools.all()[tool].name;
+        let holds = self.folder.local.holds();
+        let held = holds.iter().any(|hold| hold.update && hold.tool == *name);
+        !held && self.tools.entry(tool).is_untried()
     }
 
     /// Neither the runtime nor the model server is on its way up or down, so neither installs its
@@ -339,7 +347,9 @@ impl Core {
                     entry.known.checked_at_ms = Some(now);
                     entry.check_failure = None;
                     checked.push(entry.known.clone());
-                    if self.tools.update_state(tool, &uses) == UpdateState::Available {
+                    if self.tools.update_state(tool, &uses) == UpdateState::Available
+                        && self.may_update(tool)
+                    {
                         self.tools.queue_update(tool);
                     }
                 }
@@ -385,7 +395,7 @@ impl Core {
         let Job::Do(change) = running.job else {
             return;
         };
-        let Change { action, tool, by } = change;
+        let Change { action, tool, .. } = change;
         let label = self.tools.label(tool).to_owned();
         let latest = self.tools.entry(tool).known.latest.clone();
         if action == ToolAction::Remove && result.is_ok() {
@@ -428,29 +438,24 @@ impl Core {
         if running.stops_runtime {
             self.launch(self.selected, StartReason::Manual, Preparation::Ensure);
         }
-        self.tool_change_ended(&change, by, result);
+        self.tool_change_ended(change, result);
     }
 
     /// Tells the fix that asked for `change` how it ended, and me what only I can let go on.
-    fn tool_change_ended(
-        &mut self,
-        change: &Change,
-        by: ChangeBy,
-        result: Result<(), FailedChange>,
-    ) {
+    fn tool_change_ended(&mut self, change: Change, result: Result<(), FailedChange>) {
         let name = self.tools.all()[change.tool].name.clone();
-        let updated = change.action == ToolAction::Update;
-        if by == ChangeBy::Fix {
+        if change.by == ChangeBy::Fix {
             // One that was stopped may have changed something, and did not look.
             self.tools.ask_look();
-            self.on_tool_installed(&name, result);
-        } else if let Err(failed) = result
-            && updated
-            && let Some(reason) = failed.held.filter(HoldReason::lasts)
-        {
-            self.hold_update(&name, reason);
-        } else if updated && !self.tools.entry(change.tool).declined {
-            self.release_update(&name);
+            return self.on_tool_installed(&name, result);
+        }
+        if change.action != ToolAction::Update {
+            return;
+        }
+        match result.map_err(|failed| failed.held.filter(HoldReason::lasts)) {
+            Ok(()) => self.release_update(&name),
+            Err(Some(reason)) => self.hold_update(&name, reason),
+            Err(None) => {}
         }
     }
 

@@ -3,20 +3,27 @@
 
 use evy_contracts::installs::Source;
 use evy_host::deps::fake::FakeTool;
+use evy_host::engine::Need;
 
+use super::asked::{Chrome, needs_chrome};
 use super::*;
 
 /// The Ollama of the computer, whose manager EVY's host has.
 fn managed(bench: &Bench) -> (Arc<FakeTool>, Opts) {
     let ollama = FakeTool::new("ollama");
     ollama.publish("1.0.0");
+    let opts = with_tools(bench, &[&ollama]);
+    (ollama, opts)
+}
+
+fn with_tools(bench: &Bench, tools: &[&Arc<FakeTool>]) -> Opts {
     let dir = bench.fixture.dir.parent().unwrap();
-    let manager = FakeTool::manager(dir, std::slice::from_ref(&ollama)).unwrap();
-    let opts = Opts {
+    let tools: Vec<Arc<FakeTool>> = tools.iter().map(|tool| (*tool).clone()).collect();
+    let manager = FakeTool::manager(dir, &tools).unwrap();
+    Opts {
         tools: Some(Arc::new(manager)),
         ..bench.opts()
-    };
-    (ollama, opts)
+    }
 }
 
 #[tokio::test]
@@ -155,5 +162,37 @@ async fn a_part_that_breaks_during_its_own_fix_fails_that_step() {
     host.press(&again, "try_again");
     assert_eq!(host.fixed().await.text, named(&texts().works_again, "Pi"));
     host.wait_ready(RuntimeKind::Pi).await;
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_tool_i_stopped_is_not_installed_for_another_that_needs_it() {
+    let bench = Bench::new(&[]);
+    let chrome = Arc::new(Chrome::default());
+    let hermes = FakeTool::new("hermes");
+    hermes.publish("1.0.0");
+    let mut opts = with_tools(&bench, &[&hermes]);
+    let page = Need {
+        handler: FixHandler::Tool("hermes".to_owned()),
+        ..needs_chrome(&bench, &chrome)
+    };
+    let first = Need {
+        tool: "another".to_owned(),
+        ..page.clone()
+    };
+    opts.hooks.needs = vec![first, page];
+    let kept = bench.stopped_before("hermes");
+    let mut host = bench.ready_with(opts).await;
+    host.offers(&["go_on"]).await;
+    bench.fixture.fakes.pi.hold_turns().unwrap();
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    hook.check("page", call("public_page")).await;
+    bench.fixture.fakes.pi.release_turns().unwrap();
+    let ended = host.finish(&chat).await.error.expect("it is refused");
+    assert!(
+        ended.starts_with("I stopped the install of Chrome."),
+        "{ended}"
+    );
+    assert_eq!((hermes.installs(), bench.holds()), (0, kept));
     bench.end(host).await;
 }

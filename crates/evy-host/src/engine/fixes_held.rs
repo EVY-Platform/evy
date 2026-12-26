@@ -2,14 +2,14 @@
 //!
 //! Each is written to `local.json` before anything else happens, and every [`InstallHolds`] of the tool
 //! has it too, so nothing installs it. It ends with the button of its message ([`Core::answer_fix`]), or
-//! when the tool is there after all.
+//! when its part works after all.
 
 use anyhow::Result;
 use evy_contracts::messages::HoldReason;
 use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 
-use super::fixes_state::{AfterHand, End, State, Target};
+use super::fixes_state::{End, FixHandler, Mend, State, Target};
 use super::local_file::Hold;
 use super::{Core, Exit};
 use crate::config::Component;
@@ -33,13 +33,9 @@ impl Core {
     /// Whoever installs knows what waits for me before anything prepares. Called once, at the start.
     pub(super) fn keep_holds(&mut self) {
         let holds = self.folder.local.holds();
-        for hold in &holds {
-            if hold.update {
-                self.tools.decline(&hold.tool, true);
-            } else {
-                for owner in self.holders(&hold.tool) {
-                    owner.hold(&hold.tool, hold.why.clone());
-                }
+        for hold in holds.iter().filter(|hold| !hold.update) {
+            for holder in self.holders(&hold.tool) {
+                holder.hold(&hold.tool, hold.why.clone());
             }
         }
         // The file says what is held: it is written first.
@@ -63,12 +59,48 @@ impl Core {
         holders
     }
 
-    /// The part that does not work while `held`, a tool or a part, is held.
-    fn held_part(&self, held: &str) -> Option<PartId> {
+    /// What cannot be fixed while `held`, a tool or a part, is held.
+    fn held_target(&self, held: &str) -> Option<Target> {
         let itself = (PartId::ALL.into_iter()).find(|part| part.as_str() == held);
         let agents = [self.kind].into_iter().chain(RuntimeKind::ALL);
         let mut with_tools = agents.map(PartId::agent).chain([PartId::Ollama]);
-        itself.or_else(|| with_tools.find(|part| tools_of(*part).contains(&held)))
+        (itself.map(Target::Part))
+            .or_else(|| self.fixes.handlers.need_of(held))
+            .or_else(|| {
+                let part = with_tools.find(|part| tools_of(*part).contains(&held))?;
+                Some(Target::Part(part))
+            })
+    }
+
+    /// What of `target` waits for me: a tool it is fixed with, or itself.
+    pub(super) fn hold_of(&self, target: &Target) -> Option<Hold> {
+        let itself = target.subject();
+        let mut names = vec![itself.as_str()];
+        match target {
+            Target::Part(part) => names.extend(tools_of(*part)),
+            Target::Tool(tool) => {
+                let need = self.fixes.handlers.need(tool);
+                if let Some(FixHandler::Tool(installs)) = need.map(|need| &need.handler) {
+                    names.push(installs);
+                }
+            }
+            Target::Update(_) => return None,
+        }
+        let mut holds = self.folder.local.holds().into_iter();
+        holds.find(|hold| !hold.update && names.contains(&hold.tool.as_str()))
+    }
+
+    /// The end of the work on `target`, which waits for me. `kind`: the fix that goes on when I say so.
+    fn held(&self, target: &Target, hold: Hold, kind: Option<FixKind>) -> State {
+        let installs = || match target {
+            Target::Tool(tool) => self.fixes.handlers.need(tool).map(|need| need.kind),
+            _ => (!self.holders(&hold.tool).is_empty()).then_some(FixKind::Install),
+        };
+        State::Ended(End::Held {
+            kind: kind.or_else(installs),
+            tool: hold.tool.clone(),
+            reason: hold.why,
+        })
     }
 
     /// Writes `hold` to `local.json`. Whether it is there: EVY stops when it cannot be written.
@@ -105,77 +137,33 @@ impl Core {
                 return;
             }
         }
-        for Hold { tool, why, update } in self.folder.local.holds() {
-            if update {
-                self.show_held_update(&tool, why);
+        for hold in self.folder.local.holds() {
+            if hold.update {
+                self.show_held_update(&hold.tool, hold.why);
                 continue;
             }
-            let Some(part) = self.held_part(&tool) else {
-                continue;
-            };
-            let holders = self.holders(&tool);
-            if holders.iter().any(|holder| holder.reason(&tool).is_none()) {
-                // It is there by now: whoever found it let go of it.
-                self.let_free(part, &tool, &holders);
+            if self.fixes.mends().any(|mend| mend.tells_of(&hold.tool)) {
                 continue;
             }
-            let held = End::Held {
-                kind: (!holders.is_empty()).then_some(FixKind::Install),
-                tool,
-                reason: why,
+            let Some(target) = self.held_target(&hold.tool) else {
+                continue;
             };
-            let target = Target::Part(part);
-            match self.fixes.mend_mut(&target) {
-                Some(mend) => {
-                    if matches!(mend.end(), Some(End::Told { .. } | End::Ready(_))) {
-                        mend.state = State::Ended(held);
-                    }
-                }
-                None => self.add_mend(target, State::Ended(held)),
+            let held = self.held(&target, hold, None);
+            match self.fixes.mend(&target).map(Mend::end) {
+                None => self.add_mend(target, held),
+                Some(Some(End::Told { .. } | End::Ready(_))) => self.set_state(&target, held),
+                Some(_) => {}
             }
         }
     }
 
-    /// Nothing holds `tool` of `part` any more, which I did not need the button for.
-    fn let_free(&mut self, part: PartId, tool: &str, holders: &[InstallHolds]) {
-        for holder in holders {
-            if let Some(reason) = holder.reason(tool) {
-                holder.clear_hold(tool, reason.as_ref());
-            }
-        }
-        if !self.forget_hold(tool, false) {
-            return;
-        }
-        if let Some(mend) = self.fixes.mend_mut(&Target::Part(part)) {
-            match &mut mend.state {
-                state @ State::Ended(End::Held { .. }) => *state = State::Waiting,
-                State::Stopping { then, .. } => *then = AfterHand::Again,
-                _ => {}
-            }
-        }
-    }
-
-    /// Whether `part` failed because something of it waits for me. Then its work ends there.
-    pub(super) fn meets_refusal(
-        &mut self,
-        target: &Target,
-        part: PartId,
-        kind: Option<FixKind>,
-    ) -> bool {
-        let refused = tools_of(part).into_iter().find_map(|tool| {
-            let reasons = self.holders(tool).into_iter();
-            let mut lasting = reasons.filter_map(|holder| holder.reason(tool)?);
-            Some((tool, lasting.find(HoldReason::lasts)?))
-        });
-        let Some((tool, reason)) = refused else {
+    /// Whether something of `target` waits for me. Then the work on it ends there.
+    pub(super) fn meets_refusal(&mut self, target: &Target, kind: Option<FixKind>) -> bool {
+        let Some(hold) = self.hold_of(target) else {
             return false;
         };
-        let held = End::Held {
-            tool: tool.to_owned(),
-            reason,
-            kind: kind.or(Some(FixKind::Install)),
-        };
-        self.set_state(target, State::Ended(held));
+        let held = self.held(target, hold, kind);
+        self.set_state(target, held);
         true
     }
 
@@ -260,7 +248,6 @@ impl Core {
     /// Nothing holds the update of `tool` any more.
     pub(super) fn release_update(&mut self, tool: &str) {
         if self.forget_hold(tool, true) {
-            self.tools.decline(tool, false);
             self.drop_mend(&Target::Update(tool.to_owned()));
         }
     }

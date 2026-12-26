@@ -129,7 +129,7 @@ impl Run {
 #[derive(Debug)]
 struct Scripted {
     of: (PartId, FixKind),
-    applies: Applies,
+    applies: Arc<Mutex<Applies>>,
     runs: mpsc::UnboundedSender<Run>,
     left: Arc<Mutex<Vec<String>>>,
 }
@@ -137,7 +137,7 @@ struct Scripted {
 #[async_trait]
 impl FixWork for Scripted {
     fn applies(&self) -> Applies {
-        self.applies.clone()
+        self.applies.lock().unwrap().clone()
     }
 
     async fn run(&self, progress: ProgressSink) -> Result<(), FixFailed> {
@@ -183,12 +183,15 @@ impl Bench {
         bench
     }
 
-    fn add(&mut self, part: PartId, kind: FixKind, applies: Applies) {
-        let handler = FixHandler::Work(self.work(part, kind, applies));
+    /// The fix of `kind` for `part` can be made as the returned value says.
+    fn add(&mut self, part: PartId, kind: FixKind, applies: Applies) -> Arc<Mutex<Applies>> {
+        let applies = Arc::new(Mutex::new(applies));
+        let handler = FixHandler::Work(self.work(part, kind, applies.clone()));
         self.handlers.push((part, kind, handler));
+        applies
     }
 
-    fn work(&self, part: PartId, kind: FixKind, applies: Applies) -> Arc<dyn FixWork> {
+    fn work(&self, part: PartId, kind: FixKind, applies: Arc<Mutex<Applies>>) -> Arc<dyn FixWork> {
         Arc::new(Scripted {
             of: (part, kind),
             applies,
@@ -269,6 +272,21 @@ impl Bench {
 
     fn holds(&self) -> Value {
         start::local_file(&self.fixture)["holds"].clone()
+    }
+
+    /// `held` waits for me as EVY starts, because I pressed Stop. Returns what the file says of it.
+    fn stopped_before(&self, held: &str) -> Value {
+        let layout = DataLayout::new(&self.fixture.dir);
+        std::fs::create_dir_all(&self.fixture.dir).unwrap();
+        let holds = json!([{"tool": held, "why": "stopped"}]);
+        let mut local = if layout.local_file().exists() {
+            start::local_file(&self.fixture)
+        } else {
+            json!({"stores": {}, "drafts": [], "computers": []})
+        };
+        local["holds"] = holds.clone();
+        std::fs::write(layout.local_file(), local.to_string()).unwrap();
+        holds
     }
 
     async fn end(mut self, mut host: Host) {

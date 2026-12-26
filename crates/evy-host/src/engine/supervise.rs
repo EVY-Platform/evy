@@ -23,7 +23,7 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::fixes_state::Stopper;
+use super::fixes_state::{Stopper, Target};
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::{PauseCause, TurnEnd};
@@ -418,14 +418,17 @@ impl Core {
         }
     }
 
-    /// Why `kind`, whose agent is `unfit`, is not reinstalled: it was, and has not run since, or EVY
-    /// did not install it. `None` when it can be.
+    /// Why `kind`, whose agent is `unfit`, is not reinstalled: its install waits for me, or it was, and has
+    /// not run since, or EVY did not install it. `None` when it can be.
     pub(super) fn beyond_repair(
         &self,
         kind: RuntimeKind,
         unfit: &UnfitInstall,
     ) -> Option<anyhow::Error> {
         let why = || -> Result<Option<String>> {
+            if self.hold_of(&Target::Part(PartId::agent(kind))).is_some() {
+                return Ok(Some(format!("{unfit}. {}", MESSAGES.stopped)));
+            }
             if self.reinstalled(kind)? {
                 let why = format!("{unfit}. EVY reinstalled {kind} and it still does not fit.");
                 return Ok(Some(why));

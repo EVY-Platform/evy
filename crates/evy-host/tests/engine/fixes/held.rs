@@ -188,7 +188,15 @@ async fn a_button_drawn_for_another_reason_clears_nothing() {
     host.press(&drawn, "try_again");
     left_alone(&mut bench, &mut host).await;
     assert_eq!(bench.holds(), kept);
-    assert_eq!(fixes_in(&host.snap()), [now]);
+    assert_eq!(fixes_in(&host.snap()), std::slice::from_ref(&now));
+
+    // Its installer was refused for something else since, which no message tells yet.
+    let holds = bench.model.install_holds();
+    holds.hold("ollama", HoldReason::ClosedPrompt);
+    host.press(&now, "try_again");
+    host.wait_logged("for another reason by now").await;
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(bench.holds(), kept);
     bench.end(host).await;
 }
 
@@ -266,7 +274,8 @@ async fn a_stopped_install_that_cannot_be_ended_names_what_still_runs() {
 async fn try_again_after_a_network_failure_does_not_meet_a_hold() {
     let bench = Bench::new(&[]);
     let pi = &bench.fixture.fakes.pi;
-    // As the install of an agent leaves it: nothing is tried for a while.
+    pi.take_away();
+    // As its install leaves it: nothing is tried for a while.
     (pi.install_holds()).hold(RuntimeKind::Pi.features_program(), HoldReason::Network);
     let mut host = bench.start();
     let told = host.offers(&["try_again"]).await;
@@ -312,5 +321,90 @@ async fn the_four_refusals_read_differently() {
     bench.checks.works(OLLAMA);
     run.succeeds();
     host.fixed().await;
+    bench.end(host).await;
+}
+
+/// Whoever installs has it only from the file.
+#[tokio::test]
+async fn what_the_file_holds_is_held_whatever_an_installer_knows() {
+    let mut bench = Bench::new(&all_of_ollama());
+    bench.checks.breaks(OLLAMA);
+    let mut host = bench.start();
+    let held = stopped_install(&mut bench, &mut host).await;
+    let kept = bench.holds();
+    bench.forget_holds();
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(fixes_in(&host.snap()), [held]);
+    assert_eq!(bench.holds(), kept);
+    // It ends when the part works after all.
+    bench.checks.works(OLLAMA);
+    host.look_now();
+    let works = named(&texts().works_again, "Ollama");
+    assert_eq!(host.fixed().await.text, works);
+    assert_eq!(bench.holds(), json!([]));
+    bench.end(host).await;
+}
+
+#[tokio::test]
+async fn a_stop_that_a_quit_cuts_short_is_still_a_stop() {
+    let mut bench = Bench::new(&[
+        (MODEL, FixKind::DownloadAgain),
+        (MODEL, FixKind::StartAgain),
+    ]);
+    bench.checks.breaks(MODEL);
+    *bench.left.lock().unwrap() = vec!["curl (4121)".to_owned()];
+    let mut host = bench.start();
+    let run = bench.run_of(MODEL, FixKind::DownloadAgain).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    host.fix("it is stopping", |m| m.buttons.is_empty()).await;
+    let kept = bench.holds();
+    host.shutdown().await;
+    drop(run);
+
+    let mut host = bench.start();
+    let held = host.offers(&["go_on"]).await;
+    assert_eq!(held.id, message.id);
+    assert_eq!(record(&held).len(), record(&message).len(), "none is spent");
+    left_alone(&mut bench, &mut host).await;
+    assert_eq!(bench.holds(), kept);
+    host.press(&held, "go_on");
+    let run = bench.run_of(MODEL, FixKind::DownloadAgain).await;
+    bench.checks.works(MODEL);
+    run.succeeds();
+    host.fixed().await;
+    bench.end(host).await;
+}
+
+/// A switch reinstalls its target by itself, without the runner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
+    let bench = Bench::new(&[]);
+    let pi = &bench.fixture.fakes.pi;
+    let mut host = bench.fixture.ready_on(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+    let kept = bench.stopped_before("pi-acp");
+    pi.speak_other_protocol_on_next_starts(1);
+    let mut host = bench.start_with(Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..bench.opts()
+    });
+    host.wait_ready(RuntimeKind::Hermes).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    let back = |s: &HostSnapshot| {
+        s.switch
+            .as_ref()
+            .is_some_and(|switch| switch.error.is_some())
+            && s.runtime.kind == RuntimeKind::Hermes
+            && s.blocked.is_none()
+    };
+    let snap = host.wait_snap("back on Hermes", back).await;
+    let error = snap.switch.unwrap().error.unwrap();
+    assert!(
+        error.ends_with("EVY does not try again until I say so."),
+        "{error}"
+    );
+    assert_eq!([pi.condemns(), pi.starts()], [0, 1]);
+    assert_eq!(bench.holds(), kept);
     bench.end(host).await;
 }

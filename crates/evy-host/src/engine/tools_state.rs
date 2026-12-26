@@ -44,8 +44,6 @@ pub(super) struct Entry {
     /// What to tell me of anything that failed but an update, which `known` has, or a check.
     pub failure: Option<String>,
     pub check_failure: Option<String>,
-    /// Its update needs a password that EVY did not get: it does not ask again by itself.
-    pub declined: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +157,6 @@ impl Tools {
                     }),
                 failure: None,
                 check_failure: None,
-                declined: false,
             })
             .collect();
         let any = !entries.is_empty();
@@ -292,13 +289,6 @@ impl Tools {
         Some(running.stopper.clone())
     }
 
-    /// The update of the tool named `name` waits for me, or not any more.
-    pub(super) fn decline(&mut self, name: &str, declined: bool) {
-        if let Some(tool) = self.all().iter().position(|t| t.name == name) {
-            self.entry_mut(tool).declined = declined;
-        }
-    }
-
     pub(super) fn check_when_due(&mut self, now: Instant, every: Duration) {
         if self.check_at.is_some_and(|at| at <= now) {
             self.check_at = Some(now + every);
@@ -320,16 +310,13 @@ impl Tools {
         }
     }
 
-    /// Queues the update that EVY makes by itself after a check found a newer version of `tool`. A
-    /// version whose update failed is not tried again.
+    /// Queues the update that EVY makes by itself after a check found a newer version of `tool`.
     pub(super) fn queue_update(&mut self, tool: usize) {
-        if self.entries[tool].may_try() {
-            self.queue(Job::Do(Change {
-                action: ToolAction::Update,
-                tool,
-                by: ChangeBy::Evy,
-            }));
-        }
+        self.queue(Job::Do(Change {
+            action: ToolAction::Update,
+            tool,
+            by: ChangeBy::Evy,
+        }));
     }
 
     /// The first job that can begin, off the queue. `settled`: nothing is starting or stopping, so
@@ -477,11 +464,9 @@ impl Entry {
         self.looked.as_ref()?.way.as_ref()
     }
 
-    /// EVY may update it by itself to the latest version.
-    pub(super) fn may_try(&self) -> bool {
-        !self.declined
-            && self.known.latest.is_some()
-            && self.known.failed_version != self.known.latest
+    /// The latest version is known, and its update did not fail.
+    pub(super) fn is_untried(&self) -> bool {
+        self.known.latest.is_some() && self.known.failed_version != self.known.latest
     }
 
     fn update(&self, version: Option<&str>) -> UpdateState {
@@ -511,7 +496,6 @@ impl Entry {
     /// The update to `latest` failed.
     pub(super) fn update_failed(&mut self, failed: &FailedChange, latest: &str) {
         if failed.held.as_ref().is_some_and(HoldReason::lasts) {
-            self.declined = true;
             self.failure = Some(failed.message.clone());
         } else {
             self.known.failed_version = Some(latest.to_owned());
@@ -520,7 +504,6 @@ impl Entry {
     }
 
     pub(super) fn updated(&mut self) {
-        self.declined = false;
         self.known.failed_version = None;
         self.known.failure = None;
     }
