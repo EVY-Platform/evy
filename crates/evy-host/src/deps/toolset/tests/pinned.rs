@@ -17,8 +17,9 @@ async fn computer(served: &str, pinned: &str) -> (Computer, PathBuf) {
     let mut computer = Computer::new().await;
     let (address, file) = computer.pin(LIBRARY, pinned);
     computer.site.serve(&address, served);
-    let library = computer.path("data").join("classifier").join(file);
-    (computer, library)
+    // Where the step checker looks for it.
+    let folder = (computer.config.settings.classifier()).library_dir(&computer.path("data"));
+    (computer, folder.join(file))
 }
 
 async fn install(computer: &Computer) -> Changed {

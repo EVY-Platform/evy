@@ -266,17 +266,20 @@ impl SystemTool {
         env: &[(OsString, OsString)],
     ) -> Result<Option<String>> {
         ensure!(program.is_file(), "there is no such file");
-        if let Evidence::Digest { sha256 } = &self.spec.check.by {
-            ensure_digest(&file_digest(program).await?, &self.fill(sha256, &[])?)?;
-            return Ok(self.spec.newest.pinned().map(str::to_owned));
+        let by = &self.spec.check.by;
+        if !matches!(by, Evidence::Digest { .. }) {
+            ensure!(runnable(program), "it is not a program that may be run");
         }
-        ensure!(runnable(program), "it is not a program that may be run");
         for name in &self.spec.beside {
             let there = runnable(&program.with_file_name(name));
             ensure!(there, "there is no {name} beside it that may be run");
         }
-        let version = match &self.spec.check.by {
-            Evidence::Server { .. } | Evidence::Digest { .. } => return Ok(None),
+        let version = match by {
+            Evidence::Digest { sha256 } => {
+                ensure_digest(&file_digest(program).await?, &self.fill(sha256, &[])?)?;
+                return Ok(self.spec.newest.pinned().map(str::to_owned));
+            }
+            Evidence::Server { .. } => return Ok(None),
             Evidence::Command { args, prefix } => {
                 let prefix = prefix.as_deref().unwrap_or_default();
                 self.printed_version(program, args, prefix, env).await?
@@ -463,17 +466,12 @@ impl SystemTool {
             } => {
                 let to = PathBuf::from(filled(to)?);
                 let (transport, url) = (self.spec.transport, filled(url)?);
-                let file = match sha256 {
-                    Some(_) => work.join("download"),
-                    None => to.clone(),
-                };
-                let limit = Some(*max_bytes);
+                let (file, limit) = (work.join("download"), Some(*max_bytes));
                 let fetched =
                     download::fetch(transport, settings, &self.tool, &url, &file, limit).await?;
-                let Some(sha256) = sha256 else {
-                    return Ok(());
-                };
-                ensure_digest(&fetched, &filled(sha256)?).with_context(|| url.clone())?;
+                if let Some(sha256) = sha256 {
+                    ensure_digest(&fetched, &filled(sha256)?).with_context(|| url.clone())?;
+                }
                 blocking("putting a download in its place", move || {
                     let folder = to.parent().context("it goes in no folder")?;
                     std::fs::create_dir_all(folder)?;
