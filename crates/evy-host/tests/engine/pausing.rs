@@ -2,7 +2,8 @@
 
 use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, troubles};
-use evy_host::api::{ClassifierStatus, ModelState, TurnStage};
+use evy_host::api::model::ModelState;
+use evy_host::api::{ClassifierStatus, TurnStage};
 
 use super::waiting::message;
 use super::*;
@@ -40,7 +41,9 @@ pub(super) struct Model(pub(super) Arc<NoopModelManager>);
 
 impl Model {
     pub(super) fn breaks(&self) {
-        (self.0).say(|s| s.state = ModelState::Failed("the model is gone".to_owned()));
+        let why = "the model is gone".to_owned();
+        let failure = ModelFailure::ServerUnreachable { why };
+        (self.0).say(|s| s.state = ModelState::Failed(failure));
     }
 
     pub(super) fn works(&self) {
@@ -76,7 +79,7 @@ pub(super) fn started(host: &Host) -> Vec<String> {
     ids.collect()
 }
 
-fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
+pub(super) fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
     let turn = snap.active_turn.as_ref();
     turn.filter(|turn| turn.conversation_id == chat)
         .map(|turn| turn.stage)

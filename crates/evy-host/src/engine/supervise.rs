@@ -27,7 +27,7 @@ use super::texts::TEXT;
 use super::turn_state::{PauseCause, TurnEnd};
 use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::{OtherModel, RuntimeState, StoreName};
+use crate::api::{RuntimeState, StoreName};
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::deps::progress::ProgressSink;
@@ -352,6 +352,7 @@ impl Core {
     /// A preparation ended, and may have installed tools.
     pub(super) fn on_programs(&mut self) {
         self.describe_runtime();
+        self.read_profiles();
         self.tools.ask_look();
     }
 
@@ -462,7 +463,8 @@ impl Core {
     }
 
     /// Settles which model the agent's cached sessions are for, before any is used: another than
-    /// the last launch's marks them dirty, so its chats are imported again.
+    /// the last launch's marks them dirty, so its chats are imported again, and a paused task does not go
+    /// on in one.
     fn settle_model(&mut self, agents: &ModelBinding) {
         let kind = self.kind;
         let (key, digest) = (
@@ -471,23 +473,23 @@ impl Core {
         );
         match (self.store).reconcile_runtime_identity(kind, &key, &digest) {
             Ok(false) => {}
-            Ok(true) => self.log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    agents.model, agents.provider
-                ),
-            ),
+            Ok(true) => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                        agents.model, agents.provider
+                    ),
+                );
+                self.leave_own_chat();
+            }
             Err(e) => {
                 let error = e.context(format!("recording the {kind} model identity"));
                 self.store_failed(StoreName::Chat, &error);
             }
         }
-        let evys = profiles::binding(kind, self.config.settings.model());
-        self.snap.runtime.other_model = (evys != *agents).then(|| OtherModel {
-            agents: agents.clone(),
-            evys,
-        });
+        self.note_model(agents);
+        self.read_profiles();
     }
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
@@ -620,6 +622,7 @@ impl Core {
         let held = self.held_by().map(|held| match held {
             Held::Switch(_) => "a runtime switch is running".to_owned(),
             Held::Update(tool) => format!("EVY is updating {tool}"),
+            Held::Model => "another model is checked".to_owned(),
         });
         if let Some(why) = held {
             let line = format!("restart refused: {why}");

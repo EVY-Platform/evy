@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use evy_contracts::OLLAMA;
 use evy_contracts::os::{Os, PerOs};
+use evy_contracts::parts::PartId;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
 use evy_host::config::DataLayout;
@@ -122,24 +123,20 @@ async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
 
-async fn ollama_ps() -> Option<serde_json::Value> {
-    let settings = live_settings();
-    let model = settings.model().id();
-    let body: serde_json::Value = reqwest::get(format!(
-        "{}{}",
-        settings.model().ollama().base(),
-        OLLAMA.paths.ps
-    ))
-    .await
-    .ok()?
-    .json()
-    .await
-    .ok()?;
-    body["models"]
-        .as_array()?
-        .iter()
-        .find(|m| m["name"] == model || m["model"] == model)
-        .cloned()
+/// The model of what Ollama lists at `path` whose `key` is `value`.
+async fn listed(path: &str, key: &str, value: &serde_json::Value) -> Option<serde_json::Value> {
+    let base = live_settings().model().ollama().base();
+    let answer = reqwest::get(format!("{base}{path}")).await.ok()?;
+    let body: serde_json::Value = answer.json().await.ok()?;
+    let mut models = body["models"].as_array()?.iter();
+    models.find(|model| model[key] == *value).cloned()
+}
+
+/// What Ollama says of `model` while it is loaded, which can be under the name of another copy.
+async fn ollama_ps(model: &str) -> Option<serde_json::Value> {
+    let paths = &OLLAMA.paths;
+    let there = listed(paths.tags, "name", &model.into()).await?;
+    listed(paths.ps, "digest", &there["digest"]).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -165,7 +162,7 @@ async fn chat_on_pi() {
     let turns = host.store.turns(&reply.conversation_id).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].model, live_settings().model().id());
+    assert_eq!(turns[0].model, host.snapshot.borrow().model.model);
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
         .wait_snap("counts refreshed", TIMING.short_timeout(), |s| {
@@ -202,12 +199,20 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
         if kind != RuntimeKind::Pi {
             host.switch(kind).await;
         }
+        // The check ends with the reading of a request: the agent asks the model right after that.
+        host.send(Command::CheckPart(PartId::LocalModel));
+        let checked = |event: &Event| matches!(event, Event::PartChecked(_));
+        (host.wait_event("the model's check", TIMING.live(), checked)).await;
+        host.wait_ready(kind).await;
         let began = Instant::now();
         host.send_prompt(conv.as_deref(), &LIVE.held.prompt);
         let (c, runtime, start) = host.wait_started().await;
         assert_eq!(runtime, kind);
         host.wait_chunk(&c).await;
-        let ps = ollama_ps().await.expect("model loaded while answering");
+        // Each host makes a copy of its own, since a name without its record is not EVY's.
+        let copy = host.snapshot.borrow().model.model.clone();
+        assert!(copy.starts_with("evy-"), "{copy}");
+        let ps = (ollama_ps(&copy).await).expect("the copy is loaded while answering");
         eprintln!(
             "while {kind} answers: /api/ps model {} runner {} context_length {}",
             ps["name"], ps["runner"], ps["context_length"]

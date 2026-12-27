@@ -18,7 +18,7 @@ use evy_contracts::messages::HoldReason;
 use super::fixes_state::Stopper;
 use super::tools_state::{Answer, Change, ChangeBy, Job, Running, ToolMsg, Uses};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::channel;
 use crate::config::Component;
 use crate::deps::installs::MESSAGES;
@@ -115,7 +115,7 @@ impl Core {
             | ModelState::Updating { .. }
             | ModelState::Starting => self.model_rx.is_none(),
         };
-        runtime && model
+        runtime && model && self.choosing.change.is_none()
     }
 
     pub(super) fn tool_uses(&self) -> Uses {

@@ -7,16 +7,19 @@ use crate::model::answers::{PsStatus, same_model};
 fn parses_real_ps_output() {
     let ps: PsResponse = serde_json::from_str(REAL_PS).unwrap();
     assert_eq!(
-        ps.status_of(&FX.real.model),
+        ps.status_of(&FX.real.model, None),
         PsStatus {
             loaded: true,
             runner: Some(FX.real.runner.clone()),
             context_length: Some(FX.real.context_length),
         }
     );
-    assert_eq!(ps.status_of(&FX.real.other_model), PsStatus::default());
+    assert_eq!(
+        ps.status_of(&FX.real.other_model, None),
+        PsStatus::default()
+    );
     let empty: PsResponse = serde_json::from_value(FX.real.empty_ps.clone()).unwrap();
-    assert_eq!(empty.status_of(&FX.real.model), PsStatus::default());
+    assert_eq!(empty.status_of(&FX.real.model, None), PsStatus::default());
 }
 
 #[test]

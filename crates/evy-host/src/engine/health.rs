@@ -9,21 +9,22 @@
 //! [`Core::blocked`] is the one answer to whether work may go out. It only reads.
 
 use evy_contracts::fill;
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
-use tokio::time::Instant;
+use tokio::time::{Duration, Instant};
 
-use super::checks::Checked;
+use super::checks::{CheckFault, Checked};
 use super::health_state::{Asker, FullCheck, HealthMsg, Run, Subject};
 use super::switch_state::Held;
 use super::texts::TEXT;
 use super::turn_state::AbortOnDrop;
 use super::{AfterStop, Core, Runtime, TaskMsg};
-use crate::api::{ClassifierStatus, Event, ModelState, SwitchStep};
-use crate::config::Component;
-use crate::config::defaults::MODEL;
+use crate::api::model::ModelState;
+use crate::api::{ClassifierStatus, Event, SwitchStep};
 use crate::config::parts::{self, Check, Limit, Part, Required};
-use crate::model::check::{ModelFault, ModelTarget};
+use crate::config::{Component, ModelSettings, server_of};
+use crate::model::check::ModelTarget;
 
 /// The health of a part, with what is done for it now.
 struct Found {
@@ -76,19 +77,11 @@ fn server_settled(state: &ModelState) -> bool {
     }
 }
 
+/// No server answers its manager, which starts none by itself any more.
 fn gave_up(state: &ModelState) -> bool {
-    matches!(state, ModelState::Failed(_))
-}
-
-fn pulling(completed: Option<u64>, total: Option<u64>) -> String {
-    let steps = &REPAIR_TEXT.steps;
-    match completed.zip(total) {
-        Some((completed, total)) if total > 0 => {
-            let percent = (completed.min(total) * 100 / total).to_string();
-            fill(&steps.downloading_part, &[("percent", &percent)])
-        }
-        _ => steps.downloading.clone(),
-    }
+    let unreachable =
+        |failure: &ModelFailure| matches!(failure, ModelFailure::ServerUnreachable { .. });
+    matches!(state, ModelState::Failed(failure) if unreachable(failure))
 }
 
 impl Core {
@@ -168,7 +161,7 @@ impl Core {
         match check.and_then(|check| check.last.as_ref()) {
             None => Found::checking(),
             Some(Ok(())) => Found::of(PartHealth::Ready),
-            Some(Err(reason)) => Found::failed(reason),
+            Some(Err(fault)) => Found::failed(fault.reason()),
         }
     }
 
@@ -180,11 +173,12 @@ impl Core {
             ModelState::Checking | ModelState::Starting => Found::checking(),
             ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
             ModelState::Pulling { .. } | ModelState::Ready => self.last_check(part),
-            // Its manager says more than that nothing answers.
-            ModelState::Failed(why) => {
+            ModelState::Failed(failure) => {
                 let found = self.last_check(part);
-                if matches!(found.health, PartHealth::Failed { .. }) {
-                    Found::failed(why)
+                // Its manager says more than that nothing answers.
+                let failed = matches!(found.health, PartHealth::Failed { .. });
+                if failed && gave_up(&self.snap.model.state) {
+                    Found::failed(failure.text())
                 } else {
                     found
                 }
@@ -198,9 +192,9 @@ impl Core {
             ModelState::Installing { step } | ModelState::Updating { step } => Found::step(step),
             ModelState::Pulling {
                 completed, total, ..
-            } => Found::step(pulling(*completed, *total)),
+            } => Found::step(REPAIR_TEXT.steps.download(*completed, *total)),
             // Its server is not at fault: that is a part of its own, or on another computer.
-            ModelState::Failed(why) => Found::failed(why),
+            ModelState::Failed(failure) => Found::failed(failure.text()),
             ModelState::Ready => self.last_check(part),
         }
     }
@@ -251,8 +245,8 @@ impl Core {
         match check.and_then(|check| check.last.as_ref()) {
             None => Found::checking(),
             Some(Ok(())) => agent,
-            Some(Err(reason)) => {
-                let values = [("model", &*target.model), ("reason", reason)];
+            Some(Err(fault)) => {
+                let values = [("model", &*target.model), ("reason", &*fault.reason())];
                 Found::failed(fill(&REPAIR_TEXT.reasons.agents_model, &values))
             }
         }
@@ -306,12 +300,7 @@ impl Core {
     }
 
     fn evys_target(&self) -> ModelTarget {
-        let model = self.config.settings.model();
-        ModelTarget {
-            address: model.ollama().base(),
-            model: model.id().to_owned(),
-            context: model.ollama_context(),
-        }
+        target_of(self.config.settings.model())
     }
 
     fn is_on_evys_server(&self, target: &ModelTarget) -> bool {
@@ -328,12 +317,9 @@ impl Core {
         if agents.provider != evys.provider {
             return None;
         }
-        let address = address.trim_end_matches('/');
-        let api = MODEL.runtime_api_path.trim_end_matches('/');
-        let server = address.strip_suffix(api).unwrap_or(address);
         let ours = self.evys_target();
         let target = ModelTarget {
-            address: server.to_owned(),
+            address: server_of(address).to_owned(),
             model: agents.model.clone(),
             context: agents.context.unwrap_or(ours.context),
         };
@@ -356,7 +342,7 @@ impl Core {
                 address: self.snap.model.endpoint.clone(),
                 program: self.tools.server_program().map(|p| p.program.clone()),
             },
-            Subject::EvysModel => Checked::Model(self.evys_target()),
+            Subject::EvysModel => Checked::EvysModel(self.evys_target()),
             Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
             Subject::Agent(_) => {
                 let programs = self.adapter(self.kind).programs();
@@ -389,6 +375,9 @@ impl Core {
         if self.closing.is_some() {
             return;
         }
+        if self.model_is_in_use() {
+            self.health.put_off_models();
+        }
         loop {
             let subjects = self.subjects();
             let all: Vec<Subject> = (subjects.iter()).map(|(_, s)| s.clone()).collect();
@@ -415,9 +404,14 @@ impl Core {
                 Subject::Server { .. } => true,
                 Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    !self.agent_answers() && !self.health.asks_a_model()
+                    !self.model_is_in_use() && !self.health.asks_a_model()
                 }
             }
+    }
+
+    /// Something else than a check of [`Health`] asks a model: the agent, or the check of the pair I chose.
+    fn model_is_in_use(&self) -> bool {
+        self.agent_answers() || self.choosing.change.is_some()
     }
 
     /// A turn has the agent. A paused one has none.
@@ -465,9 +459,20 @@ impl Core {
             .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
+    /// How long the full check of a model takes at most, whoever names the model.
+    pub(super) fn model_check_limit(&self) -> Duration {
+        (parts::packaged().iter())
+            .find(|part| part.full.check == Check::Model)
+            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+    }
+
     fn start_check(&mut self, part: &Part, subject: &Subject) {
         let op = self.next_op();
-        let limit = Limit::total(&part.full.limit, &self.config.settings);
+        let limit = if subject.is_model() {
+            self.model_check_limit()
+        } else {
+            Limit::total(&part.full.limit, &self.config.settings)
+        };
         let (checks, of) = (self.health.checks.clone(), self.as_checked(subject));
         let answer = {
             let subject = subject.clone();
@@ -484,7 +489,7 @@ impl Core {
             self.open_check_session(op, launch)
         } else {
             self.spawn_task(async move { answer(checks.check(&of).await) }, |panic| {
-                panicked(Err(ModelFault::Refused(panic).into()))
+                panicked(Err(CheckFault::Broke(panic)))
             })
         };
         let until = self.clock.now() + limit;
@@ -507,7 +512,7 @@ impl Core {
                 result,
             } => {
                 if let Some(check) = self.health.of_mut(&subject) {
-                    check.looked(op, result.map_err(|fault| fault.reason()));
+                    check.looked(op, result);
                 }
             }
             HealthMsg::Checked {
@@ -517,9 +522,41 @@ impl Core {
             } => {
                 if let Some(check) = self.health.running(&subject, op) {
                     check.end(&subject, result);
+                    if subject == Subject::EvysModel {
+                        self.on_model_checked();
+                    }
                 }
             }
             HealthMsg::Opened { op, launch, result } => self.on_check_opened(op, launch, *result),
+        }
+    }
+
+    /// A model that found no server on this computer says nothing of itself: that is a part of its own,
+    /// which is checked anew, once. The model is checked after it.
+    fn on_model_checked(&mut self) {
+        self.health.idled = false;
+        let last = (self.health.of(&Subject::EvysModel)).and_then(|check| check.last.as_ref());
+        let no_server = matches!(
+            last,
+            Some(Err(CheckFault::Model(
+                ModelFailure::ServerUnreachable { .. }
+            )))
+        );
+        let doubts = no_server && self.snap.model.local && !self.health.server_doubted;
+        self.health.server_doubted = doubts;
+        if doubts {
+            self.check_anew(PartId::Ollama);
+        }
+    }
+
+    /// EVY's model was loaded or not before the last report of its manager. One that is loaded again
+    /// after it was not is checked again.
+    pub(super) fn note_loaded(&mut self, was_loaded: bool) {
+        let is_loaded = self.snap.model.loaded;
+        if was_loaded && !is_loaded {
+            self.health.idled = true;
+        } else if is_loaded && std::mem::take(&mut self.health.idled) {
+            self.request_full_check(PartId::LocalModel, Asker::Health);
         }
     }
 
@@ -530,7 +567,7 @@ impl Core {
             if matches!(subject, Subject::Agent(_)) {
                 self.agent_overdue(&subject);
             } else if let Some(check) = self.health.of_mut(&subject) {
-                check.end(&subject, Err(ModelFault::Late.into()));
+                check.end(&subject, Err(CheckFault::Late));
             }
         }
         if self.health.look_at > now {
@@ -548,7 +585,7 @@ impl Core {
             let why = format!("{}'s hook did not attach the session in time", self.kind);
             return self.stop_not_attached(&why);
         }
-        self.end_check_session(subject, ModelFault::Late.into());
+        self.end_check_session(subject, CheckFault::Late);
     }
 
     fn look_at_part(&mut self, part: &Part, subject: Subject) {
@@ -577,9 +614,9 @@ impl Core {
         self.spawn_task(
             async move {
                 let looked = tokio::time::timeout(limit, checks.look(&of)).await;
-                answer(looked.unwrap_or(Err(ModelFault::Late.into())))
+                answer(looked.unwrap_or(Err(CheckFault::Late)))
             },
-            |panic| panicked(Err(ModelFault::Refused(panic).into())),
+            |panic| panicked(Err(CheckFault::Broke(panic))),
         );
     }
 
@@ -661,6 +698,7 @@ impl Core {
                 let tool = tool.to_owned();
                 return Some(Blocked::Updating { tool });
             }
+            Some(Held::Model) => return Some(Blocked::ChangingModel),
             Some(Held::Switch(_)) | None => {}
         }
         self.blocked_by_parts()
@@ -700,6 +738,31 @@ impl Core {
             sub_checks: Vec::new(),
             checked: None,
         })
+    }
+
+    /// Tells the fixes of the model why it does not work now.
+    pub(super) fn note_model_failure(&self) {
+        let checked = || {
+            let last = self.health.of(&Subject::EvysModel)?.last.as_ref()?;
+            match last {
+                Err(CheckFault::Model(failure)) => Some(failure.clone()),
+                Ok(()) | Err(_) => None,
+            }
+        };
+        let failure = match &self.snap.model.state {
+            ModelState::Failed(failure) => Some(failure.clone()),
+            _ => checked(),
+        };
+        self.model_failure.send_replace(failure);
+    }
+}
+
+/// `model` as EVY calls it.
+pub(super) fn target_of(model: &ModelSettings) -> ModelTarget {
+    ModelTarget {
+        address: model.ollama().base(),
+        model: model.id().to_owned(),
+        context: model.ollama_context(),
     }
 }
 

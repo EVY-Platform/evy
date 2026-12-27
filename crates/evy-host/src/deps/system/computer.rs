@@ -31,7 +31,6 @@ pub(super) struct Fixture {
     bind: String,
     downloads: PerOs<String>,
     pub(super) version: String,
-    pub(super) context: String,
     pub(super) host: String,
     pub(super) mac_app: String,
     #[serde(rename = "server_poll_ms", deserialize_with = "millis")]
@@ -214,15 +213,10 @@ impl Computer {
             values: [
                 ("server", self.server.as_str()),
                 ("version_path", evy_contracts::OLLAMA.paths.version),
-                ("context", &FX.context),
                 ("host", &FX.host),
                 (
                     "host_variable",
                     Settings::defaults().model().host_variable(),
-                ),
-                (
-                    "context_variable",
-                    Settings::defaults().model().context_variable(),
                 ),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))

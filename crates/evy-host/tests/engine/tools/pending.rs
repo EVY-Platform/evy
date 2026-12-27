@@ -454,6 +454,31 @@ async fn no_agent_is_tried_while_the_one_in_use_does_not_work() {
     host.shutdown().await;
 }
 
+/// It runs beside the one in use, from the profile a change of the model would write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn neither_the_agent_nor_the_model_can_be_changed_while_one_is_tried() {
+    let computer = Computer::new();
+    computer.hermes().leave_pending(OLD, NEW, Source::Found);
+    let gate = computer.host.fakes.hermes.hold_next_prepare();
+    let mut host = computer.start().await;
+    let hermes = [("agent", RuntimeKind::Hermes.display_name())];
+    let texts = [
+        fill(&REPAIR_TEXT.no_switch.trying, &hermes),
+        fill(&REPAIR_TEXT.model.no_change.trying, &hermes),
+    ];
+    let why = |s: &HostSnapshot| {
+        let model = &s.model_use;
+        [&s.no_switch, &model.no_change, &model.no_pair_change].map(Clone::clone)
+    };
+    let [switch, model] = texts.map(Some);
+    let tried = [switch, model.clone(), model];
+    host.wait_snap("Hermes is tried", |s| why(s) == tried).await;
+    gate.notify_one();
+    host.wait_snap("both can be changed", |s| why(s) == [None, None, None])
+        .await;
+    host.shutdown().await;
+}
+
 /// Another host changed it meanwhile, so the try says nothing about the update.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_accepts_only_the_version_it_ran_on() {

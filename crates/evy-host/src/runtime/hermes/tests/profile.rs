@@ -152,7 +152,7 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     let a = adapter(tmp.path());
     let packaged = crate::config::Settings::defaults();
     let evys = packaged.model();
-    a.write_model(evys).unwrap();
+    a.write_model(evys).map(drop).unwrap();
     assert!(!a.config_path().exists(), "the next launch writes it");
 
     launch(&a).unwrap();
@@ -168,12 +168,59 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
         mine["display"] = json!({"skin": "mine"});
     });
     let mut expected = tree(&a);
-    a.write_model(evys).unwrap();
+    a.write_model(evys).map(drop).unwrap();
     expected["model"] = profiles::hermes_config(evys)["model"].clone();
     expected["model"]["temperature"] = json!(1);
     assert_eq!(tree(&a), expected);
     let binding = profiles::binding(RuntimeKind::Hermes, evys);
     assert_eq!(launch(&a).unwrap(), binding);
+}
+
+/// EVY's settings once it has its copy, and before.
+fn copy_and_base() -> [ModelSettings; 2] {
+    let settings = crate::config::Settings::defaults();
+    let copy = settings.model().clone();
+    let base = copy.clone().without_copy();
+    assert_ne!(copy.id(), base.id());
+    [copy, base]
+}
+
+#[test]
+fn an_untouched_profile_naming_the_base_is_not_rewritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter(tmp.path());
+    assert_eq!(a.named_model().unwrap(), None);
+    let [copy, base] = copy_and_base();
+    a.use_model(&base);
+    launch(&a).unwrap();
+    let before = std::fs::read_to_string(a.config_path()).unwrap();
+    a.use_model(&copy);
+    let named = profiles::binding(RuntimeKind::Hermes, &base);
+    assert_eq!(launch(&a).unwrap(), named);
+    assert_eq!(a.named_model().unwrap(), Some(named));
+    assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), before);
+
+    let put_back = a.write_model(&copy).unwrap();
+    assert_eq!(a.named_model().unwrap().unwrap().model, copy.id());
+    put_back().unwrap();
+    assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), before);
+}
+
+#[test]
+fn an_edited_profile_naming_the_base_is_not_rewritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter(tmp.path());
+    let [copy, base] = copy_and_base();
+    a.use_model(&base);
+    launch(&a).unwrap();
+    edit(&a, |mine| {
+        mine["model"]["temperature"] = json!(1);
+        mine["display"] = json!({"skin": "mine"});
+    });
+    let before = tree(&a);
+    a.use_model(&copy);
+    assert_eq!(launch(&a).unwrap().model, base.id());
+    assert_eq!(tree(&a), before);
 }
 
 #[test]

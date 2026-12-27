@@ -3,7 +3,8 @@
 use evy_contracts::messages::{EvyMessage, STOP_FIX};
 use evy_contracts::parts::{Blocked, REPAIR_TEXT, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
-use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
+use evy_host::api::model::ModelState;
+use evy_host::api::{Command, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{
     AnyView, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,

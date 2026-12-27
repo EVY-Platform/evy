@@ -2,15 +2,14 @@
 //! endpoint: what the owner asked for in a turn, what a web page is about, and whether a message
 //! sent during a task is about that task.
 //!
-//! All use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
-//! or loaded twice. The model manager pulls it, this never does: with the model missing a call
-//! fails as [`Failure::MissingWeights`].
+//! All use the model EVY calls (`settings.model().id()`), on this computer or on the one I named, so
+//! nothing is downloaded or loaded twice. A fix downloads it, this never does: with the model missing a
+//! call fails as [`Failure::MissingWeights`].
 //!
 //! Every call is a new conversation with a versioned prompt and reply schema
 //! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
 //! `config/contracts/steer.json`), at temperature zero.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -19,21 +18,18 @@ use evy_contracts::{OLLAMA, fill};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::Host;
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::SteerSettings;
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
-use crate::engine::intent::contract::{
-    Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
-};
+use crate::engine::intent::contract::{Chat, INTENT, PAGE_SUBJECT, PageSubjectReply};
 use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
 use crate::model::answers::TagsResponse;
+use crate::model::check::ModelTarget;
 use crate::text::head;
 
 /// Whether the model can run here, without loading or pulling it.
@@ -49,8 +45,11 @@ pub struct Probe {
 }
 
 pub(crate) struct OllamaExtractor {
-    origin: OllamaOrigin,
+    /// The server's, without the path of any of its APIs.
+    address: String,
     model: String,
+    /// In tokens. A request that could exceed it is never sent.
+    context: u64,
     timeout: Duration,
     #[cfg(feature = "test-support")]
     probe_timeout: Duration,
@@ -67,7 +66,16 @@ struct ChatRequest<'a> {
     stream: bool,
     think: bool,
     format: &'a serde_json::Value,
-    options: &'a IntentOptions,
+    options: ChatOptions,
+}
+
+#[derive(Serialize)]
+struct ChatOptions {
+    temperature: f64,
+    /// Every question of EVY's asks for the same: a model that is loaded with another is loaded again, or
+    /// keeps it.
+    num_ctx: u64,
+    num_predict: u64,
 }
 
 #[derive(Serialize)]
@@ -122,18 +130,35 @@ impl OllamaExtractor {
     pub(crate) fn new(settings: &Settings) -> OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
-            model.ollama().clone(),
-            model.id(),
+            model.ollama().base(),
+            (model.id(), model.ollama_context()),
             settings.engine(),
             model.timing(),
         )
     }
 
+    /// Asks `target` for its full check, and waits for `ceiling`.
+    pub(crate) fn for_check(
+        settings: &Settings,
+        target: &ModelTarget,
+        ceiling: Duration,
+    ) -> OllamaExtractor {
+        OllamaExtractor {
+            timeout: ceiling,
+            ..OllamaExtractor::with(
+                target.address.clone(),
+                (&target.model, target.context),
+                settings.engine(),
+                settings.model().timing(),
+            )
+        }
+    }
+
     /// The client uses no proxy and follows no redirect, so a request reaches the configured origin
     /// and nothing else.
     fn with(
-        origin: OllamaOrigin,
-        model: &str,
+        address: String,
+        (model, context): (&str, u64),
         engine: &EngineSettings,
         timing: ModelTiming,
     ) -> OllamaExtractor {
@@ -144,8 +169,9 @@ impl OllamaExtractor {
             .build()
             .expect("reqwest client");
         OllamaExtractor {
-            origin,
+            address,
             model: model.to_owned(),
+            context,
             timeout: engine.intent.timeout,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
@@ -156,19 +182,8 @@ impl OllamaExtractor {
         }
     }
 
-    /// Only an origin EVY manages, whose host is a loopback address, is ever contacted.
-    /// The owner's text never leaves the machine.
-    fn verified_loopback(&self) -> bool {
-        let loopback = match self.origin.url().host() {
-            Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
-            Some(Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
-            _ => false,
-        };
-        loopback && self.origin.management() == OllamaManagement::Local
-    }
-
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.origin.base())
+        format!("{}{path}", self.address)
     }
 
     /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and
@@ -180,10 +195,6 @@ impl OllamaExtractor {
             version: None,
             digest: None,
         };
-        if !self.verified_loopback() {
-            probe.failure = Some(Failure::NotLoopback);
-            return probe;
-        }
         let paths = &OLLAMA.paths;
         let Ok(version) = self.get::<VersionReply>(paths.version).await else {
             probe.failure = Some(Failure::Unreachable);
@@ -242,7 +253,7 @@ impl OllamaExtractor {
         let reply = self
             .chat(&request, self.timeout, self.limits.max_response_bytes)
             .await?;
-        if reply.used() >= chat.options.num_ctx {
+        if reply.used() >= self.context {
             return Err(Failure::Truncated);
         }
         let candidates =
@@ -279,7 +290,7 @@ impl OllamaExtractor {
         let (max_request, max_response) = max_bytes;
         let request = self.request(chat, user, max_request)?;
         let reply = self.chat(&request, timeout, max_response).await?;
-        if reply.used() >= chat.options.num_ctx {
+        if reply.used() >= self.context {
             return Err(Failure::Truncated);
         }
         serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
@@ -287,17 +298,13 @@ impl OllamaExtractor {
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
     /// when it is over `max_bytes` or, with room for the reply, the model's context (a token is never
-    /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
-    /// own loopback.
+    /// shorter than a byte): nothing is sent.
     fn request<'a>(
         &'a self,
         chat: &Chat<'a>,
         user: String,
         max_bytes: usize,
     ) -> Result<ChatRequest<'a>, Failure> {
-        if !self.verified_loopback() {
-            return Err(Failure::NotLoopback);
-        }
         let request = ChatRequest {
             model: &self.model,
             messages: [
@@ -313,11 +320,15 @@ impl OllamaExtractor {
             stream: chat.stream,
             think: chat.think,
             format: chat.schema,
-            options: chat.options,
+            options: ChatOptions {
+                temperature: chat.options.temperature,
+                num_ctx: self.context,
+                num_predict: chat.options.num_predict,
+            },
         };
         // The exact bytes `json` sends.
         let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
-        let context = (chat.options.num_ctx).saturating_sub(chat.options.num_predict);
+        let context = (self.context).saturating_sub(chat.options.num_predict);
         let fits = bytes <= max_bytes && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
         fits.then_some(request).ok_or(Failure::OversizedRequest)
     }

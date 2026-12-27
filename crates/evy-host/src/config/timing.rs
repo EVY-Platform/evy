@@ -218,6 +218,12 @@ pub struct ModelTiming {
     /// How long to wait for `/api/version` after spawning `ollama serve`.
     #[serde(rename = "start_timeout_ms", with = "ms")]
     pub start_timeout: Duration,
+    /// How long a model may take to be read into memory and answer once. A cold one is no failure.
+    #[serde(rename = "warm_timeout_ms", with = "ms")]
+    pub warm_timeout: Duration,
+    /// How long a check waits for an answer whose limit is over: it learns how long the model takes.
+    #[serde(rename = "check_ceiling_ms", with = "ms")]
+    pub check_ceiling: Duration,
     /// How long a server gets to end after SIGTERM, before SIGKILL, when its program is updated.
     #[serde(rename = "stop_wait_ms", with = "ms")]
     pub stop_wait: Duration,
@@ -254,9 +260,6 @@ pub struct CheckTiming {
     /// A model server on this computer answers `/api/version` and `/api/tags`.
     #[serde(rename = "server_answer_ms", with = "ms")]
     pub server_answer: Duration,
-    /// The model is read into memory.
-    #[serde(rename = "model_load_ms", with = "ms")]
-    pub model_load: Duration,
     /// A session opens on a running agent and EVY's hook attaches from it.
     #[serde(rename = "agent_session_ms", with = "ms")]
     pub agent_session: Duration,
@@ -425,6 +428,15 @@ impl Timing {
         ] {
             if timeout >= self.approvals.timeout {
                 bail!("timing {what} must be shorter than approvals.timeout_ms");
+            }
+        }
+        // What is asked in a check has to be able to be late.
+        for (limit, what) in [
+            (self.intent.timeout, "intent.timeout_ms"),
+            (self.page_subject.timeout, "page_subject.timeout_ms"),
+        ] {
+            if limit >= self.model.check_ceiling {
+                bail!("timing {what} must be shorter than model.check_ceiling_ms");
             }
         }
         Ok(())

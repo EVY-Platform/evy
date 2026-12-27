@@ -14,7 +14,6 @@ use crate::deps::installs::{InstallHolds, Installs, Look};
 use crate::deps::manager::FailedChange;
 use crate::store::Store;
 
-const CONTEXT: &str = "OLLAMA_CONTEXT_LENGTH";
 const HOST: &str = "OLLAMA_HOST";
 
 async fn failed(tool: &SystemTool) -> anyhow::Error {
@@ -188,7 +187,7 @@ async fn an_account_that_may_not_write_to_applications_is_asked_for_a_password()
 }
 
 #[tokio::test]
-async fn an_ollama_evy_installs_serves_the_configured_context_at_the_configured_address() {
+async fn an_ollama_evy_installs_serves_at_the_configured_address() {
     for os in Os::ALL {
         let computer = Computer::new(os).await;
         computer
@@ -200,16 +199,16 @@ async fn an_ollama_evy_installs_serves_the_configured_context_at_the_configured_
         let at = |text: &str| calls.iter().position(|call| call.contains(text));
         match os {
             Os::Macos => {
-                for (name, value) in [(CONTEXT, &FX.context), (HOST, &FX.host)] {
-                    let set = at(&format!("launchctl setenv {name} {value}"));
-                    assert!(set.is_some() && set < at("open "), "{calls:?}");
-                }
+                let set = at(&format!("launchctl setenv {HOST} {}", FX.host));
+                assert!(set.is_some() && set < at("open "), "{calls:?}");
             }
             Os::Linux => {
-                let given = format!(" {CONTEXT}={} {HOST}={}", FX.context, FX.host);
+                let given = format!(" {HOST}={}", FX.host);
                 assert!(calls.last().unwrap().ends_with(&given), "{calls:?}");
             }
         }
+        // EVY's own copy of the model has the context, not the server.
+        assert_eq!(at("CONTEXT"), None, "{calls:?}");
     }
 }
 
@@ -261,7 +260,7 @@ async fn linux_without_a_password_prompt_fails_with_the_command_shown() {
         let quoted = SCRIPTS[0].1.replace('\'', "'\\''");
         let command = format!("sudo /bin/sh -c '{quoted}' evy-install-ollama http");
         assert!(error.contains(&command), "{error}");
-        let end = format!(" {CONTEXT}={} {HOST}={}", FX.context, FX.host);
+        let end = format!(" {HOST}={}", FX.host);
         assert!(error.ends_with(&end), "{error}");
         assert!(!computer.path("work").exists());
     }
@@ -455,10 +454,7 @@ fn a_pinned_tool_names_one_build_for_each_processor() {
 /// The Linux script, started as `pkexec` starts it, with stand-ins for everything it would change on
 /// the computer.
 async fn run_script(computer: &Computer) -> std::process::Output {
-    let variables = [
-        format!("{CONTEXT}={}", FX.context),
-        format!("{HOST}={}", FX.host),
-    ];
+    let variables = [format!("{HOST}={}", FX.host)];
     let arguments = FX.script.arguments.iter().chain(&variables);
     run_script_with(computer, arguments.cloned().collect()).await
 }
@@ -508,7 +504,7 @@ async fn script_computer(without: &[&str], installer: &str) -> Computer {
 }
 
 #[tokio::test]
-async fn the_linux_script_sets_the_context_before_the_service_starts() {
+async fn the_linux_script_sets_the_address_before_the_service_starts() {
     let computer = script_computer(&["apt-get"], &FX.script.installer).await;
     let ended = run_script(&computer).await;
     assert!(ended.status.success(), "{}", command::said(&ended));

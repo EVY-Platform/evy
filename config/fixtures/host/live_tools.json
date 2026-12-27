@@ -16,10 +16,10 @@
         "tags": "/api/tags",
         "ps": "/api/ps",
         "show": "/api/show",
+        "create": "/api/create",
         "models": "/v1/models",
         "completions": "/v1/chat/completions",
-        "chat": "/api/chat",
-        "generate": "/api/generate"
+        "chat": "/api/chat"
       },
       "version": "0.40.21",
       "architecture": "qwen35",

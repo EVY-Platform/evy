@@ -18,6 +18,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
@@ -27,6 +28,9 @@ use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
 use super::history::HistoryWorker;
+use super::local_model::with_saved_pair;
+use super::model_fixes;
+use super::pair_state::Choosing;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
 use super::parts::Observed;
@@ -37,10 +41,10 @@ use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
-use super::{Core, Engine, EngineHandle, approval, panic_message};
+use super::{Clock, Core, Engine, EngineHandle, approval, panic_message};
+use crate::api::model::ModelStatus;
 use crate::api::{
-    Commands, Draft, HostSnapshot, ModelStatus, StartCause, StartFailure, StartPart, StartRequest,
-    StoreName,
+    Commands, Draft, HostSnapshot, StartCause, StartFailure, StartPart, StartRequest, StoreName,
 };
 use crate::channel;
 use crate::config::{EngineSettings, HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
@@ -532,7 +536,7 @@ fn open_permissions(
 /// Opens the stores of `folder`, builds the parts and spawns the engine. The rest of the start is
 /// [`Core::startup`], on the engine's task.
 fn open<T>(
-    config: HostConfig,
+    mut config: HostConfig,
     folder: Arc<Folder>,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
 ) -> Result<Opened<T>, StartFailure> {
@@ -543,7 +547,7 @@ fn open<T>(
     let layout = config.layout();
     let (db, permissions_db) = (layout.db(), layout.permissions_db());
     let chats = failed_at(StartPart::ChatStore, &db);
-    let settings = config.settings.engine();
+    let settings = config.settings.engine().clone();
     let store = folder.open_store(
         StoreName::Chat,
         &db,
@@ -551,7 +555,8 @@ fn open<T>(
         |path| Store::open_existing(path, &settings.store),
     )?;
     let store = Arc::new(store);
-    let permissions = open_permissions(&folder, &permissions_db, settings, &store)?;
+    config.settings = with_saved_pair(&config.settings, &store).map_err(&chats)?;
+    let permissions = open_permissions(&folder, &permissions_db, &settings, &store)?;
     let selected = choose_runtime(&config, &store, &db)?;
     let standing = Standing::open(&store, selected).map_err(&chats)?;
     let in_use = standing.agent().map_or(selected, |other| other.agent);
@@ -565,6 +570,7 @@ fn open<T>(
     let clock = parts.clock.clone();
     tool_server.keep_time(move || clock.now());
     check_adapters(&parts).map_err(&host)?;
+    let makers = parts.makers();
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap = first_snapshot(&config, &secret_key, &store, &parts, in_use).map_err(&chats)?;
@@ -585,26 +591,25 @@ fn open<T>(
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
     let checker = StepChecker::new(parts.classifier.clone());
-    let own = checker.fixes();
+    let (model_failure, mut own) = model_fixes::open(&parts.model, config.settings.model());
+    own.extend(checker.fixes());
     let fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
-    let gate = parts.hooks.history_gate.clone();
     let history = HistoryWorker::start(
         store.clone(),
         &permissions,
-        gate,
+        parts.hooks.history_gate.clone(),
         history_rx,
         failures_tx.clone(),
         log.clone(),
     );
-    let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
-    let first_check = config.settings.engine().tool_updates.first_check_after;
-    let first_check = parts.clock.now() + first_check;
-    let first_look = parts.clock.now() + config.settings.model().timing().poll_interval;
+    let scheduler = Scheduler::new(&settings.scheduler, &parts.clock);
+    let first_check = parts.clock.now() + settings.tool_updates.first_check_after;
     let mut tasks = JoinSet::new();
     let core = Core {
+        health: Health::new(parts.checks.clone(), first_look(&config, &parts.clock)),
         host_rank: watch_rank(&config, &parts, &mut tasks),
         peers,
         host_id: snap.host_id.clone(),
@@ -625,6 +630,7 @@ fn open<T>(
         log_rx,
         peers_rx: None,
         model_rx: None,
+        model_failure,
         events,
         snapshot_tx,
         snap,
@@ -640,6 +646,8 @@ fn open<T>(
         turn: None,
         waiting,
         steer_reader: parts.steer,
+        makers,
+        choosing: Choosing::default(),
         switch: None,
         restart_failures: 0,
         closing: None,
@@ -647,10 +655,8 @@ fn open<T>(
         commands_closed: false,
         refresh_at: None,
         store_changed: false,
-        context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
-        health: Health::new(parts.checks, first_look),
         fixes,
         tool_server,
         tool_requests,
@@ -687,6 +693,11 @@ fn open_host_log(path: &Path) -> Result<File, StartFailure> {
         .map_err(failed_at(StartPart::DataFolder, path))
 }
 
+/// When the parts are looked at for the first time after their full check.
+fn first_look(config: &HostConfig, clock: &Clock) -> Instant {
+    clock.now() + config.settings.model().timing().poll_interval
+}
+
 /// What the app shows before the engine's first step.
 fn first_snapshot(
     config: &HostConfig,
@@ -697,6 +708,7 @@ fn first_snapshot(
 ) -> Result<HostSnapshot> {
     let mut snap = HostSnapshot::new(host_id_of(key), &config.name, &config.data_dir, in_use);
     snap.model = ModelStatus::for_settings(&config.settings);
+    snap.model_use.show(config.settings.model());
     snap.runtime.description = Some(parts.adapters[&in_use].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;

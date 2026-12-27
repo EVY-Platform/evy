@@ -111,7 +111,7 @@ impl AppView {
         });
         let chat =
             cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
-        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), initial.tools.clone(), cx));
+        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), &initial, cx));
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -126,22 +126,33 @@ impl AppView {
                     this.chat.update(cx, |chat, cx| chat.open(id, window, cx));
                 },
             ),
-            cx.subscribe(&chat, |this, _, event: &ChatEvent, cx| match event {
-                ChatEvent::OpenChanged(id) => {
-                    let id = id.clone();
-                    this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
-                    this.list_drafts(cx);
-                }
-                // A chat may have nothing but a draft now, or no draft any more.
-                ChatEvent::BoxKept { .. } | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {
-                    this.list_drafts(cx);
-                }
-                // The window's root keeps the drafts.
-                ChatEvent::BoxChanged => {}
-                ChatEvent::OpenSettings(SettingsPage::Tools) => {
-                    this.show_side_panel(Some(SidePanel::Tools), cx);
-                }
-            }),
+            cx.subscribe_in(
+                &chat,
+                window,
+                |this, _, event: &ChatEvent, window, cx| match event {
+                    ChatEvent::OpenChanged(id) => {
+                        let id = id.clone();
+                        this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
+                        this.list_drafts(cx);
+                    }
+                    // A chat may have nothing but a draft now, or no draft any more.
+                    ChatEvent::BoxKept { .. } | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {
+                        this.list_drafts(cx);
+                    }
+                    // The window's root keeps the drafts.
+                    ChatEvent::BoxChanged => {}
+                    ChatEvent::OpenSettings(page) => {
+                        this.show_side_panel(Some(SidePanel::Tools), cx);
+                        match page {
+                            SettingsPage::Tools => {}
+                            SettingsPage::Model => {
+                                this.tools
+                                    .update(cx, |tools, cx| tools.choose_model(window, cx));
+                            }
+                        }
+                    }
+                },
+            ),
         ];
 
         let mut subscriptions = subscriptions;
@@ -301,8 +312,7 @@ impl AppView {
             s.set_unsaved(&snapshot, cx);
             s.set_asking(&snapshot, cx);
         });
-        self.tools
-            .update(cx, |t, cx| t.set_tools(&snapshot.tools, cx));
+        self.tools.update(cx, |t, cx| t.set_snapshot(&snapshot, cx));
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
         self.chat
@@ -319,7 +329,7 @@ impl AppView {
         self.chat
             .update(cx, |chat, cx| chat.set_debug_open(debug, cx));
         self.sidebar.update(cx, |s, cx| s.set_tools_open(tools, cx));
-        self.tools.update(cx, ToolsPanel::cancel_removal);
+        self.tools.update(cx, ToolsPanel::cancel);
         cx.notify();
     }
 

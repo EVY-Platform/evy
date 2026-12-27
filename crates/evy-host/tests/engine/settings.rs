@@ -25,6 +25,22 @@ pub(super) fn limited(part: PartId, opts: Opts) -> Opts {
     }
 }
 
+/// Another model than the packaged one, and another place of it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ModelChange {
+    /// The documented overrides of each.
+    pub(super) variable: String,
+    pub(super) address_variable: String,
+    pub(super) model: String,
+    /// The address of a server on this computer, at `{addr}`.
+    pub(super) here: String,
+    /// The address of another computer. Nothing is asked there.
+    pub(super) remote: String,
+    /// The address of a third.
+    pub(super) other_remote: String,
+}
+
 /// The settings for the test that moves the clock past the limit of the full check of `part`. That
 /// limit is the packaged one, but for a server's answer: a test holds that open, and the packaged
 /// second would run out by itself. No other check can run out of time there.
@@ -39,10 +55,10 @@ pub(super) fn limited_to(part: PartId) -> Settings {
 
 fn unhurried_but(kept: &[Limit], adjust: impl FnOnce(&mut Operational)) -> Settings {
     Settings::defaults_with(|o| {
-        let checks = &mut o.timing.checks;
+        let (checks, model) = (&mut o.timing.checks, &mut o.timing.model);
         let limits = [
             (Limit::ServerAnswers, &mut checks.server_answer),
-            (Limit::ModelLoads, &mut checks.model_load),
+            (Limit::ModelLoads, &mut model.warm_timeout),
             (Limit::AgentSession, &mut checks.agent_session),
         ];
         for (limit, of) in limits {

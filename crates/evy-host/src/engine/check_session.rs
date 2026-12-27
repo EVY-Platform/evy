@@ -12,7 +12,6 @@ use super::launched::Launched;
 use super::turn::OpenFailed;
 use super::{Core, TaskMsg};
 use crate::config::Component;
-use crate::model::check::ModelFault;
 
 impl Core {
     /// Opens the session of the check `op` of the agent of `launch`, once its programs were found.
@@ -38,7 +37,7 @@ impl Core {
                     Err(fault) => Err(fault),
                 })
             },
-            move |panic| answer(Err(ModelFault::Refused(panic).into())),
+            move |panic| answer(Err(CheckFault::Broke(panic))),
         )
     }
 

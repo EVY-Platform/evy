@@ -37,8 +37,12 @@ mod messages;
 mod messages_state;
 mod missed;
 mod missed_state;
+mod model_change;
+mod model_fixes;
 mod opening;
 pub(crate) mod operations;
+mod pair;
+mod pair_state;
 mod parts;
 mod pause;
 mod peers;
@@ -182,6 +186,7 @@ enum TaskMsg {
     Tools(ToolMsg),
     Health(health_state::HealthMsg),
     Fix(fixes_state::FixMsg),
+    Pair(pair_state::PairMsg),
     /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
     Programs,
     Started {
@@ -305,7 +310,9 @@ pub(crate) struct Core {
     log_rx: mpsc::UnboundedReceiver<LogLine>,
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
     /// `None` until the model manager is started.
-    model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
+    model_rx: Option<watch::Receiver<crate::api::model::ModelStatus>>,
+    /// What the fixes of the model go by.
+    model_failure: model_fixes::Failure,
 
     events: mpsc::UnboundedSender<Event>,
     snapshot_tx: watch::Sender<HostSnapshot>,
@@ -330,6 +337,8 @@ pub(crate) struct Core {
     turn: Option<Turn>,
     waiting: WaitingLine,
     steer_reader: Arc<dyn intent::steer::SteerReader>,
+    makers: parts::Makers,
+    choosing: pair_state::Choosing,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
@@ -340,8 +349,6 @@ pub(crate) struct Core {
     commands_closed: bool,
     refresh_at: Option<Instant>,
     store_changed: bool,
-    /// Context length the warning of a short one was last logged for.
-    context_warned: Option<u64>,
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tools: Tools,
@@ -389,6 +396,7 @@ impl Core {
             if self.stop.get().is_none() {
                 self.pause_for_parts();
                 self.start_fixes();
+                self.use_checked_pair();
                 self.resume_turn();
                 self.continue_switch();
                 self.steer_next();
@@ -460,8 +468,8 @@ impl Core {
         }
         self.start_checker();
 
-        // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
-        // refuses must not reach it. The launch below fails on them and says why.
+        // EVY's copy of the model is made with the runtime's context, so no copy is made with settings the
+        // runtime refuses. The launch below fails on them and says why.
         if self.adapter(self.in_use()).check_settings().is_ok() {
             self.start_model();
         }
@@ -552,8 +560,10 @@ impl Core {
             }
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {
+                    let was_loaded = self.snap.model.loaded;
                     self.snap.model = rx.borrow_and_update().clone();
-                    self.check_model_context();
+                    self.follow_copy();
+                    self.note_loaded(was_loaded);
                 }
                 _ => self.model_rx = None,
             },
@@ -569,6 +579,9 @@ impl Core {
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_by_me(),
+            Command::UseEvysModel => self.use_evys_model(),
+            Command::ListModels { address } => self.list_models(&address),
+            Command::ChangeModel(pair) => self.change_pair(pair),
             Command::StopInstall => self.stop_install(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
@@ -607,6 +620,7 @@ impl Core {
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Health(msg) => self.on_health(msg),
             TaskMsg::Fix(msg) => self.on_fix(msg),
+            TaskMsg::Pair(msg) => self.on_pair(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
@@ -780,6 +794,8 @@ impl Core {
         self.snap.installing = self.installing().map(str::to_owned);
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
+        self.snap.model_use.no_change = self.no_model_change();
+        self.snap.model_use.no_pair_change = self.no_pair_change();
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

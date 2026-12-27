@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -45,11 +45,11 @@ use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
-use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
+use crate::runtime::profile_files::{FileRules, Format, ProfileFile, ProfileSet, read_tree};
 use crate::runtime::programs::ToolPrograms;
 use crate::runtime::{
-    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
-    valid_session_id,
+    HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
+    profiles, valid_session_id,
 };
 use cli::{Cli, Dependencies, ImportSources, LostTurn};
 
@@ -118,7 +118,7 @@ struct Gateway {
 )]
 pub struct HermesAdapter {
     layout: DataLayout,
-    model: ModelSettings,
+    model: RwLock<ModelSettings>,
     lifecycle: HermesLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
@@ -145,7 +145,7 @@ impl HermesAdapter {
             features: FoundFeatures::new(RuntimeKind::Hermes),
             native: NativeLaunch::new(RuntimeKind::Hermes, config, host),
             layout,
-            model: config.settings.model().clone(),
+            model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.hermes().clone(),
             timing: config.settings.tools(),
@@ -153,6 +153,13 @@ impl HermesAdapter {
             log: std::sync::Mutex::new(LogSink::discard()),
             profile: std::sync::Mutex::new(()),
         }
+    }
+
+    /// EVY's model, which a new profile names.
+    fn model(&self) -> ModelSettings {
+        (self.model.read())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn launch_from(
@@ -274,7 +281,7 @@ impl HermesAdapter {
     fn log(&self) -> LogSink {
         self.log
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
@@ -298,41 +305,48 @@ impl HermesAdapter {
         launch: &LaunchGroups,
         tools: Option<&ToolEndpoint>,
     ) -> Result<ModelBinding> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         self.create_folders()?;
-        let config = profiles::render_hermes(&self.model, tools, launch, &self.timing)?;
+        let config = profiles::render_hermes(&self.model(), tools, launch, &self.timing)?;
         let rules = &profiles::PROFILE_RULES.hermes;
         let env = ProfileFile {
             path: self.env_path(),
             rules: &rules.env,
             evys: profiles::hermes_env(tools),
         };
-        self.settle(&rules.config, config, Some(env), || {
+        self.settle(&self.profile_set(&rules.config, config, Some(env)), || {
             native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
         })
     }
 
-    /// Applies `rules` to `config.yaml`, of which `evys` is EVY's copy, together with `env`.
-    /// `accepted` runs once the profile passed every check, before its files are written.
-    fn settle(
+    /// `config.yaml`, of which `evys` is EVY's copy, together with `env`.
+    fn profile_set<'a>(
         &self,
-        rules: &FileRules,
+        rules: &'a FileRules,
         evys: String,
-        env: Option<ProfileFile<'_>>,
-        accepted: impl Fn() -> Result<()>,
-    ) -> Result<ModelBinding> {
-        let path = self.config_path();
+        env: Option<ProfileFile<'a>>,
+    ) -> ProfileSet<'a> {
         let config = ProfileFile {
-            path: path.clone(),
+            path: self.config_path(),
             rules,
             evys,
         };
-        let set = ProfileSet {
+        ProfileSet {
             agent: RuntimeKind::Hermes.display_name(),
             files: [config].into_iter().chain(env).collect(),
-        };
+        }
+    }
+
+    /// Applies the rules of a [`Self::profile_set`]. `accepted` runs once the profile passed every
+    /// check, before its files are written.
+    fn settle(
+        &self,
+        set: &ProfileSet<'_>,
+        accepted: impl Fn() -> Result<()>,
+    ) -> Result<ModelBinding> {
+        let path = &set.files[0].path;
         set.settle(|trees| {
-            let model = profiles::check_hermes_profile(&path, &trees[0], &self.timing)?;
+            let model = profiles::check_hermes_profile(path, &trees[0], &self.timing)?;
             accepted()?;
             Ok(model)
         })
@@ -587,12 +601,8 @@ impl RuntimeAdapter for HermesAdapter {
         None
     }
 
-    fn context_window(&self) -> u64 {
-        self.model.ollama_context()
-    }
-
     fn check_settings(&self) -> Result<()> {
-        profiles::check_hermes_settings(&self.model, &self.timing)
+        profiles::check_hermes_settings(&self.model(), &self.timing)
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -622,14 +632,26 @@ impl RuntimeAdapter for HermesAdapter {
             .map(drop)
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.config_path().exists() {
-            let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
-            let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
-            self.settle(&rules, evys, None, || Ok(()))?;
+    fn use_model(&self, model: &ModelSettings) {
+        *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
+    }
+
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        let path = self.config_path();
+        let config = read_tree(&path, Format::Yaml)?;
+        (config.map(|config| profiles::check_hermes_profile(&path, &config, &self.timing)))
+            .transpose()
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
+        if !self.config_path().exists() {
+            return Ok(Box::new(|| Ok(())));
         }
-        Ok(())
+        let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
+        let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
+        let set = self.profile_set(&rules, evys, None);
+        set.undoable(|| self.settle(&set, || Ok(())).map(drop))
     }
 
     fn install_holds(&self) -> InstallHolds {
@@ -646,10 +668,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log.clone();
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
@@ -719,10 +738,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log;
         self.stop_gateway().await
     }
 }

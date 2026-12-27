@@ -3,15 +3,17 @@
 //! the check that waits for it; [`Core::decide_if_ready`] then decides what waits for nothing
 //! more.
 
+use std::sync::Arc;
+
 use super::reading::{Intent, Reading};
 use super::unchecked::{CLASSIFIER, Unmade};
-use super::{Approvals, Classified, Naming, OpState, Score};
+use super::{Approvals, Classified, Naming, OpState, Score, Services};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::classifier::program::Unready;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
-use crate::engine::intent::{Failure, coverage};
+use crate::engine::intent::{Failure, IntentExtractor, PageNamer, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
 use crate::engine::recover_state::step_words;
@@ -21,6 +23,25 @@ use crate::engine::{Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
 use evy_contracts::parts::PartId;
 use tokio::time::Instant;
+
+impl Services {
+    /// Asks these from now on.
+    pub(in crate::engine) fn ask(
+        &mut self,
+        intent: Arc<dyn IntentExtractor>,
+        pages: Arc<dyn PageNamer>,
+    ) {
+        self.intent = intent;
+        self.page_namer = pages;
+    }
+
+    /// Another model names the pages from now on. What the one before it named is forgotten, and an answer
+    /// it still gives is to a question that nobody asks any more.
+    pub(in crate::engine) fn forget_pages(&mut self) {
+        self.page_subjects.clear();
+        self.naming.clear();
+    }
+}
 
 impl Approvals {
     /// When the first of the steps not decided yet runs out of time. `None`: no step waits.
@@ -149,8 +170,7 @@ impl Core {
     /// The local model answered what the owner asked for. An answer for another turn or an earlier
     /// reading is dropped. After a failure the message is read once more, if that can end before the
     /// deadline of every step that waits; otherwise no step runs unread ([`Core::refuse_unchecked`]). A
-    /// request that cannot be built, or whose model is not on this computer, would fail again, so it is
-    /// not tried again.
+    /// request that cannot be built would fail again, so it is not tried again.
     pub(in crate::engine) fn on_intent(&mut self, answer: Reading) {
         let retry_ends = self.clock.now() + self.config.settings.engine().intent.timeout;
         let Some(turn) = self.turn_of(answer.generation, answer.conn_id) else {
@@ -186,7 +206,7 @@ impl Core {
         let Some(deadline) = held_until else {
             return;
         };
-        let unsent = matches!(failure, Failure::OversizedRequest | Failure::NotLoopback);
+        let unsent = failure == Failure::OversizedRequest;
         if attempt > 1 || unsent || retry_ends > deadline {
             return self.refuse_unchecked(Unmade::Request, failure.into());
         }

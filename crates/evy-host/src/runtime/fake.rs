@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -30,7 +30,7 @@ use crate::log::LogSink;
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
-use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
+use crate::runtime::{HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
 mod resource;
 pub use resource::{
@@ -151,8 +151,6 @@ struct CheckKnobs {
 #[derive(Default)]
 struct Knobs {
     refuse_settings: bool,
-    /// The model its profile names, when it is not the packaged one.
-    model: Option<ModelBinding>,
     /// The program its agent is, when it is not the one of [`FAKE`].
     program: Option<Resolved>,
     /// What it runs from, its agent's own program included, when a test has them.
@@ -160,6 +158,7 @@ struct Knobs {
     /// The version an install brings, when it is not that of [`FAKE`].
     release: Option<String>,
     fail_condemn: usize,
+    fail_write: usize,
     fail_prepare: usize,
     close_prompt: usize,
     fail_start: usize,
@@ -201,6 +200,9 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    writes: AtomicUsize,
+    /// What its profile names. `None`: EVY's packaged model.
+    model: Arc<Mutex<Option<ModelBinding>>>,
     prompts: AtomicUsize,
     holds: InstallHolds,
     /// The next `prepare` installs the agent again.
@@ -208,7 +210,6 @@ pub struct FakeAdapter {
     knobs: Mutex<Knobs>,
     features: FoundFeatures,
     acp: AcpSettings,
-    context_window: u64,
 }
 
 impl FakeAdapter {
@@ -230,20 +231,19 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+            model: Arc::default(),
             prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
             features: FoundFeatures::new(kind),
             acp: Settings::defaults().engine().acp.clone(),
-            context_window: Settings::defaults().model().ollama_context(),
         }
     }
 
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
-        self.knobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.knobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn agent_name(&self) -> String {
@@ -267,13 +267,27 @@ impl FakeAdapter {
 
     /// The model its profile names.
     pub fn model(&self) -> ModelBinding {
-        let model = self.knobs().model.clone();
+        let model = self.named().clone();
         model.unwrap_or_else(|| profiles::binding(self.kind, Settings::defaults().model()))
     }
 
     /// The profile names `model` from the next start on, as after an edit of the owner's.
     pub fn name_model(&self, model: ModelBinding) {
-        self.knobs().model = Some(model);
+        *self.named() = Some(model);
+    }
+
+    fn named(&self) -> MutexGuard<'_, Option<ModelBinding>> {
+        (self.model.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next change of the model in its profile fails.
+    pub fn fail_next_write(&self) {
+        self.knobs().fail_write += 1;
+    }
+
+    /// How often the model in its profile was changed.
+    pub fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
     }
 
     /// The agent on this computer.
@@ -622,10 +636,6 @@ impl RuntimeAdapter for FakeAdapter {
         &FAKE.streams[&self.kind]
     }
 
-    fn context_window(&self) -> u64 {
-        self.context_window
-    }
-
     fn check_settings(&self) -> Result<()> {
         ensure!(!self.knobs().refuse_settings, "scripted settings refusal");
         Ok(())
@@ -681,9 +691,24 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        self.name_model(profiles::binding(self.kind, model));
-        Ok(())
+    fn use_model(&self, _model: &ModelSettings) {}
+
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        Ok(Some(self.model()))
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
+        ensure!(
+            !take(&mut self.knobs().fail_write),
+            "scripted profile write failure"
+        );
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        let was = self.named().replace(profiles::binding(self.kind, model));
+        let named = self.model.clone();
+        Ok(Box::new(move || {
+            *(named.lock()).unwrap_or_else(PoisonError::into_inner) = was;
+            Ok(())
+        }))
     }
 
     fn install_holds(&self) -> InstallHolds {

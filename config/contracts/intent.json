@@ -5,7 +5,6 @@
   "think": false,
   "options": {
     "temperature": 0,
-    "num_ctx": 32768,
     "num_predict": 1536
   },
   "roles": {
@@ -100,6 +99,9 @@
     "quoted_item": "- <<<{text}>>>",
     "no_selections": "Selected items:\n(none)",
     "none": "(none)"
+  },
+  "check": {
+    "message": "Send an email to Anna that I will be ten minutes late."
   },
   "matching": {
     "undistinguishing_words": [

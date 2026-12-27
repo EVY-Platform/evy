@@ -208,8 +208,8 @@ impl Core {
             }
         }
         // A switch that lets the task finish does not hold it up.
-        if self.blocked_by_parts().is_some() || self.tools.holding().is_some() || self.ask_unsure()
-        {
+        let changing = self.tools.holding().is_some() || self.choosing.change.is_some();
+        if changing || self.blocked_by_parts().is_some() || self.ask_unsure() {
             return;
         }
         if self.stop.get().is_none() {
@@ -279,25 +279,28 @@ impl Core {
                 self.open_chat(None);
             }
             Resume::Continue { session_id } => self.open_chat(Some(session_id)),
+            Resume::Again => self.open_new_chat(),
         }
     }
 
-    /// EVY changed agent under the paused turn. The chat it had is the other agent's: the task starts again
+    /// The chat of a paused task is another agent's, or was made with another model: the task starts again
     /// from my message, and nothing I allowed in it holds.
-    pub(super) fn move_turn(&mut self) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        turn.runtime = self.kind;
-        if let TurnPhase::Paused { resume, cause, .. } = &mut turn.phase
+    pub(super) fn leave_own_chat(&mut self) {
+        if let Some(turn) = self.turn.as_mut()
+            && let TurnPhase::Paused { resume, .. } = &mut turn.phase
             && matches!(resume, Resume::Continue { .. })
         {
-            *resume = Resume::Send;
-            if matches!(cause, PauseCause::Part(_)) {
-                *cause = PauseCause::Checking;
-            }
+            *resume = Resume::Again;
             turn.life.begins_again();
         }
+    }
+
+    /// EVY changed agent under the paused turn.
+    pub(super) fn move_turn(&mut self) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.runtime = self.kind;
+        }
+        self.leave_own_chat();
     }
 
     /// Opens the turn's chat: the agent's own one `session_id`, or as for a new turn.
@@ -346,6 +349,11 @@ impl Core {
         if let Some(turn) = self.turn.as_mut() {
             turn.life.begins_again();
         }
+        self.open_new_chat();
+    }
+
+    /// The task starts again from my message, and I am told so.
+    fn open_new_chat(&mut self) {
         self.tell(REPAIR_TEXT.paused.again.clone());
         self.open_chat(None);
     }

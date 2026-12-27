@@ -46,7 +46,7 @@ fn push_value(list: &mut Value, entry: Value) {
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
     let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-    profiles::render_pi(&a.model, tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
+    profiles::render_pi(&a.model(), tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
 }
 
 #[test]
@@ -103,7 +103,7 @@ async fn my_model_edit_survives_a_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     edit(&a, &FX.layout.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);
@@ -147,11 +147,11 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     let l = &FX.layout;
     let changed = changed();
     let new = changed.model();
-    a.write_model(new).unwrap();
+    a.write_model(new).map(drop).unwrap();
     assert!(!path(&a, &l.models).exists(), "the next launch writes it");
 
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     edit(&a, &l.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);
@@ -165,7 +165,7 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
         mine["theme"] = json!("dark");
     });
     let [mut models, mut settings] = [&l.models, &l.settings].map(|file| tree(&a, file));
-    a.write_model(new).unwrap();
+    a.write_model(new).map(drop).unwrap();
     let evys = profiles::pi_models(new)["providers"][&provider].clone();
     let expected = &mut models["providers"][&provider];
     expected["baseUrl"] = evys["baseUrl"].clone();
@@ -181,11 +181,89 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
         entry["maxTokens"] = json!(1000);
     });
     assert_eq!(launch(&a).unwrap().context, Some(30_000));
-    a.write_model(new).unwrap();
+    a.write_model(new).map(drop).unwrap();
     let entry = tree(&a, &l.models)["providers"][&provider]["models"][1].clone();
     assert_eq!(entry["contextWindow"], json!(new.pi_context()));
     assert_eq!(entry["maxTokens"], json!(1000));
     assert_eq!(launch(&a).unwrap(), profiles::binding(RuntimeKind::Pi, new));
+}
+
+/// EVY's settings once it has its copy, and before.
+fn copy_and_base() -> [ModelSettings; 2] {
+    let settings = crate::config::Settings::defaults();
+    let copy = settings.model().clone();
+    let base = copy.clone().without_copy();
+    assert_ne!(copy.id(), base.id());
+    [copy, base]
+}
+
+#[test]
+fn an_untouched_profile_naming_the_base_is_not_rewritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    assert_eq!(a.named_model().unwrap(), None);
+    let [copy, base] = copy_and_base();
+    a.use_model(&base);
+    launch(&a).unwrap();
+    let files = || [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
+    let before = files();
+    a.use_model(&copy);
+    let named = profiles::binding(RuntimeKind::Pi, &base);
+    assert_eq!(launch(&a).unwrap(), named);
+    assert_eq!(a.named_model().unwrap(), Some(named));
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn an_edited_profile_naming_the_base_is_not_rewritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    let [copy, base] = copy_and_base();
+    a.use_model(&base);
+    launch(&a).unwrap();
+    edit(&a, &FX.layout.settings, |mine| {
+        mine["theme"] = json!("dark");
+    });
+    let provider = profiles::binding(RuntimeKind::Pi, &base).provider;
+    edit(&a, &FX.layout.models, |mine| {
+        mine["providers"][&provider]["models"][0]["contextWindow"] = json!(40_000);
+    });
+    let files = || [&FX.layout.models, &FX.layout.settings].map(|file| tree(&a, file));
+    let before = files();
+    a.use_model(&copy);
+    let binding = launch(&a).unwrap();
+    assert_eq!(
+        (binding.model.as_str(), binding.context),
+        (base.id(), Some(40_000))
+    );
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn a_model_change_that_is_undone_leaves_my_files_as_they_were() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    let [copy, base] = copy_and_base();
+    a.use_model(&base);
+    launch(&a).unwrap();
+    // My own layout of the file, which a write of EVY's does not keep.
+    let mine = tree(&a, &FX.layout.settings).to_string();
+    std::fs::write(path(&a, &FX.layout.settings), &mine).unwrap();
+    let models = read(&a, &FX.layout.models);
+    let put_back = a.write_model(&copy).unwrap();
+    assert_eq!(a.named_model().unwrap().unwrap().model, copy.id());
+    put_back().unwrap();
+    assert_eq!(read(&a, &FX.layout.settings), mine);
+    assert_eq!(read(&a, &FX.layout.models), models);
+
+    let put_back = a.write_model(&copy).unwrap();
+    edit(&a, &FX.layout.settings, |mine| {
+        mine["theme"] = json!("dark");
+    });
+    let edited = read(&a, &FX.layout.settings);
+    let refused = put_back().unwrap_err().to_string();
+    assert!(refused.contains("was edited since"), "{refused}");
+    assert_eq!(read(&a, &FX.layout.settings), edited);
 }
 
 #[test]
@@ -195,7 +273,7 @@ fn a_model_change_puts_back_the_whole_of_a_provider_i_removed() {
     launch(&a).unwrap();
     edit(&a, &FX.layout.models, |mine| mine["providers"] = json!({}));
     let changed = changed();
-    a.write_model(changed.model()).unwrap();
+    a.write_model(changed.model()).map(drop).unwrap();
     let evys = profiles::pi_models(changed.model());
     assert_eq!(tree(&a, &FX.layout.models)["providers"], evys["providers"]);
 }
@@ -205,7 +283,7 @@ fn a_model_change_refuses_providers_that_are_no_mapping() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
-    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model()).provider;
     let files = || [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
     for (providers, at) in [
         (json!("mine"), "providers".to_owned()),
@@ -213,7 +291,8 @@ fn a_model_change_refuses_providers_that_are_no_mapping() {
     ] {
         edit(&a, &FX.layout.models, |mine| mine["providers"] = providers);
         let mine = files();
-        let error = a.write_model(changed().model()).unwrap_err().to_string();
+        let refused = a.write_model(changed().model()).map(drop);
+        let error = refused.unwrap_err().to_string();
         let why = format!(
             "Pi's {} cannot be read: the value at {at} is not a mapping. EVY left it unchanged.",
             FX.layout.models

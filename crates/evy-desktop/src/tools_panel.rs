@@ -1,15 +1,16 @@
 //! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one. The host decides which of those it offers; the panel draws them.
+//! to install, update or remove one, below the section of the model. The host decides which of those
+//! it offers; the panel draws them.
 
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Command, Commands};
+use evy_host::api::{Command, Commands, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -18,8 +19,9 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 
-use crate::format::{ago, capitalized, escape_controls};
-use crate::panel;
+use crate::format::{ago, capitalized};
+use crate::model_section::ModelSection;
+use crate::panel::{self, line};
 use crate::settings::{AppAction, DesktopSettings, current};
 
 #[derive(Debug)]
@@ -27,24 +29,34 @@ pub struct ToolsPanel {
     settings: &'static DesktopSettings,
     commands: Commands,
     tools: Vec<ToolView>,
+    model: Entity<ModelSection>,
     /// The tool whose removal I have to confirm.
     removing: Option<String>,
+    scroll: ScrollHandle,
     /// The last command found no engine.
     engine_gone: bool,
 }
 
 impl ToolsPanel {
-    pub fn new(commands: Commands, tools: Vec<ToolView>, cx: &Context<Self>) -> Self {
+    pub fn new(commands: Commands, snapshot: &HostSnapshot, cx: &mut Context<Self>) -> Self {
         ToolsPanel {
+            model: cx.new(|cx| ModelSection::new(commands.clone(), snapshot, cx)),
             settings: current(cx),
             commands,
-            tools,
+            tools: snapshot.tools.clone(),
             removing: None,
+            scroll: ScrollHandle::new(),
             engine_gone: false,
         }
     }
 
-    pub fn set_tools(&mut self, tools: &[ToolView], cx: &mut Context<Self>) {
+    pub fn set_snapshot(&mut self, snapshot: &HostSnapshot, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, cx| model.set_snapshot(snapshot, cx));
+        self.set_tools(&snapshot.tools, cx);
+    }
+
+    fn set_tools(&mut self, tools: &[ToolView], cx: &mut Context<Self>) {
         if self.tools == tools {
             return;
         }
@@ -57,9 +69,21 @@ impl ToolsPanel {
         cx.notify();
     }
 
-    pub fn cancel_removal(&mut self, cx: &mut Context<Self>) {
+    fn cancel_removal(&mut self, cx: &mut Context<Self>) {
         self.removing = None;
         cx.notify();
+    }
+
+    /// Takes back what waits for me to confirm it.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| model.cancel(cx));
+        self.cancel_removal(cx);
+    }
+
+    /// Opens the form that chooses another address and model, in sight.
+    pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Point::default());
+        self.model.update(cx, |model, cx| model.choose(window, cx));
     }
 
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -231,6 +255,7 @@ impl ToolsPanel {
                 ),
                 palette.yellow,
             ),
+            UpdateState::Mine => (updates.mine.clone(), palette.subtle_foreground),
             UpdateState::Unknown => (updates.unknown.clone(), palette.subtle_foreground),
         })
     }
@@ -268,22 +293,6 @@ impl ToolsPanel {
     }
 }
 
-/// A line of text. Steps and failures may hold what an installer printed.
-fn line<Id: Into<SharedString>>(
-    id: Id,
-    text: &str,
-    color: Hsla,
-) -> impl IntoElement + Styled + use<Id> {
-    let text = SharedString::from(escape_controls(text));
-    div()
-        .id(id.into())
-        .test_support()
-        .min_w_0()
-        .text_color(color)
-        .aria_label(text.clone())
-        .child(text)
-}
-
 impl Render for ToolsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = self.settings;
@@ -313,6 +322,8 @@ impl Render for ToolsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(self.model.clone())
                     .children(tools),
             )
     }

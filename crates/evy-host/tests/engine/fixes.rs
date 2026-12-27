@@ -7,7 +7,6 @@ use evy_contracts::parts::{FixKind, KindText, REPAIR_TEXT, SubCheck};
 use evy_host::config::Settings;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::engine::{Applies, CheckFault, Checked, FixFailed, FixHandler, FixWork};
-use evy_host::model::check::ModelFault;
 
 use super::*;
 
@@ -17,10 +16,14 @@ mod asked;
 mod classifier;
 #[path = "fixes/ends.rs"]
 mod ends;
+#[path = "fixes/first_download.rs"]
+mod first_download;
 #[path = "fixes/held.rs"]
 mod held;
 #[path = "fixes/limits.rs"]
 mod limits;
+#[path = "fixes/model.rs"]
+mod model;
 #[path = "fixes/restarts.rs"]
 mod restarts;
 
@@ -41,6 +44,8 @@ struct Found {
     checked: Vec<PartId>,
     /// The next full check of this part waits for the test, and then finds what was so as it began.
     held: Option<(PartId, oneshot::Receiver<()>)>,
+    /// What the check of a broken part says, unless it is [`fault`].
+    says: Option<ModelFailure>,
 }
 
 impl Checks {
@@ -69,8 +74,9 @@ impl Checks {
     }
 
     fn of(&self, part: PartId) -> Result<(), CheckFault> {
-        if self.found().broken.contains(&part) {
-            return Err(fault());
+        let found = self.found();
+        if found.broken.contains(&part) {
+            return Err(found.says.clone().map_or_else(fault, CheckFault::from));
         }
         Ok(())
     }
@@ -79,7 +85,7 @@ impl Checks {
 fn part_of(asked: &Checked) -> PartId {
     match asked {
         Checked::Server { .. } => OLLAMA,
-        Checked::Model(_) => MODEL,
+        Checked::EvysModel(_) | Checked::Model(_) => MODEL,
         Checked::Agent { .. } => PI,
     }
 }
@@ -102,6 +108,10 @@ impl PartChecks for Checks {
             ended.await.unwrap();
         }
         result
+    }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
     }
 }
 
@@ -383,7 +393,8 @@ pub(super) fn failed(reason: &str) -> String {
 fn fault() -> CheckFault {
     let model = GONE.to_owned();
     let address = "the server".to_owned();
-    ModelFault::NotListed { address, model }.into()
+    let missing = ModelFailure::ModelMissing { address, model };
+    missing.into()
 }
 
 /// Why a part whose check says [`fault`] does not work.

@@ -5,9 +5,8 @@ use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT,
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::app_view::AppView;
 use evy_desktop::settings::desktop;
-use evy_host::api::{
-    Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep, TurnStage,
-};
+use evy_host::api::model::ModelState;
+use evy_host::api::{Command, OtherModel, RuntimeState, SwitchStatus, SwitchStep, TurnStage};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt;
 

@@ -6,6 +6,7 @@ use evy_host::api::TurnStage;
 use evy_host::engine::{Need, ToolNeed};
 
 use super::*;
+use crate::tools::elsewhere;
 
 const WHY: &str = "Chrome is not installed";
 
@@ -88,6 +89,36 @@ async fn a_tool_call_can_ask_for_a_fix_with_no_failed_part() {
     host.goes_on(&chat).await;
     let hook = host.hook(host.snap().runtime.session_id.unwrap());
     hook.run("page", call("public_page")).await;
+    assert!(host.stop(&chat).await.cancelled);
+    bench.end(host).await;
+}
+
+/// The agent would have the task again only to be stopped for the new model.
+#[tokio::test]
+async fn a_fix_that_ends_while_the_model_i_chose_is_checked_leaves_the_task_paused() {
+    let (mut bench, chrome, mut host) = needy().await;
+    let pi = bench.fixture.fakes.pi.clone();
+    let chat = paused_for_the_fix(&mut host).await;
+    let run = bench.run().await;
+    host.wait_snap("I can choose", |s| {
+        s.blocked.is_none() && s.model_use.no_pair_change.is_none()
+    })
+    .await;
+    let end = bench.checks.hold_next(MODEL);
+    host.send(Command::ChangeModel(elsewhere()));
+    host.wait_snap("the check", |s| s.blocked == Some(Blocked::ChangingModel))
+        .await;
+    chrome.is_there();
+    run.succeeds();
+    host.fixed().await;
+    host.held_then_withdrawn().await;
+    let stage = host.snap().active_turn.unwrap().stage;
+    assert_eq!(stage, TurnStage::Paused, "until the check is over");
+    assert_eq!(pi.prompted().len(), 1);
+
+    end.send(()).unwrap();
+    host.goes_on(&chat).await;
+    assert_eq!(host.snap().model_use.pair, elsewhere());
     assert!(host.stop(&chat).await.cancelled);
     bench.end(host).await;
 }

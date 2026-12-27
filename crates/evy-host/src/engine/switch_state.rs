@@ -48,6 +48,8 @@ pub(super) enum Held<'a> {
     Switch(&'a Switch),
     /// The update of the tool that messages name so. What runs from it is stopped.
     Update(&'a str),
+    /// The pair I chose is checked, to be used.
+    Model,
 }
 
 impl Switch {

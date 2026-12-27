@@ -41,6 +41,7 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
+pub use profile_files::PutBack;
 pub(crate) use programs::ProgramsChanged;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
@@ -175,9 +176,6 @@ pub trait RuntimeAdapter: Send + Sync {
     /// `None` leaves every `~` path unresolved.
     fn file_home(&self) -> Option<PathBuf>;
 
-    /// The context the runtime plans its chats for: the model must serve at least this much.
-    fn context_window(&self) -> u64;
-
     /// Whether the runtime can run with its settings. The engine asks before every start, before
     /// it prepares a switch, and before it starts the model, which is given the same settings.
     fn check_settings(&self) -> Result<()>;
@@ -186,10 +184,16 @@ pub trait RuntimeAdapter: Send + Sync {
     /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// `model` is EVY's from now on: the next profile that is not there yet names it.
+    fn use_model(&self, model: &ModelSettings);
+
+    /// The model the runtime's profile names as it is on disk now. `None`: there is no profile yet.
+    fn named_model(&self) -> Result<Option<ModelBinding>>;
+
     /// Puts EVY's model `model` in the runtime's profile, once: its name, its address and its
     /// context, and nothing else. The next start reads it. A profile that is not there yet is left
-    /// for the runtime's next `prepare`.
-    fn write_model(&self, model: &ModelSettings) -> Result<()>;
+    /// for the runtime's next `prepare`. When it fails, the profile is as it was.
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack>;
 
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.

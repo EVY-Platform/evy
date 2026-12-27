@@ -32,6 +32,7 @@ pub struct RepairText {
     pub resume_prompt: ResumePrompt,
     pub waiting: WaitingTexts,
     pub no_switch: NoSwitch,
+    pub model: ModelTexts,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
 }
@@ -63,10 +64,16 @@ pub struct FixTexts {
     /// Neither agent works. `{other}` is what is wrong with the other one.
     pub no_agent: String,
     pub told: String,
+    /// The model works, and `{doing}` took `{took}` seconds, longer than `{limit}`.
+    pub too_slow: String,
+    /// A model on another computer does not work, for `{reason}`.
+    pub elsewhere: String,
     /// Goes on from `told`: all that was done, as `{tried}`.
     pub tried: String,
     /// The label of the button that starts the list again.
     pub try_again: String,
+    /// The label of the button that opens the form of the address and the model.
+    pub change_model: String,
     pub held: HeldTexts,
     /// The update of a tool that works, and needs my password.
     pub update_closed: String,
@@ -85,6 +92,9 @@ pub struct KindTexts {
     start_again: KindText,
     download_again: KindText,
     other_agent: KindText,
+    /// What a model has for `install` and `download_again`.
+    download: KindText,
+    set_up_again: KindText,
 }
 
 /// What a fix is called while it runs, after it, and when I stopped it.
@@ -97,6 +107,16 @@ pub struct KindText {
 }
 
 impl FixTexts {
+    /// [`Self::of`], for a fix of `part`: a model is downloaded, not installed, and one that is not EVY's is
+    /// not downloaded again.
+    pub fn of_part(&self, part: PartId, kind: FixKind) -> &KindText {
+        match (part, kind) {
+            (PartId::LocalModel, FixKind::Install) => &self.kinds.download,
+            (PartId::LocalModel, FixKind::DownloadAgain) => &self.kinds.set_up_again,
+            _ => self.of(kind),
+        }
+    }
+
     /// The words for `kind`. Telling me does nothing itself: it has those of a check.
     pub fn of(&self, kind: FixKind) -> &KindText {
         match kind {
@@ -117,6 +137,8 @@ impl FixTexts {
 pub struct HeldTexts {
     /// `{stopped}`, from a [`KindText`].
     pub stopped: HeldText,
+    /// A download of the model that I stopped.
+    pub download: HeldDownload,
     pub closed_prompt: HeldText,
     /// `{command}`: what I can run myself.
     pub no_administrator: HeldText,
@@ -131,6 +153,16 @@ pub struct HeldText {
     /// Of a tool only some tasks need.
     pub tool: String,
     /// The label of the button that ends it.
+    pub button: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldDownload {
+    pub text: String,
+    /// How much of it is there, as `{got}`.
+    pub text_at: String,
+    /// The label of the button that goes on with it.
     pub button: String,
 }
 
@@ -149,6 +181,10 @@ pub struct FixRecordTexts {
     pub interrupted: String,
     pub needs: String,
     pub fits: String,
+    /// It is there, so installing it would change nothing.
+    pub installed: String,
+    /// It is not there, which this fix needs.
+    pub not_installed: String,
     /// This EVY did not install the program.
     pub not_evys: String,
     /// There is no pending update to go back from.
@@ -204,8 +240,6 @@ pub struct Unchecked {
     pub request: String,
     /// The model itself did not answer.
     pub request_unanswered: String,
-    /// The model's address is not this computer's, so it was not asked.
-    pub request_not_asked: String,
 }
 
 /// What EVY says of a task that pauses, and asks before it goes on.
@@ -255,6 +289,7 @@ pub struct WaitingTexts {
     pub closing: String,
     /// `{name}`: the first part that does not work.
     pub failed: String,
+    pub changing_model: String,
 }
 
 /// Why I cannot switch to the other agent now.
@@ -272,6 +307,39 @@ pub struct NoSwitch {
     /// `{agent}`
     pub switching_back: String,
     pub closing: String,
+    pub changing_model: String,
+}
+
+/// What EVY says of a change of the model.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTexts {
+    pub no_change: NoModelChange,
+    /// What the address I type is called when it cannot be one.
+    pub address: String,
+    /// `{agent}` and `{reason}`
+    pub not_written: String,
+    /// `{agent}` and `{reason}`
+    pub not_put_back: String,
+}
+
+/// Why I cannot change the model now.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoModelChange {
+    pub getting_ready: String,
+    pub running: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    /// `{agent}`
+    pub trying: String,
+    pub not_working: String,
+    pub closing: String,
+    pub changing: String,
+    /// `{address}` and `{model}`: the variables that name them.
+    pub set_by: String,
 }
 
 /// What EVY says while it runs on another agent than the one I chose, which is `{agent}`.
@@ -335,6 +403,8 @@ pub struct MessageTexts {
 pub struct Reasons {
     /// Its check ran out of time.
     pub late: String,
+    /// `{error}`: its check ended with none.
+    pub broke: String,
     /// `{program}` was found there before.
     pub gone: String,
     /// `{address}`
@@ -343,9 +413,29 @@ pub struct Reasons {
     pub refused: String,
     /// `{model}` and the `{address}` that does not have it.
     pub not_listed: String,
+    /// `{why}` EVY could not make its own copy of the model.
+    pub copy_not_made: String,
+    /// `{why}` the model could not be read into memory.
+    pub not_loaded: String,
+    /// The server does not say how much context it gave the model.
+    pub no_context: String,
+    /// `{got}` of the `{want}` tokens EVY asks for.
+    pub context_too_small: String,
+    /// `{why}` it failed at a plain question.
     pub wrong_answer: String,
-    /// `{took}` and `{limit}`, in seconds.
+    /// `{why}` it failed at reading a request.
+    pub wrong_reading: String,
+    /// It answered `{said}`.
+    pub said: String,
+    /// It answered nothing EVY can read.
+    pub wrong_shape: String,
+    /// It said nothing for `{limit}` seconds.
+    pub no_answer: String,
+    /// `{doing}` took `{took}`, longer than `{limit}`, both in seconds.
     pub too_slow: String,
+    /// What it did too slowly.
+    pub answering: String,
+    pub reading: String,
     /// The `{model}` only the agent's profile names does not work, for `{reason}`.
     pub agents_model: String,
     /// An agent refused to open a session, with this `{error}`.
@@ -402,6 +492,9 @@ pub struct States {
     pub not_ready: String,
 }
 
+/// As the makers of models and of disks count it.
+const GIGABYTE: u64 = 1_000_000_000;
+
 /// What is done for a part now, where nothing else says it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -409,6 +502,33 @@ pub struct Steps {
     pub downloading: String,
     /// `{percent}` of it is there.
     pub downloading_part: String,
+    /// `{got}` of `{all}`, each with one digit after its point.
+    pub gigabytes: String,
+}
+
+impl Steps {
+    /// How far a download is, when it says so.
+    pub fn download(&self, completed: Option<u64>, total: Option<u64>) -> String {
+        match completed.zip(total) {
+            Some((completed, total)) if total > 0 => {
+                let percent = (completed.min(total) * 100 / total).to_string();
+                fill(&self.downloading_part, &[("percent", &percent)])
+            }
+            _ => self.downloading.clone(),
+        }
+    }
+
+    /// How much of a download is there. `None`: it does not say, or it is too small to tell.
+    pub fn gigabytes(&self, completed: Option<u64>, total: Option<u64>) -> Option<String> {
+        let tenths = |bytes: u64| bytes / (GIGABYTE / 10);
+        let shown = |bytes| format!("{}.{}", tenths(bytes) / 10, tenths(bytes) % 10);
+        let (completed, total) = completed.zip(total)?;
+        let values = [
+            ("got", &*shown(completed.min(total))),
+            ("all", &*shown(total)),
+        ];
+        (tenths(total) > 0).then(|| fill(&self.gigabytes, &values))
+    }
 }
 
 crate::wire_enum! {
@@ -579,6 +699,8 @@ pub enum Blocked {
         /// The name messages use.
         tool: String,
     },
+    /// The model I chose is checked, to be used from then on.
+    ChangingModel,
     /// Required parts that failed.
     Failed {
         parts: Vec<PartStatus>,
@@ -599,6 +721,7 @@ impl Blocked {
             Blocked::SwitchingBack { to } => agent(&texts.switching_back, *to),
             Blocked::Switching { to } => agent(&texts.switching, *to),
             Blocked::Updating { tool } => fill(&texts.updating, &[("tool", tool)]),
+            Blocked::ChangingModel => texts.changing_model.clone(),
             Blocked::Failed { parts } => {
                 let name = parts.first().map_or("EVY", |part| part.name.as_str());
                 fill(&texts.failed, &[("name", name)])

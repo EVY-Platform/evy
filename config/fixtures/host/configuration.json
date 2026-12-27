@@ -9,7 +9,7 @@
       "runtime_base": "http://127.0.0.1:11434/v1",
       "mcp": "http://127.0.0.1:4321/mcp",
       "model": "qwen3.5:9b-mlx",
-      "label": "qwen3.5:9b-mlx",
+      "label": "evy-qwen3.5:9b-mlx",
       "ollama_context": 65536,
       "pi_context": 65536
     },
@@ -21,7 +21,7 @@
       "runtime_base": "http://127.0.0.1:11434/v1",
       "mcp": "http://127.0.0.1:4321/mcp",
       "model": "qwen3.5:9b",
-      "label": "qwen3.5:9b",
+      "label": "evy-qwen3.5:9b",
       "ollama_context": 65536,
       "pi_context": 65536
     }
@@ -68,7 +68,7 @@
       },
       "expect": {
         "model": "llama3.2:3b",
-        "label": "llama3.2:3b"
+        "label": "evy-llama3.2:3b"
       }
     },
     {

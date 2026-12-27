@@ -143,10 +143,11 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
         assert_eq!(mcp_url(listener).as_str(), mcp, "{why}");
     }
     if let Some(id) = &expect.model {
-        assert_eq!(model.id(), id, "{why}");
+        assert_eq!(model.base(), id, "{why}");
     }
     if let Some(label) = &expect.label {
         assert_eq!(model.label(), label, "{why}");
+        assert_eq!(model.id(), label, "{why}");
     }
     if let Some(n) = expect.ollama_context {
         assert_eq!(model.ollama_context(), n, "{why}");

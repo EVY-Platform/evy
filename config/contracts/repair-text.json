@@ -1,12 +1,23 @@
 {
   "reasons": {
     "late": "it did not answer in time",
+    "broke": "its check failed: {error}",
     "gone": "its program is no longer at {program}",
     "silent": "nothing answers at {address}",
     "refused": "the server says: {error}",
     "not_listed": "{address} does not have {model}",
-    "wrong_answer": "it could not answer a plain question",
-    "too_slow": "it took {took} s to answer a plain question, and EVY needs an answer within {limit} s",
+    "copy_not_made": "EVY could not make its own copy of it: {why}",
+    "not_loaded": "it could not be loaded: {why}",
+    "no_context": "the server does not say how much context it gave the model",
+    "context_too_small": "its context gives {got} of {want} tokens",
+    "wrong_answer": "it could not answer a plain question: {why}",
+    "wrong_reading": "it could not read a request: {why}",
+    "said": "it answered “{said}”",
+    "wrong_shape": "EVY could not use its answer",
+    "no_answer": "it said nothing for {limit} seconds",
+    "too_slow": "it answers, but too slowly: {doing} took {took} seconds and the limit is {limit}",
+    "answering": "answering a plain question",
+    "reading": "reading a request",
     "agents_model": "its own model, {model}, does not work: {reason}",
     "session": "it did not open a chat: {error}",
     "left_running": "a process of the last launch is still running ({ids})",
@@ -20,7 +31,8 @@
   },
   "steps": {
     "downloading": "downloading",
-    "downloading_part": "downloading, {percent}%"
+    "downloading_part": "downloading, {percent}%",
+    "gigabytes": "{got} of {all} GB"
   },
   "status_line": {
     "counting": "Getting ready · {passed} of {total} checks passed",
@@ -49,6 +61,8 @@
       "put_back": { "doing": "Putting back the earlier {name}", "did": "put back the earlier {name}", "stopped": "I stopped EVY from putting back the earlier {name}" },
       "start_again": { "doing": "Starting {name} again", "did": "started {name} again", "stopped": "I stopped EVY from starting {name} again" },
       "download_again": { "doing": "Downloading {name} again", "did": "downloaded {name} again", "stopped": "I stopped the download of {name}" },
+      "download": { "doing": "Downloading {name}", "did": "downloaded {name}", "stopped": "I stopped the download of {name}" },
+      "set_up_again": { "doing": "Setting up {name} again", "did": "set up {name} again", "stopped": "I stopped EVY from setting up {name} again" },
       "other_agent": { "doing": "Changing to the other agent", "did": "changed to the other agent", "stopped": "I stopped the change to the other agent" }
     },
     "checking": { "doing": "Checking {name}", "did": "checked {name}", "stopped": "I stopped the work on {name}" },
@@ -62,11 +76,15 @@
     "on_other_agent": "{trouble}, and EVY could not fix it. EVY changed to {agent}.",
     "no_agent": "EVY can’t run an agent. {trouble}. {other}.",
     "told": "EVY can’t fix this by itself. {trouble}.",
+    "too_slow": "The model answers on this computer, but too slowly: {doing} took {took} seconds and the limit is {limit}. Downloading it again would not help. I can use a model on another computer",
+    "elsewhere": "The model on the other computer does not work: {reason}. EVY installs and changes nothing there",
     "tried": "What EVY tried: {tried}.",
     "try_again": "Try again",
+    "change_model": "Change the model",
     "held": {
       "stopped": { "text": "{stopped}. EVY can’t work until {name} does.", "tool": "{stopped}. EVY can’t use it until it is installed.", "button": "Install now" },
-      "closed_prompt": { "text": "EVY needs my password to install {name}, and I didn’t enter it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask again" },
+      "download": { "text": "I stopped the model download. EVY can’t work without the model.", "text_at": "I stopped the model download at {got}. EVY can’t work without the model.", "button": "Continue the download" },
+      "closed_prompt": { "text": "I closed the password window, so {name} isn’t installed. EVY can’t work without it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask me again" },
       "no_administrator": { "text": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "tool": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "button": "Try again" },
       "network": { "text": "EVY couldn’t download {name}. It needs the internet for that.", "tool": "EVY couldn’t download {name}. It needs the internet for that.", "button": "Try again" }
     },
@@ -80,6 +98,8 @@
       "silent": "it said nothing for {minutes} minutes",
       "interrupted": "EVY closed in the middle of it",
       "needs": "what it needs stopped working",
+      "installed": "it is there",
+      "not_installed": "it is not there",
       "fits": "its install is not at fault",
       "not_evys": "EVY did not install {program}",
       "no_update": "no update of it waits for its check",
@@ -98,8 +118,7 @@
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
-    "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box.",
-    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it."
+    "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box."
   },
   "paused": {
     "paused": "EVY paused this task. {why}. EVY does nothing in this task until that works, and then carries on by itself. I can also stop the task.",
@@ -125,7 +144,8 @@
     "switching": "Waiting for the switch to {agent}",
     "switching_back": "Waiting until EVY is back on {agent}",
     "closing": "Waiting until EVY is opened again",
-    "failed": "Waiting until {name} works again"
+    "failed": "Waiting until {name} works again",
+    "changing_model": "Waiting until the model I chose is checked"
   },
   "no_switch": {
     "getting_ready": "EVY is getting ready. I can switch once it is ready.",
@@ -134,7 +154,24 @@
     "trying": "EVY is checking {agent}. I can switch once that is done.",
     "switching": "EVY is switching to {agent}.",
     "switching_back": "EVY is going back to {agent}.",
-    "closing": "EVY is closing."
+    "closing": "EVY is closing.",
+    "changing_model": "EVY is checking the model I chose. I can switch once that is done."
+  },
+  "model": {
+    "no_change": {
+      "getting_ready": "EVY is getting ready. I can change the model once it is ready.",
+      "running": "A task is running. I can change the model once it is done.",
+      "updating": "EVY is updating {tool}. I can change the model once that is done.",
+      "switching": "EVY is switching to {agent}. I can change the model once that is done.",
+      "trying": "EVY is checking {agent}. I can change the model once that is done.",
+      "not_working": "EVY’s model does not work now. I can change the model of the agents once it does.",
+      "closing": "EVY is closing.",
+      "changing": "EVY is checking the model I chose.",
+      "set_by": "{address} and {model} name the address and the model. I can change them there."
+    },
+    "address": "The address",
+    "not_written": "EVY changed nothing, because it could not write the profile of {agent}: {reason}",
+    "not_put_back": "EVY could not put back the profile of {agent}, which names the new model now: {reason}"
   },
   "not_taken": {
     "too_long": "This message is too long for EVY to check (over {limit} bytes). It is back in the box. Shorten it and send it again.",

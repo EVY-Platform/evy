@@ -12,7 +12,7 @@ use evy_contracts::{fill, load, placeholders};
 use serde::Deserialize;
 
 use super::Failure;
-use super::contract::{Chat, IntentOptions, IntentRoles, options_in_shared_context};
+use super::contract::{Chat, IntentOptions, IntentRoles};
 
 evy_contracts::wire_enum! {
     /// What a message sent during a task is about.
@@ -87,8 +87,6 @@ pub(crate) struct SteerContract {
     pub schema_version: String,
     pub stream: bool,
     pub think: bool,
-    /// The context is intent extraction's, so a reading never reloads the shared model.
-    #[serde(deserialize_with = "options_in_shared_context")]
     pub options: IntentOptions,
     pub roles: IntentRoles,
     pub system: Vec<String>,

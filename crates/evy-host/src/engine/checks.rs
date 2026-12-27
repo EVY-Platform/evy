@@ -3,13 +3,18 @@
 //! classifier's load is its proof.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_contracts::fill;
+use evy_contracts::model_failure::{ModelFailure, ModelQuestion};
 use evy_contracts::parts::{REPAIR_TEXT, SubCheck};
 
+use super::intent::Failure;
+use super::intent::contract::INTENT;
+use super::intent::ollama::OllamaExtractor;
 use crate::config::Settings;
-use crate::model::check::{ModelChecks, ModelFault, ModelTarget};
+use crate::model::check::{ModelChecks, ModelTarget, no_answer};
 
 /// What a check is asked of: the part as it is there now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,11 +24,12 @@ pub enum Checked {
         /// Where its program was found. `None` when only the server is known.
         program: Option<PathBuf>,
     },
+    /// The one EVY calls, which also has to read a request.
+    EvysModel(ModelTarget),
+    /// One only an agent uses.
     Model(ModelTarget),
     /// Where the programs of an agent were found.
-    Agent {
-        programs: Vec<PathBuf>,
-    },
+    Agent { programs: Vec<PathBuf> },
 }
 
 /// Why a part does not work.
@@ -31,9 +37,13 @@ pub enum Checked {
 pub enum CheckFault {
     /// Its program is not where it was found.
     Gone(PathBuf),
-    Model(ModelFault),
+    Model(ModelFailure),
     /// An agent refused to open a session, with this error.
     Session(String),
+    /// It did not end within its limit.
+    Late,
+    /// The check itself failed, with this error.
+    Broke(String),
 }
 
 /// The checks of a host. The caller bounds each.
@@ -45,19 +55,61 @@ pub trait PartChecks: Send + Sync {
 
     /// Proves that the part works.
     async fn check(&self, of: &Checked) -> Result<(), CheckFault>;
+
+    /// The names of the models on the server at `address`. Only reads.
+    async fn models(&self, address: &str) -> Result<Vec<String>, CheckFault>;
 }
 
 /// The checks of this computer's parts.
 #[derive(Clone, Debug)]
 pub struct HostChecks {
+    settings: Settings,
     model: ModelChecks,
 }
 
 impl HostChecks {
     pub fn new(settings: &Settings) -> HostChecks {
         HostChecks {
+            settings: settings.clone(),
             model: ModelChecks::new(settings),
         }
+    }
+
+    /// The model reads a request in time, asked as it is for each message of mine.
+    async fn reads(&self, target: &ModelTarget) -> Result<(), ModelFailure> {
+        let ceiling = self.settings.model().timing().check_ceiling;
+        let reader = OllamaExtractor::for_check(&self.settings, target, ceiling);
+        let ask = || async {
+            let read = reader.run(&INTENT.check.message).await;
+            read.map(drop)
+                .map_err(|failure| unread(failure, target, ceiling))
+        };
+        let limit = self.settings.engine().intent.timeout;
+        (self.model.in_time(ModelQuestion::Request, limit, ask)).await
+    }
+}
+
+/// Why `target` did not read the request it was asked to, within `ceiling`.
+fn unread(failure: Failure, target: &ModelTarget, ceiling: Duration) -> ModelFailure {
+    let why = match failure {
+        Failure::Unreachable => return ModelFailure::silent(&target.address),
+        Failure::MissingWeights => {
+            return ModelFailure::ModelMissing {
+                address: target.address.clone(),
+                model: target.model.clone(),
+            };
+        }
+        Failure::Timeout => no_answer(ceiling),
+        Failure::Unsupported
+        | Failure::OversizedReply
+        | Failure::InvalidReply
+        | Failure::InvalidEvidence
+        | Failure::Truncated
+        | Failure::OversizedRequest => REPAIR_TEXT.reasons.wrong_shape.clone(),
+    };
+    ModelFailure::WrongAnswer {
+        to: ModelQuestion::Request,
+        why,
     }
 }
 
@@ -77,7 +129,9 @@ impl PartChecks for HostChecks {
     async fn look(&self, of: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
         match of {
             Checked::Server { .. } | Checked::Agent { .. } => self.check(of).await?,
-            Checked::Model(target) => self.model.listed(target).await?,
+            Checked::EvysModel(target) | Checked::Model(target) => {
+                self.model.listed(target).await?;
+            }
         }
         Ok(Vec::new())
     }
@@ -88,10 +142,18 @@ impl PartChecks for HostChecks {
                 there(program).await?;
                 self.model.server(address).await?;
             }
+            Checked::EvysModel(target) => {
+                self.model.answers(target).await?;
+                self.reads(target).await?;
+            }
             Checked::Model(target) => self.model.answers(target).await?,
             Checked::Agent { programs } => there(programs).await?,
         }
         Ok(())
+    }
+
+    async fn models(&self, address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(self.model.models(address).await?)
     }
 }
 
@@ -108,13 +170,17 @@ impl PartChecks for NoChecks {
     }
 
     async fn check(&self, _of: &Checked) -> Result<(), CheckFault> {
-        Err(ModelFault::Refused(NO_CHECKS.to_owned()).into())
+        Err(CheckFault::Broke(NO_CHECKS.to_owned()))
+    }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Err(CheckFault::Broke(NO_CHECKS.to_owned()))
     }
 }
 
-impl From<ModelFault> for CheckFault {
-    fn from(fault: ModelFault) -> CheckFault {
-        CheckFault::Model(fault)
+impl From<ModelFailure> for CheckFault {
+    fn from(failure: ModelFailure) -> CheckFault {
+        CheckFault::Model(failure)
     }
 }
 
@@ -122,27 +188,14 @@ impl CheckFault {
     /// What to tell me, after the part's name.
     pub fn reason(&self) -> String {
         let texts = &REPAIR_TEXT.reasons;
-        let seconds = |time: &std::time::Duration| format!("{:.1}", time.as_secs_f64());
         match self {
             CheckFault::Gone(program) => {
                 fill(&texts.gone, &[("program", &program.display().to_string())])
             }
-            CheckFault::Model(ModelFault::Silent { address }) => {
-                fill(&texts.silent, &[("address", address)])
-            }
-            CheckFault::Model(ModelFault::Late | ModelFault::ServerLate) => texts.late.clone(),
+            CheckFault::Model(failure) => failure.text(),
             CheckFault::Session(error) => fill(&texts.session, &[("error", error)]),
-            CheckFault::Model(ModelFault::Refused(error)) => {
-                fill(&texts.refused, &[("error", error)])
-            }
-            CheckFault::Model(ModelFault::NotListed { address, model }) => {
-                fill(&texts.not_listed, &[("address", address), ("model", model)])
-            }
-            CheckFault::Model(ModelFault::WrongAnswer) => texts.wrong_answer.clone(),
-            CheckFault::Model(ModelFault::TooSlow { took, limit }) => {
-                let values = [("took", &*seconds(took)), ("limit", &*seconds(limit))];
-                fill(&texts.too_slow, &values)
-            }
+            CheckFault::Late => texts.late.clone(),
+            CheckFault::Broke(error) => fill(&texts.broke, &[("error", error)]),
         }
     }
 }
@@ -151,70 +204,159 @@ impl CheckFault {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::Uri;
     use axum::{Json, Router};
     use evy_contracts::OLLAMA;
+    use evy_test_support::timing::TIMING;
+    use evy_test_support::waits;
     use serde_json::{Value, json};
+    use tokio::sync::Notify;
+    use tokio::time::Instant;
 
     use super::*;
     use crate::config::defaults::MODEL;
-
-    type Asked = Arc<Mutex<Vec<String>>>;
+    use crate::config::operational::Operational;
+    use crate::engine::intent::Candidates;
 
     const HAS: &str = "small";
 
-    /// As a model server that has one model, which answers the plain question.
-    async fn respond(State(asked): State<Asked>, uri: Uri) -> Json<Value> {
-        let paths = &OLLAMA.paths;
-        let path = uri.path().to_owned();
-        let answer = if path == paths.tags {
-            json!({ "models": [{ "name": HAS, "model": HAS }] })
-        } else if path == paths.chat {
-            json!({ "message": { "content": MODEL.plain_question.answer } })
-        } else {
-            // What it says of itself, and of a model it loaded.
-            json!({ "version": "1.0.0", "done": true })
-        };
-        asked.lock().unwrap().push(path);
-        Json(answer)
+    /// A model server that has one model, which answers as each test says.
+    struct Server {
+        asked: Mutex<Vec<String>>,
+        /// To the plain question, and to reading a request.
+        answers: Mutex<[Value; 2]>,
+        /// The readings wait for this.
+        gate: Option<Notify>,
     }
 
-    /// Each check asks a server what its part's line of `config/parts.json` says, and no more: a
-    /// look loads no model.
-    #[tokio::test]
-    async fn a_look_and_a_check_ask_the_server_what_their_part_needs() {
-        let asked = Asked::default();
+    fn context() -> u64 {
+        Settings::defaults().model().ollama_context()
+    }
+
+    async fn respond(State(server): State<Arc<Server>>, uri: Uri, body: Bytes) -> Json<Value> {
+        let paths = &OLLAMA.paths;
+        let path = uri.path().to_owned();
+        server.asked.lock().unwrap().push(path.clone());
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let reads = body.get("format").is_some();
+        if let Some(gate) = server.gate.as_ref().filter(|_| reads) {
+            gate.notified().await;
+        }
+        let [plain, reading] = server.answers.lock().unwrap().clone();
+        Json(if path == paths.tags {
+            json!({ "models": [{ "name": HAS }] })
+        } else if path == paths.ps {
+            json!({ "models": [{ "name": HAS, "context_length": context() }] })
+        } else if path == paths.chat {
+            json!({ "message": { "content": if reads { reading } else { plain } } })
+        } else {
+            json!({ "version": "1.0.0" })
+        })
+    }
+
+    /// A server whose answers are right, settings, and its model.
+    async fn serve(
+        gate: Option<Notify>,
+        adjust: impl FnOnce(&mut Operational),
+    ) -> (Arc<Server>, Settings, ModelTarget) {
+        let nothing = Candidates::default();
+        let reading = json!(serde_json::to_string(&nothing).unwrap());
+        let server = Arc::new(Server {
+            asked: Mutex::default(),
+            answers: Mutex::new([json!(MODEL.plain_question.answer), reading]),
+            gate,
+        });
         let loopback = Settings::defaults().host().tool_bind().ip();
         let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().fallback(respond).with_state(asked.clone());
+        let app = Router::new()
+            .fallback(respond)
+            .with_state(Arc::clone(&server));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let checks = HostChecks::new(&Settings::defaults());
-        let paths = &OLLAMA.paths;
-        let server = Checked::Server {
-            address: address.clone(),
-            program: None,
-        };
-        let model = Checked::Model(ModelTarget {
+        let target = ModelTarget {
             address,
             model: HAS.to_owned(),
-            context: Settings::defaults().model().ollama_context(),
-        });
-        let mut all = Vec::new();
+            context: context(),
+        };
+        (server, Settings::defaults_with(adjust).unwrap(), target)
+    }
+
+    /// Each check asks a server what its part's line of `config/parts.json` says, and no more: a
+    /// look loads no model. Only EVY's own model has to read a request.
+    #[tokio::test]
+    async fn a_look_and_a_check_ask_the_server_what_their_part_needs() {
+        let (server, settings, target) = serve(None, |_| {}).await;
+        let checks = HostChecks::new(&settings);
+        let paths = &OLLAMA.paths;
+        let warm = format!("{}{}", MODEL.runtime_api_path, paths.completions);
+        let its_server = Checked::Server {
+            address: target.address.clone(),
+            program: None,
+        };
+        let model = vec![paths.tags, &warm, paths.ps, paths.chat];
+        let evys = [&model[..], &[paths.chat]].concat();
         for (of, looked, checked) in [
-            (&server, vec![paths.version], vec![paths.version]),
-            (
-                &model,
-                vec![paths.tags],
-                vec![paths.tags, paths.generate, paths.chat],
-            ),
+            (its_server, paths.version, vec![paths.version]),
+            (Checked::Model(target.clone()), paths.tags, model),
+            (Checked::EvysModel(target), paths.tags, evys),
         ] {
-            assert_eq!(checks.look(of).await, Ok(Vec::new()));
-            checks.check(of).await.unwrap();
-            all.extend(looked.into_iter().chain(checked));
+            assert_eq!(checks.look(&of).await, Ok(Vec::new()));
+            checks.check(&of).await.unwrap();
+            let asked = std::mem::take(&mut *server.asked.lock().unwrap());
+            assert_eq!(asked[0], looked);
+            assert_eq!(asked[1..], checked);
         }
-        assert_eq!(*asked.lock().unwrap(), all);
+    }
+
+    #[tokio::test]
+    async fn ready_means_both_questions_were_answered_in_time() {
+        let (server, settings, target) = serve(None, |_| {}).await;
+        let checks = HostChecks::new(&settings);
+        let model = Checked::EvysModel(target);
+        checks.check(&model).await.unwrap();
+        for (at, to) in [(1, ModelQuestion::Request), (0, ModelQuestion::Plain)] {
+            server.answers.lock().unwrap()[at] = json!("five");
+            let failed = checks.check(&model).await.unwrap_err();
+            let CheckFault::Model(ModelFailure::WrongAnswer { to: of, .. }) = &failed else {
+                panic!("{failed:?}");
+            };
+            assert_eq!(*of, to, "{}", failed.reason());
+        }
+
+        // The limit is the one of reading a message of mine, and the answer is waited for past it.
+        let limit = TIMING.poll();
+        let gate = Some(Notify::new());
+        let (server, settings, target) = serve(gate, |o| o.timing.intent.timeout = limit).await;
+        let checks = HostChecks::new(&settings);
+        let model = Checked::EvysModel(target);
+        let chats = || {
+            let asked = server.asked.lock().unwrap();
+            asked
+                .iter()
+                .filter(|path| *path == OLLAMA.paths.chat)
+                .count()
+        };
+        let (failed, ()) = tokio::join!(checks.check(&model), async {
+            for readings in 1..=2 {
+                let asked = || chats() == readings + 1;
+                waits::until("the reading", TIMING.timeout(), asked).await;
+                let since = Instant::now();
+                waits::until("the limit", TIMING.timeout(), || since.elapsed() > limit).await;
+                server.gate.as_ref().unwrap().notify_one();
+            }
+        });
+        let Err(CheckFault::Model(ModelFailure::TooSlow {
+            to,
+            took,
+            limit: of,
+        })) = failed
+        else {
+            panic!("{failed:?}");
+        };
+        assert_eq!((to, of), (ModelQuestion::Request, limit));
+        assert!(took > limit, "{took:?}");
     }
 
     #[tokio::test]

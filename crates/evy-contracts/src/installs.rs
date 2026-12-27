@@ -49,6 +49,9 @@ pub enum UpdateState {
     NotByEvy {
         reason: String,
     },
+    /// It is the server of the model and EVY did not install it. An update would end its servers, so I
+    /// make it.
+    Mine,
     /// The version that is there, or the latest one, is not known.
     Unknown,
 }

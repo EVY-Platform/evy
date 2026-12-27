@@ -65,6 +65,18 @@ pub mod settings_keys {
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
     }
+
+    pub fn model_pair() -> &'static str {
+        &STORAGE.settings_keys.model_pair
+    }
+
+    pub(crate) fn model_copies() -> &'static str {
+        &STORAGE.settings_keys.model_copies
+    }
+
+    pub(crate) fn model_downloads() -> &'static str {
+        &STORAGE.settings_keys.model_downloads
+    }
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.
@@ -668,7 +680,7 @@ impl Store {
     /// recorded one differs or is absent (the owner changed the model, or edited the setting),
     /// every session of that runtime is marked dirty in the same transaction, so none is reused
     /// for another model. Local only: settings never sync.
-    /// Returns whether any cached session was invalidated.
+    /// Returns whether the model is another than the recorded one.
     pub fn reconcile_runtime_identity(
         &self,
         runtime: RuntimeKind,
@@ -683,9 +695,8 @@ impl Store {
             })
             .optional()?;
         let changed = recorded.as_deref() != Some(digest);
-        let mut invalidated = 0;
         if changed {
-            invalidated = tx.execute(
+            tx.execute(
                 "UPDATE runtime_sessions SET dirty = 1 WHERE runtime = ?1 AND dirty = 0",
                 params![runtime.as_str()],
             )?;
@@ -697,7 +708,7 @@ impl Store {
             .with_context(|| format!("saving setting {key}"))?;
         }
         tx.commit().context("committing")?;
-        Ok(invalidated > 0)
+        Ok(changed)
     }
 
     /// Set `dirty` on an existing row; a no-op if there is none.

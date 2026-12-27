@@ -7,6 +7,9 @@
   "settings_keys": {
     "selected_runtime": "selected_runtime",
     "standing_in": "standing_in",
-    "name": "name"
+    "name": "name",
+    "model_pair": "model_pair",
+    "model_copies": "model_copies",
+    "model_downloads": "model_downloads"
   }
 }

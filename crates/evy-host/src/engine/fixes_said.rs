@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use evy_contracts::fill;
 use evy_contracts::installs::ToolAction;
-use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX};
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX, SettingsPage};
+use evy_contracts::parts::{PartId, REPAIR_TEXT};
 
 use super::Core;
 use super::fixes_state::{AfterHand, By, End, Fix, FixHandler, Mend, State, Target};
@@ -13,6 +13,7 @@ use super::messages_state::Saying;
 use super::turn::Turn;
 use crate::api::StoreName;
 use crate::config::Component;
+use crate::config::endpoints::OllamaManagement;
 
 impl Core {
     /// My answer `choice` to the message about `subject`.
@@ -156,6 +157,20 @@ impl Core {
         }
     }
 
+    /// Whether another address or model is what helps: EVY repairs nothing on another computer, nor a
+    /// model that works and is too slow here.
+    fn needs_another_model(&self, mend: &Mend) -> bool {
+        let Some(End::Told { because }) = mend.end() else {
+            return false;
+        };
+        let here = self.config.settings.model().ollama().management() == OllamaManagement::Local;
+        match mend.target {
+            Target::Part(PartId::LocalModel) => !here || because.is_some(),
+            Target::Part(PartId::Ollama) => !here,
+            _ => false,
+        }
+    }
+
     fn saying_of(&self, fix: &Fix, open: bool) -> Saying {
         let texts = &REPAIR_TEXT.fix;
         let going: Vec<&Mend> = fix.mends.iter().filter(|mend| mend.goes_on()).collect();
@@ -189,6 +204,10 @@ impl Core {
                 if offered.insert(choice) {
                     buttons.push(MessageButton::answer(choice, label));
                 }
+            }
+            if fix.mends.iter().any(|mend| self.needs_another_model(mend)) {
+                let label = &texts.change_model;
+                buttons.push(MessageButton::open(SettingsPage::Model, label));
             }
         }
         let details: Vec<String> = fix.mends.iter().map(Mend::details).collect();

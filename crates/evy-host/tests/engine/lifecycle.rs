@@ -1,11 +1,9 @@
 //! Starting, supervising, restarting and shutting down the runtime.
 
-use async_trait::async_trait;
 use evy_contracts::ACP;
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, Features};
-use evy_host::api::{Draft, ModelState, ModelStatus, StartRequest};
-use evy_host::deps::InstallHolds;
+use evy_host::api::{Draft, StartRequest};
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::fake::agent_command;
@@ -682,57 +680,6 @@ async fn a_choice_given_at_launch_is_for_the_first_start() {
     window.ask(StartRequest::Start);
     let mut host = window.host_on(RuntimeKind::Hermes).await;
     host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_short_served_context_logs_a_warning_for_either_runtime() {
-    struct ShortContext(watch::Sender<ModelStatus>);
-    #[async_trait]
-    impl ModelManager for ShortContext {
-        fn start(&self, _log: LogSink) {}
-        fn report_to(&self, _failures: mpsc::UnboundedSender<StartFailure>) {}
-        fn status(&self) -> watch::Receiver<ModelStatus> {
-            self.0.subscribe()
-        }
-        fn install_holds(&self) -> InstallHolds {
-            InstallHolds::default()
-        }
-        async fn shutdown(&self) {}
-        async fn pause(&self, _step: String) {}
-        fn show_update(&self, _step: String) {}
-        async fn end_servers(&self, _program: &Path) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn resume(&self) {}
-    }
-
-    let tokens = FX.short_context_tokens;
-    for kind in RuntimeKind::ALL {
-        let model = ShortContext(watch::Sender::new(ModelStatus {
-            state: ModelState::Ready,
-            context_length: Some(tokens),
-            ..ModelStatus::default()
-        }));
-        let fixture = HostFixture::new();
-        let opts = Opts {
-            runtime: Some(kind),
-            model: Arc::new(model),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-        host.wait_logged(&format!(
-            "{tokens}-token context but {} expects",
-            kind.display_name()
-        ))
-        .await;
-        assert_eq!(host.snap().model.context_length, Some(tokens));
-        assert_eq!(
-            host.saved_runtime(),
-            Some(kind),
-            "the --runtime override is saved"
-        );
-        host.shutdown().await;
-    }
 }
 
 /// The manager writes to the chat store beside the engine.

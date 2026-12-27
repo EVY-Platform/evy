@@ -19,6 +19,9 @@ use serde_json::{Map, Value};
 
 use crate::disk::{write_atomic, write_atomic_private};
 
+/// Puts the files of a changed profile back as they were.
+pub type PutBack = Box<dyn FnOnce() -> Result<()> + Send>;
+
 /// The last part of a path that stands for every name EVY owns there.
 const ANY_NAME: &str = "*";
 
@@ -349,6 +352,30 @@ struct Candidate {
     changed: bool,
 }
 
+/// A file EVY wrote, before and after.
+struct Changed {
+    path: PathBuf,
+    /// `None`: there was no file.
+    was: Option<String>,
+    now: Option<String>,
+}
+
+impl Changed {
+    fn put_back(self) -> Result<()> {
+        let path = &self.path;
+        let shown = path.display();
+        ensure!(
+            read(path)? == self.now,
+            "{shown} was edited since EVY changed it, so EVY did not put it back"
+        );
+        match self.was {
+            None => std::fs::remove_file(path).with_context(|| format!("removing {shown}")),
+            Some(was) if is_shared(path)? => write_atomic(path, was.as_bytes()),
+            Some(was) => write_atomic_private(path, was.as_bytes()),
+        }
+    }
+}
+
 /// How an attempt to write a set ended.
 enum Attempt<T> {
     Written(T),
@@ -371,6 +398,31 @@ impl ProfileSet<'_> {
             Attempt::Edited(path) => {
                 let why = anyhow!("it was edited twice while EVY was about to write it");
                 Err(self.unreadable(&path, &why))
+            }
+        }
+    }
+
+    /// Runs `write`, which settles the set, and returns what puts the files back as they were. When it
+    /// fails, those it wrote are put back.
+    pub(crate) fn undoable(&self, write: impl FnOnce() -> Result<()>) -> Result<PutBack> {
+        let texts = || -> Result<Vec<_>> {
+            (self.files.iter())
+                .map(|file| read(&file.path).map_err(|why| self.unreadable(&file.path, &why)))
+                .collect()
+        };
+        let before = texts()?;
+        let written = write();
+        let paths = self.files.iter().map(|file| file.path.clone());
+        let changed: Vec<Changed> = (paths.zip(before).zip(texts()?))
+            .filter(|((_, was), now)| was != now)
+            .map(|((path, was), now)| Changed { path, was, now })
+            .collect();
+        let undo = move || changed.into_iter().try_for_each(Changed::put_back);
+        match written {
+            Ok(()) => Ok(Box::new(undo)),
+            Err(error) => {
+                undo().with_context(|| format!("{error:#}"))?;
+                Err(error)
             }
         }
     }
@@ -471,6 +523,12 @@ impl ProfileFile<'_> {
 fn is_shared(path: &Path) -> Result<bool> {
     let meta = (path.metadata()).with_context(|| format!("reading {}", path.display()))?;
     Ok(meta.permissions().mode() & 0o077 != 0)
+}
+
+/// The settings in the file at `path`, or `None` when there is none.
+pub(crate) fn read_tree(path: &Path, format: Format) -> Result<Option<Value>> {
+    let tree = read(path).and_then(|text| text.map(|text| format.parse(&text)).transpose());
+    tree.with_context(|| format!("reading {}", path.display()))
 }
 
 /// The text of the file, or `None` when there is none. A link is refused, of the file or of its

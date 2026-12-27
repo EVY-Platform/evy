@@ -781,7 +781,10 @@ impl Render for ChatView {
             .flex_1()
             .min_h_0()
             .when(empty && (self.open.is_none() || self.begun_here), |el| {
-                el.child(composer::empty_chat(self.settings))
+                el.child(composer::empty_chat(
+                    self.settings,
+                    Some(&self.snapshot.model),
+                ))
             })
             .when_some(self.load_error.clone(), |el, e| {
                 el.child(

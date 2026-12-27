@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartId};
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
@@ -128,7 +129,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    model_change: ModelChange,
+    model_change: settings::ModelChange,
     /// Recent non-chunk events shown when a wait times out.
     diagnostic_events: usize,
     chunk_delays: ChunkDelays,
@@ -142,7 +143,6 @@ struct Fixture {
     remote_turn: RemoteTurn,
     schedule: ScheduleData,
     scheduling: Scheduling,
-    short_context_tokens: u64,
     invalid_peer_ids: InvalidPeerIds,
     tool_request_id: u64,
     tools: Tools,
@@ -239,14 +239,6 @@ struct ShortApprovals {
 struct IntentCase {
     text: String,
     candidates: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelChange {
-    /// The documented model override.
-    variable: String,
-    model: String,
 }
 
 /// Fake-agent chunk delays (ms) for turns that must still be streaming at some point.

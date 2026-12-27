@@ -54,12 +54,6 @@
           }
         },
         {
-          "name": "setting its context size",
-          "failure": "its context size could not be set",
-          "on": ["install"],
-          "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{context_variable}", "{context}"] } }
-        },
-        {
           "name": "setting its address",
           "failure": "its address could not be set",
           "on": ["install"],
@@ -145,7 +139,6 @@
                 "1500", "30",
                 "4194304", "300",
                 "{release}",
-                "{context_variable}={context}",
                 "{host_variable}={host}"
               ],
               "script": "config/install/evy-install-ollama.sh",

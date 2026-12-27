@@ -23,7 +23,7 @@ use super::intent::{IntentExtractor, PageNamer};
 use crate::api::PeerStatus;
 #[cfg(feature = "test-support")]
 use crate::api::StartFailure;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, Settings};
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::manager::ToolManager;
@@ -65,6 +65,39 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
+    /// Makes those three again for another model. `None`: they stay as they are.
+    clients: Option<MakeClients>,
+    /// Makes [`Self::tools`] again for another pair.
+    make_tools: Option<MakeTools>,
+}
+
+/// What asks the local model for EVY: one client reads what I ask for, names web pages and reads the
+/// messages sent during a task.
+pub(super) struct LocalClients {
+    pub intent: Arc<dyn IntentExtractor>,
+    pub pages: Arc<dyn PageNamer>,
+    pub steer: Arc<dyn SteerReader>,
+}
+
+pub(super) type MakeClients = Arc<dyn Fn(&Settings) -> LocalClients + Send + Sync>;
+
+/// The tools of the host a configuration is for. The model server is one while it is on this computer.
+pub(super) type MakeTools = Arc<dyn Fn(&HostConfig) -> Result<ToolManager> + Send + Sync>;
+
+/// What follows the pair I choose. `None`: it stays as it is.
+pub(super) struct Makers {
+    pub clients: Option<MakeClients>,
+    pub tools: Option<MakeTools>,
+}
+
+impl LocalClients {
+    fn of<M: IntentExtractor + PageNamer + SteerReader + 'static>(local: Arc<M>) -> LocalClients {
+        LocalClients {
+            intent: local.clone(),
+            pages: local.clone(),
+            steer: local,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -88,16 +121,15 @@ impl EngineParts {
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
     ) -> Self {
-        let local = Arc::new(super::scripts::Unanswered);
+        let local = LocalClients::of(Arc::new(super::scripts::Unanswered));
         Self::with_local_model(adapters, model, sync, local)
     }
 
-    /// `local` reads what I ask for, names web pages and reads the messages sent during a task.
-    fn with_local_model<M: IntentExtractor + PageNamer + SteerReader + 'static>(
+    fn with_local_model(
         adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
-        local: Arc<M>,
+        local: LocalClients,
     ) -> Self {
         EngineParts {
             adapters,
@@ -107,21 +139,42 @@ impl EngineParts {
             checks: Arc::new(NoChecks),
             hooks: EngineHooks::default(),
             clock: Clock::system(),
-            intent: local.clone(),
-            pages: local.clone(),
-            steer: local,
+            intent: local.intent,
+            pages: local.pages,
+            steer: local.steer,
             classifier: ClassifierSource::Packaged,
+            clients: None,
+            make_tools: None,
         }
+    }
+
+    /// What makes the clients and the tools of another pair.
+    pub(super) fn makers(&self) -> Makers {
+        let makers = Makers {
+            clients: self.clients.clone(),
+            tools: self.make_tools.clone(),
+        };
+        #[cfg(feature = "test-support")]
+        let makers = Makers {
+            clients: (self.hooks.models.as_ref())
+                .map(super::scripts::ModelScripts::clients)
+                .or(makers.clients),
+            tools: (self.hooks.tools.as_ref().map(|tools| tools.0.clone())).or(makers.tools),
+        };
+        makers
     }
 
     /// The real parts, for the owner whose process this is.
     pub(super) fn real(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
         let mut parts = Self::without_tools(config, store)?;
         let owner = HostEnvironment::from_process();
-        let server = OllamaConfig::for_host(&config.settings, &config.layout());
-        let server = server.local_install_values();
-        let manager = ToolManager::for_host(deps::registry()?, config, &owner, server.as_deref())?;
-        parts.tools = Some(Arc::new(manager));
+        let make: MakeTools = Arc::new(move |config| {
+            let server = OllamaConfig::for_host(&config.settings, &config.layout());
+            let server = server.local_install_values();
+            ToolManager::for_host(deps::registry()?, config, &owner, server.as_deref())
+        });
+        parts.tools = Some(Arc::new(make(config)?));
+        parts.make_tools = Some(make);
         Ok(parts)
     }
 
@@ -148,8 +201,11 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; both once more after a failure. The steer reader runs
         // once per message sent during a task.
-        let local = Arc::new(OllamaExtractor::new(&config.settings));
+        let clients: MakeClients =
+            Arc::new(|settings| LocalClients::of(Arc::new(OllamaExtractor::new(settings))));
+        let local = clients(&config.settings);
         let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
+        parts.clients = Some(clients);
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
@@ -185,6 +241,12 @@ pub struct EngineHooks {
     pub fixes: Vec<(PartId, FixKind, FixHandler)>,
     /// What some tools need, and the fix that a call of one asks for.
     pub needs: Vec<Need>,
+    /// What each model answers that EVY calls after the first.
+    #[cfg(feature = "test-support")]
+    pub models: Option<super::scripts::ModelScripts>,
+    /// Makes the tools again for another pair.
+    #[cfg(feature = "test-support")]
+    pub tools: Option<super::scripts::ToolScript>,
 }
 
 /// One operation whose classifier inputs the engine projected.

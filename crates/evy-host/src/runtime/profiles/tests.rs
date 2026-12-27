@@ -153,6 +153,7 @@ fn model_names_with_punctuation_round_trip() {
             id.as_str(),
         )]))
         .unwrap();
+        let id = format!("evy-{id}");
         let pi = plain_pi(settings.model(), None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
         let entry = &models["providers"][&TEMPLATES.pi_provider]["models"][0];

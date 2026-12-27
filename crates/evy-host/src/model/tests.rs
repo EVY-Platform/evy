@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use evy_contracts::fill;
+use evy_contracts::parts::REPAIR_TEXT;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -18,15 +19,20 @@ use super::*;
 use crate::config::Environment;
 use crate::config::endpoints::parse_ollama_origin;
 use crate::config::timing::millis;
+use crate::deps::progress::ProgressSink;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 mod answers;
 mod check;
+mod copy;
+mod fake;
 mod installs;
+mod pair;
 mod shutdown;
 mod updates;
 
+use fake::{Fake, loaded_ps, no_models, serve};
 use installs::manager;
 
 #[derive(Deserialize)]
@@ -123,7 +129,6 @@ struct Pulls {
     progress: ProgressPull,
     failed: FailedPull,
     stalled: StalledPull,
-    error: RetriedPull,
     other_model: OtherModelPull,
     external: Vec<Value>,
 }
@@ -165,9 +170,6 @@ struct Progress {
 #[serde(deny_unknown_fields)]
 struct FailedPull {
     lines: Vec<Value>,
-    attempts: usize,
-    shown_at_least: usize,
-    first: String,
     logged_once: Vec<String>,
 }
 
@@ -176,14 +178,6 @@ struct FailedPull {
 struct StalledPull {
     lines: Vec<Value>,
     stall_after: Vec<usize>,
-    attempts: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetriedPull {
-    lines: Vec<Value>,
-    attempts: usize,
 }
 
 #[derive(Deserialize)]
@@ -216,7 +210,6 @@ struct Serve {
 #[serde(deny_unknown_fields)]
 struct Tails {
     long: String,
-    short: String,
     /// `{ran}` and `{up}` are marker files.
     first_only: String,
     bind_failure: String,
@@ -230,8 +223,13 @@ fn defaults() -> Settings {
     Settings::defaults()
 }
 
-/// The packaged model (what the fake Ollama serves unless a test says otherwise).
+/// The packaged model (what the fake Ollama has unless a test says otherwise).
 fn model_name() -> String {
+    defaults().model().base().to_owned()
+}
+
+/// EVY's copy of it.
+fn copy_name() -> String {
     defaults().model().id().to_owned()
 }
 
@@ -267,135 +265,6 @@ fn where_ollama_is_looked_for_follows_the_environment() {
     let programs = settings.programs();
     assert_eq!(programs.named("EVY_OLLAMA"), Some(&*lookup.named));
     assert_eq!(programs.search_path, lookup.search_path);
-}
-
-#[derive(Default)]
-struct Fake {
-    /// Answer at all (every endpoint returns 503 otherwise).
-    up: AtomicBool,
-    /// Also answer once this file exists (set by a fake `ollama serve` script).
-    up_marker: Option<PathBuf>,
-    tags: Mutex<Vec<String>>,
-    ps: Mutex<Value>,
-    /// NDJSON lines `/api/pull` streams, one per `pull_line_interval`.
-    pull_lines: Vec<Value>,
-    /// Overrides the fixture's `pull_line_interval`.
-    pull_line_interval: Option<Duration>,
-    /// `/api/pull` goes silent after this many lines (0: before sending the headers).
-    pull_stall_after: Option<usize>,
-    pull_bodies: Mutex<Vec<Value>>,
-    ps_calls: AtomicUsize,
-    /// When each `/api/version` request arrived, answered or not.
-    version_calls: Mutex<Vec<Instant>>,
-}
-
-impl Fake {
-    fn is_up(&self) -> bool {
-        self.up.load(Ordering::SeqCst) || self.up_marker.as_ref().is_some_and(|p| p.exists())
-    }
-}
-
-fn loaded_ps(ctx: u64) -> Value {
-    let model = model_name();
-    let f = &FX.fake_ollama;
-    json!({"models":[{"name":model,"model":model,"size":f.size,"context_length":ctx,"runner":f.runner,
-                          "details":{"format":f.format,"quantization_level":f.quantization_level}}]})
-}
-
-fn no_models() -> Value {
-    FX.real.empty_ps.clone()
-}
-
-fn unavailable() -> Response {
-    StatusCode::SERVICE_UNAVAILABLE.into_response()
-}
-
-async fn version(State(f): State<Arc<Fake>>) -> Response {
-    f.version_calls.lock().unwrap().push(Instant::now());
-    if !f.is_up() {
-        return unavailable();
-    }
-    axum::Json(json!({"version": FX.fake_ollama.version})).into_response()
-}
-
-async fn tags(State(f): State<Arc<Fake>>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    let models: Vec<Value> = f
-            .tags
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|n| {
-                let o = &FX.fake_ollama;
-                json!({"name":n,"model":n,"size":o.size,"details":{"format":o.format,"runner":o.runner}})
-            })
-            .collect();
-    axum::Json(json!({ "models": models })).into_response()
-}
-
-async fn ps(State(f): State<Arc<Fake>>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    f.ps_calls.fetch_add(1, Ordering::SeqCst);
-    axum::Json(f.ps.lock().unwrap().clone()).into_response()
-}
-
-async fn pull(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -> Response {
-    if !f.is_up() {
-        return unavailable();
-    }
-    f.pull_bodies.lock().unwrap().push(body.clone());
-    let succeeds = f
-        .pull_lines
-        .iter()
-        .any(|l| l["status"] == OLLAMA.pull_success);
-    if succeeds {
-        f.tags
-            .lock()
-            .unwrap()
-            .push(body["model"].as_str().unwrap().to_string());
-    }
-    if f.pull_stall_after == Some(0) {
-        std::future::pending::<()>().await;
-    }
-    let lines = f.pull_lines.clone();
-    let interval = f
-        .pull_line_interval
-        .unwrap_or(FX.fake_ollama.pull_line_interval);
-    let pace = tokio::time::interval_at(Instant::now() + interval, interval);
-    let stream =
-        futures::stream::unfold((pace, lines.into_iter()), |(mut pace, mut lines)| async {
-            let line = lines.next()?;
-            pace.tick().await;
-            Some((Ok::<_, Infallible>(format!("{line}\n")), (pace, lines)))
-        });
-    let stream = match f.pull_stall_after {
-        Some(n) => stream.take(n).chain(futures::stream::pending()).boxed(),
-        None => stream.boxed(),
-    };
-    Response::builder()
-        .header("content-type", FX.fake_ollama.pull_content_type.as_str())
-        .body(Body::from_stream(stream))
-        .unwrap()
-}
-
-async fn serve(fake: Arc<Fake>) -> String {
-    let paths = &OLLAMA.paths;
-    let app = Router::new()
-        .route(paths.version, get(version))
-        .route(paths.tags, get(tags))
-        .route(paths.ps, get(ps))
-        .route(paths.pull, post(pull))
-        .with_state(fake);
-    let listener = tokio::net::TcpListener::bind(&FX.fake_ollama.bind)
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    endpoint_at(&FX.fake_ollama.endpoint, addr)
 }
 
 fn endpoint_at(template: &str, addr: std::net::SocketAddr) -> String {
@@ -478,13 +347,24 @@ fn fake_with_model() -> Fake {
     f
 }
 
-async fn pull_attempts(fake: &Fake, attempts: usize) {
-    waits::until(
-        &format!("{attempts} pull attempts"),
-        TIMING.timeout(),
-        || fake.pull_bodies.lock().unwrap().len() >= attempts,
-    )
-    .await;
+/// A manager with the config `config` that found the server without the model.
+async fn without_the_model(config: OllamaConfig, dir: &Path, log: LogSink) -> OllamaManager {
+    let missing = ModelState::Failed(ModelFailure::ModelMissing {
+        address: config.endpoint(),
+        model: config.model.clone(),
+    });
+    let m = manager(config, dir, None);
+    m.start(log);
+    wait_for(&m, "the missing model", |s| s.state == missing).await;
+    m
+}
+
+/// The steps a repair reports.
+fn steps() -> (ProgressSink, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let told = seen.clone();
+    let sink = ProgressSink::new(move |step| told.lock().unwrap().push(step));
+    (sink, seen)
 }
 
 #[tokio::test]
@@ -500,7 +380,7 @@ async fn detects_a_running_ollama_and_polls_ps() {
     assert_eq!(s.version.as_deref(), Some(f.version.as_str()));
     assert!(!s.managed, "this host did not start Ollama");
     assert_eq!(s.endpoint, endpoint);
-    assert_eq!(s.model, model_name());
+    assert_eq!(s.model, copy_name());
     assert_eq!(
         s.runner.as_deref(),
         Some(f.runner.as_str()),
@@ -517,11 +397,17 @@ async fn detects_a_running_ollama_and_polls_ps() {
     *fake.ps.lock().unwrap() = no_models();
     let s = wait_for(&m, "unloaded", |s| !s.loaded).await;
     assert_eq!(s.context_length, None);
+
+    // Ollama loads two models of one digest once, under the name it was first called by.
+    let digest = fake.digests.lock().unwrap()[&copy_name()].clone();
+    let twin = json!({ "name": "twin", "digest": digest, "context_length": f.loaded_context });
+    *fake.ps.lock().unwrap() = json!({ "models": [twin] });
+    wait_for(&m, "loaded as its twin", |s| s.loaded).await;
     m.shutdown().await;
 }
 
 #[tokio::test]
-async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() {
+async fn a_missing_model_is_downloaded_with_progress_that_outlasts_the_idle_timeout() {
     let scenario = &FX.pulls.progress;
     let lines = u32::try_from(scenario.lines.len()).unwrap();
     assert!(scenario.line_interval < scenario.idle_timeout);
@@ -535,17 +421,16 @@ async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() 
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = manager(
-        scaled_config(&endpoint, tmp.path(), |o| {
-            o.timing.model.pull_idle_timeout = scenario.idle_timeout;
-        }),
-        tmp.path(),
-        None,
-    );
-    let states = record_states(&m);
+    let config = scaled_config(&endpoint, tmp.path(), |o| {
+        o.timing.model.pull_idle_timeout = scenario.idle_timeout;
+    });
     let (log, mut log_rx) = LogSink::channel();
+    let m = without_the_model(config, tmp.path(), log).await;
+    assert!(fake.pull_bodies.lock().unwrap().is_empty(), "it only looks");
+    let states = record_states(&m);
+    let (sink, told) = steps();
     let started = Instant::now();
-    m.start(log);
+    m.download(&sink).await.unwrap();
 
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     assert!(started.elapsed() > scenario.idle_timeout);
@@ -569,10 +454,13 @@ async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() 
         total: None,
     }));
     assert_eq!(states.last(), Some(&ModelState::Ready));
-    assert!(
-        !states.iter().any(|s| matches!(s, ModelState::Failed(_))),
-        "{states:?}"
-    );
+    let told = told.lock().unwrap().clone();
+    let known = REPAIR_TEXT
+        .steps
+        .download(Some(progress.completed), Some(progress.total));
+    assert!(told.contains(&known), "{told:?}");
+    let repeats = told.windows(2).any(|pair| pair[0] == pair[1]);
+    assert!(!repeats, "each step is told once: {told:?}");
 
     let mut lines = Vec::new();
     while let Ok(l) = log_rx.try_recv() {
@@ -583,7 +471,7 @@ async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() 
 }
 
 #[tokio::test]
-async fn a_failed_pull_is_reported() {
+async fn a_failed_download_is_reported_and_not_begun_again() {
     let scenario = &FX.pulls.failed;
     let fake = Fake {
         pull_lines: scenario.lines.clone(),
@@ -593,33 +481,23 @@ async fn a_failed_pull_is_reported() {
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
-    let states = record_states(&m);
     let (log, mut log_rx) = LogSink::channel();
-    m.start(log);
-    let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(msg) = s.state else {
-        unreachable!()
+    let m = without_the_model(test_config(&endpoint, tmp.path()), tmp.path(), log).await;
+    let failed = m.download(&ProgressSink::discard()).await.unwrap_err();
+    assert!(failed.message.contains("file does not exist"), "{failed:?}");
+    let missing = |s: &ModelStatus| {
+        matches!(
+            s.state,
+            ModelState::Failed(ModelFailure::ModelMissing { .. })
+        )
     };
-    assert!(msg.contains("file does not exist"), "{msg}");
-
-    pull_attempts(&fake, scenario.attempts).await;
+    wait_for(&m, "the missing model", missing).await;
+    let pulls = || fake.pull_bodies.lock().unwrap().len();
+    waits::never("another download", || pulls() > 1).await;
+    // A download that I start elsewhere is found.
+    fake.tags.lock().unwrap().push(model_name());
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     m.shutdown().await;
-    let pulling = ModelState::Pulling {
-        status: scenario.first.clone(),
-        completed: None,
-        total: None,
-    };
-    let shown = states
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|s| **s == pulling)
-        .count();
-    assert!(
-        shown >= scenario.shown_at_least,
-        "progress shown on every attempt: {shown}"
-    );
     let mut lines = Vec::new();
     while let Ok(l) = log_rx.try_recv() {
         lines.push(l.message);
@@ -632,7 +510,7 @@ async fn a_failed_pull_is_reported() {
 
 /// Ollama accepts the pull, then sends nothing: before the headers, or after one line.
 #[tokio::test]
-async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
+async fn a_stalled_download_fails_after_the_idle_timeout() {
     let scenario = &FX.pulls.stalled;
     for &stall_after in &scenario.stall_after {
         let fake = Fake {
@@ -641,36 +519,59 @@ async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
             ..fake_with_model()
         };
         fake.tags.lock().unwrap().clear();
-        let fake = Arc::new(fake);
-        let endpoint = serve(fake.clone()).await;
+        let endpoint = serve(Arc::new(fake)).await;
         let tmp = tempfile::tempdir().unwrap();
         let config = test_config(&endpoint, tmp.path());
         let idle = FX.timing.pull_idle_timeout;
         assert_eq!(config.timing.pull_idle_timeout, idle);
-        let m = manager(config, tmp.path(), None);
+        let m = without_the_model(config, tmp.path(), LogSink::discard()).await;
         let started = Instant::now();
-        m.start(LogSink::discard());
-        let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-        let ModelState::Failed(msg) = s.state else {
-            unreachable!()
-        };
-        assert_eq!(
-            msg,
-            format!(
-                "Could not download {}: no progress for {} s",
-                model_name(),
-                idle.as_secs()
-            ),
-            "stall after {stall_after} lines"
+        let failed = m.download(&ProgressSink::discard()).await.unwrap_err();
+        let why = format!("no progress for {} s", idle.as_secs());
+        assert!(
+            failed.message.ends_with(&why),
+            "stall after {stall_after} lines: {failed:?}"
         );
         assert!(started.elapsed() < FX.timing.stall_bound);
-        pull_attempts(&fake, scenario.attempts).await;
         m.shutdown().await;
     }
 }
 
+/// What a Stop of mine does to a download.
 #[tokio::test]
-async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
+async fn a_download_that_is_dropped_ends_and_the_server_stays_managed() {
+    let fake = Fake {
+        pull_lines: FX.pulls.stalled.lines.clone(),
+        pull_stall_after: Some(1),
+        ..fake_with_model()
+    };
+    fake.tags.lock().unwrap().clear();
+    let fake = Arc::new(fake);
+    let endpoint = serve(fake.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    // Nothing but the drop ends it.
+    let config = scaled_config(&endpoint, tmp.path(), |_| {});
+    let m = without_the_model(config, tmp.path(), LogSink::discard()).await;
+    let (sink, told) = steps();
+    tokio::select! {
+        ended = m.download(&sink) => panic!("{ended:?}"),
+        () = waits::until("a step", TIMING.timeout(), || !told.lock().unwrap().is_empty()) => {}
+    }
+    let missing = |s: &ModelStatus| {
+        matches!(
+            s.state,
+            ModelState::Failed(ModelFailure::ModelMissing { .. })
+        )
+    };
+    wait_for(&m, "the missing model", missing).await;
+    fake.tags.lock().unwrap().push(model_name());
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+    assert_eq!(fake.pull_bodies.lock().unwrap().len(), 1);
+    m.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_configured_model_is_checked_downloaded_and_polled_by_name() {
     let tmp = tempfile::tempdir().unwrap();
     let scenario = &FX.pulls.other_model;
     let other = scenario.model.as_str();
@@ -679,22 +580,24 @@ async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
         ..Fake::default()
     };
     fake.up.store(true, Ordering::SeqCst);
+    let copy = format!("evy-{other}");
     *fake.ps.lock().unwrap() = json!({"models": [
-        {"name": other, "model": other, "context_length": scenario.context_length, "runner": scenario.runner}
+        {"name": copy, "model": copy, "context_length": scenario.context_length, "runner": scenario.runner}
     ]});
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.model = other.to_owned();
-    let m = manager(config, tmp.path(), None);
-    assert_eq!(m.status().borrow().model, other);
+    config.called.clone_from(&copy);
+    let m = without_the_model(config, tmp.path(), LogSink::discard()).await;
+    assert_eq!(m.status().borrow().model, copy);
     assert_eq!(m.status().borrow().endpoint, endpoint);
-    m.start(LogSink::discard());
+    m.download(&ProgressSink::discard()).await.unwrap();
     let s = wait_for(&m, "loaded", |s| s.loaded).await;
     assert_eq!(s.state, ModelState::Ready);
     assert_eq!(s.context_length, Some(scenario.context_length));
     assert_eq!(*fake.pull_bodies.lock().unwrap(), vec![pull_body(other)]);
-    assert_eq!(*fake.tags.lock().unwrap(), vec![other.to_owned()]);
+    assert_eq!(*fake.tags.lock().unwrap(), [other, &*copy]);
     m.shutdown().await;
 }
 
@@ -708,10 +611,10 @@ async fn an_unreachable_external_origin_is_never_started() {
     let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(message) = s.state else {
-        unreachable!()
+    let ModelState::Failed(ModelFailure::ServerUnreachable { why }) = s.state else {
+        panic!("{:?}", s.state)
     };
-    assert!(message.contains("unavailable"), "{message}");
+    assert!(why.contains("unavailable"), "{why}");
     assert!(!s.managed);
     let spawned = tmp.path().join(&FX.serve.spawned);
     waits::never("a serve is spawned", || spawned.exists()).await;
@@ -734,11 +637,14 @@ async fn an_external_origin_without_the_model_is_never_pulled_into() {
     let m = manager(config, tmp.path(), None);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    let ModelState::Failed(message) = s.state else {
-        unreachable!()
+    let missing = ModelFailure::ModelMissing {
+        address: endpoint,
+        model: model_name(),
     };
-    assert!(message.contains("not available"), "{message}");
+    assert_eq!(s.state, ModelState::Failed(missing));
     assert!(fake.pull_bodies.lock().unwrap().is_empty());
+    let m = Arc::new(m);
+    assert!(m.clone().repairs().is_none(), "nothing there is EVY's");
     m.shutdown().await;
 }
 
@@ -753,7 +659,6 @@ fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
         &[
             ("tmp", &dir.join(&serve.spawned_tmp).display().to_string()),
             ("spawned", &dir.join(&serve.spawned).display().to_string()),
-            ("context_variable", model.model().context_variable()),
             ("host_variable", model.model().host_variable()),
             ("tail", tail),
         ],
@@ -765,7 +670,7 @@ fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn spawns_a_detached_serve_with_the_context_length() {
+async fn spawns_a_detached_serve_at_its_address() {
     let tmp = tempfile::tempdir().unwrap();
     fake_binary(tmp.path(), &FX.serve.tails.long);
     let fake = Fake {
@@ -792,10 +697,6 @@ async fn spawns_a_detached_serve_with_the_context_length() {
             .to_string()
     };
     assert_eq!(field("args"), FX.serve.args);
-    assert_eq!(
-        field("ctx"),
-        defaults().model().ollama_context().to_string()
-    );
     assert_eq!(Some(field("host")), origin(&endpoint).host_port());
     assert_eq!(field("pid"), field("pgid"), "own session and process group");
     let log = std::fs::read_to_string(DataLayout::new(tmp.path()).ollama_log()).unwrap();
@@ -804,87 +705,51 @@ async fn spawns_a_detached_serve_with_the_context_length() {
 }
 
 #[tokio::test]
-async fn a_started_serve_stays_managed_across_failed_pulls_until_it_exits() {
-    let tmp = tempfile::tempdir().unwrap();
-    let bin = fake_binary(tmp.path(), &FX.serve.tails.short);
-    let fake = Fake {
-        up_marker: Some(tmp.path().join(&FX.serve.spawned)),
-        pull_lines: FX.pulls.error.lines.clone(),
-        ..fake_with_model()
-    };
-    fake.up.store(false, Ordering::SeqCst);
-    fake.tags.lock().unwrap().clear();
-    let fake = Arc::new(fake);
-    let endpoint = serve(fake.clone()).await;
-    let config = test_config(&endpoint, tmp.path());
-    let m = manager(config, tmp.path(), Some(bin));
-    let (log, mut log_rx) = LogSink::channel();
-    m.start(log);
-
-    let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    assert!(s.managed);
-    pull_attempts(&fake, FX.pulls.error.attempts).await;
-    assert!(m.status().borrow().managed, "{:?}", m.status().borrow());
-
-    let s = wait_for(&m, "not managed", |s| !s.managed).await;
-    assert_eq!(s.version.as_deref(), Some(FX.fake_ollama.version.as_str()));
-    m.shutdown().await;
-    let mut lines = Vec::new();
-    while let Ok(l) = log_rx.try_recv() {
-        lines.push(l.message);
-    }
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("the ollama serve this host started exited")),
-        "{lines:#?}"
-    );
-}
-
-#[tokio::test]
-async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
+async fn a_started_serve_stays_managed_across_a_failed_download_until_it_exits() {
     let tmp = tempfile::tempdir().unwrap();
     let up = tmp.path().join(&FX.serve.up);
     let ran = tmp.path().join(&FX.serve.ran);
+    let fill_in = [
+        ("ran", &*ran.display().to_string()),
+        ("up", &*up.display().to_string()),
+    ];
     // The first serve answers for a while, then exits; every later serve exits at once.
-    let bin = fake_binary(
-        tmp.path(),
-        &fill(
-            &FX.serve.tails.first_only,
-            &[
-                ("ran", &ran.display().to_string()),
-                ("up", &up.display().to_string()),
-            ],
-        ),
-    );
+    fake_binary(tmp.path(), &fill(&FX.serve.tails.first_only, &fill_in));
     let fake = Fake {
         up_marker: Some(up),
-        pull_lines: FX.pulls.error.lines.clone(),
+        pull_lines: FX.pulls.failed.lines.clone(),
         ..Fake::default()
     };
     let endpoint = serve(Arc::new(fake)).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.timing.start_timeout = FX.timing.short_start_timeout;
-    let m = manager(config, tmp.path(), Some(bin));
-    m.start(LogSink::discard());
+    let (log, mut log_rx) = LogSink::channel();
+    let m = without_the_model(config, tmp.path(), log).await;
+    assert!(m.status().borrow().managed);
+    m.download(&ProgressSink::discard()).await.unwrap_err();
+    assert!(m.status().borrow().managed, "{:?}", m.status().borrow());
 
-    // Only the failed pull: a serve too slow to start is `Failed` too, and not managed.
-    let s = wait_for(
-        &m,
-        "Failed pull",
-        |s| matches!(&s.state, ModelState::Failed(msg) if !msg.starts_with("Ollama did not start")),
-    )
-    .await;
-    assert!(s.managed, "{s:?}");
-    wait_for(&m, "not managed", |s| !s.managed).await;
-    let s = wait_for(
-        &m,
-        "the replacement failed",
-        |s| matches!(&s.state, ModelState::Failed(msg) if msg.starts_with("Ollama did not start")),
-    )
-    .await;
+    let s = wait_for(&m, "not managed", |s| !s.managed).await;
+    assert_eq!(s.version.as_deref(), Some(FX.fake_ollama.version.as_str()));
+    let silent = |s: &ModelStatus| {
+        matches!(
+            s.state,
+            ModelState::Failed(ModelFailure::ServerUnreachable { .. })
+        )
+    };
+    wait_for(&m, "the silence", silent).await;
+    // Another one is started only when that is asked for, and this one fails.
+    let failed = m.start_server(&ProgressSink::discard()).await.unwrap_err();
+    assert!(failed.message.contains("did not start"), "{failed:?}");
+    let s = wait_for(&m, "the silence", silent).await;
     assert!(!s.managed, "{s:?}");
     m.shutdown().await;
+    let mut lines = Vec::new();
+    while let Ok(l) = log_rx.try_recv() {
+        lines.push(l.message);
+    }
+    let exited = |l: &String| l.contains("the ollama serve this host started exited");
+    assert!(lines.iter().any(exited), "{lines:#?}");
 }
 
 async fn serve_spawned(dir: &Path) {

@@ -24,7 +24,7 @@ use super::switch_state::SwitchBy;
 use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::channel;
 use crate::config::{Component, parts};
 use crate::deps;
@@ -63,6 +63,20 @@ impl Fixes {
         }
         Ok(fixes)
     }
+
+    /// `own` are all the fixes of `parts` from now on, but for those `hooks` has.
+    pub(super) fn replace(
+        &mut self,
+        parts: &[PartId],
+        own: Vec<(PartId, FixKind, FixHandler)>,
+        hooks: &EngineHooks,
+    ) {
+        self.handlers.forget(parts);
+        let scripted = hooks.fixes.iter().filter(|(part, ..)| parts.contains(part));
+        for (part, kind, handler) in own.into_iter().chain(scripted.cloned()) {
+            self.handlers.register(part, kind, handler);
+        }
+    }
 }
 
 fn name_of(part: PartId) -> String {
@@ -76,6 +90,7 @@ impl Core {
         let asks = |m: &EvyMessage| m.kind == MessageKind::UnsureAction;
         self.turn.is_none()
             && self.switch.is_none()
+            && self.choosing.change.is_none()
             && !self.fixes.in_hand()
             && !self.snap.messages.iter().any(asks)
     }
@@ -99,6 +114,7 @@ impl Core {
         if !busy {
             self.take_failed_parts();
         }
+        self.note_model_failure();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
         }
@@ -235,8 +251,8 @@ impl Core {
             return;
         }
         let Some(status) = self.settled_part(part) else {
-            // My decision stands for an agent that is not in use too.
-            if self.part_now(part).is_none() && !matches!(end, End::Held { .. }) {
+            let held = matches!(end, End::Held { .. });
+            if self.is_out_of_use(part) || (self.part_now(part).is_none() && !held) {
                 self.drop_mend(target);
             }
             return;
@@ -515,9 +531,18 @@ impl Core {
             AfterHand::Again => REPAIR_TEXT.fix.record.needs.clone(),
         };
         let launching = self.launch_of(target);
+        let got = match &self.snap.model.state {
+            ModelState::Pulling {
+                completed, total, ..
+            } => REPAIR_TEXT.steps.gigabytes(*completed, *total),
+            _ => None,
+        };
         let Some(mend) = self.fixes.mend_mut(target) else {
             return;
         };
+        if mend.target == Target::Part(PartId::LocalModel) {
+            mend.got = got;
+        }
         let (kind, by, stopper) = match &mend.state {
             State::Working(hand) => (Some(hand.kind), hand.by.clone(), hand.stopper.clone()),
             State::Judging { kind, .. } if launching => (*kind, By::Launch, Stopper::default()),
@@ -677,6 +702,10 @@ impl Core {
     /// Has `part` and what needs it checked anew, after it was brought up again when it is down. Returns
     /// the operation that comes first.
     pub(super) fn prove(&mut self, part: PartId) -> Option<u64> {
+        if let Some(model) = &self.model_rx {
+            // A fix of the model may have ended before its last report is read here.
+            self.snap.model = model.borrow().clone();
+        }
         self.check_anew(part);
         if part == PartId::Classifier {
             self.restart_checker();

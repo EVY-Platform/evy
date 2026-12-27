@@ -11,9 +11,9 @@ use evy_desktop::actions::FitScreen;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_desktop::settings::{AppAction, DesktopSettings, desktop};
+use evy_host::api::model::ModelState;
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerState, PeerStatus, RuntimeState,
-    WaitingPrompt,
+    ChunkKind, Command, Event, HostSnapshot, PeerState, PeerStatus, RuntimeState, WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;

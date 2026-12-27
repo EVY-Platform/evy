@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, VecDeque};
 use evy_contracts::parts::{PartHealth, PartStatus};
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
+use evy_host::api::model::ModelState;
 use evy_host::api::{
-    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
-    ScheduleRank, SwitchStep,
+    Command, Commands, HostSnapshot, PeerPathKind, PeerState, RuntimeState, ScheduleRank,
+    SwitchStep,
 };
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::{Connectivity, NetworkInterface};
@@ -375,7 +376,7 @@ impl DebugPanel {
                 (format!("pulling: {status}{progress}"), t.palette.yellow)
             }
             ModelState::Ready => ("ready".into(), t.palette.green),
-            ModelState::Failed(e) => (format!("failed: {e}"), t.palette.red),
+            ModelState::Failed(e) => (format!("failed: {}", e.text()), t.palette.red),
         };
         section(
             ui,

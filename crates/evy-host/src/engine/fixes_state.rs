@@ -119,6 +119,12 @@ impl Handlers {
         handlers
     }
 
+    /// Nothing but telling me is done for `parts` any more.
+    pub(super) fn forget(&mut self, parts: &[PartId]) {
+        self.of_parts
+            .retain(|(of, does, _)| !parts.contains(of) || *does == FixKind::TellMe);
+    }
+
     /// `handler` makes the fixes of `kind` for `part` from now on.
     pub(super) fn register(&mut self, part: PartId, kind: FixKind, handler: FixHandler) {
         self.of_parts
@@ -365,6 +371,8 @@ pub(super) struct Mend {
     pub(super) no_network: bool,
     /// It broke again too soon after EVY fixed it, so nothing was tried.
     pub(super) repeated: bool,
+    /// How much of the model was there when I stopped its download.
+    pub(super) got: Option<String>,
     /// What I read when the version put back works.
     pub(super) did: Option<String>,
     /// What is wrong with the other agent, which cannot stand in for this one.
@@ -395,6 +403,7 @@ struct SavedMend {
     tried: Vec<Tried>,
     no_network: bool,
     repeated: bool,
+    got: Option<String>,
     other: Option<String>,
     /// The fix that was made, which counts as made.
     in_hand: Option<FixKind>,
@@ -541,6 +550,7 @@ impl Mend {
             tried: Vec::new(),
             no_network: false,
             repeated: false,
+            got: None,
             did: None,
             other: None,
             state: State::Waiting,
@@ -627,7 +637,11 @@ impl Mend {
 
     fn words(&self, kind: Option<FixKind>) -> &'static KindText {
         let texts = &REPAIR_TEXT.fix;
-        kind.map_or(&texts.checking, |kind| texts.of(kind))
+        match (kind, &self.target) {
+            (None, _) => &texts.checking,
+            (Some(kind), Target::Part(part)) => texts.of_part(*part, kind),
+            (Some(kind), Target::Tool(_) | Target::Update(_)) => texts.of(kind),
+        }
     }
 
     fn named(&self, text: &str) -> String {
@@ -701,6 +715,12 @@ impl Mend {
         }
     }
 
+    /// The fix of `kind` that I stopped was a download of the model.
+    fn downloads(&self, kind: Option<FixKind>) -> bool {
+        self.target == Target::Part(PartId::LocalModel)
+            && (kind == Some(FixKind::Install) || self.got.is_some())
+    }
+
     pub(super) fn held_text(
         &self,
         tool: &str,
@@ -708,6 +728,13 @@ impl Mend {
         kind: Option<FixKind>,
     ) -> String {
         let texts = &REPAIR_TEXT.fix;
+        if *reason == HoldReason::Stopped && self.downloads(kind) {
+            let texts = &texts.held.download;
+            return self.got.as_ref().map_or_else(
+                || texts.text.clone(),
+                |got| fill(&texts.text_at, &[("got", got)]),
+            );
+        }
         let held = match reason {
             HoldReason::Stopped => &texts.held.stopped,
             HoldReason::ClosedPrompt => &texts.held.closed_prompt,
@@ -775,6 +802,11 @@ impl Mend {
         match self.end()? {
             End::Ready(_) | End::OtherAgent(_) => None,
             End::Told { .. } => Some((TRY_AGAIN, &texts.try_again)),
+            End::Held {
+                reason: HoldReason::Stopped,
+                kind,
+                ..
+            } if self.downloads(*kind) => Some((GO_ON, &texts.held.download.button)),
             End::Held { reason, kind, .. } => Some(match (reason, kind) {
                 (
                     HoldReason::Stopped,
@@ -811,6 +843,7 @@ impl Mend {
             tried: self.tried.clone(),
             no_network: self.no_network,
             repeated: self.repeated,
+            got: self.got.clone(),
             other: self.other.clone(),
             in_hand,
             end,
@@ -842,6 +875,7 @@ impl Fix {
                 tried: saved.tried,
                 no_network: saved.no_network,
                 repeated: saved.repeated,
+                got: saved.got,
                 did: None,
                 other: saved.other,
                 state: saved.end.map_or(State::Waiting, State::Ended),
