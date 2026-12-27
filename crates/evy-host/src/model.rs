@@ -235,6 +235,7 @@ impl OllamaManager {
             tx,
             log,
             tag_runner: None,
+            digest: None,
             last_error: None,
             program: self.program.clone(),
             child,
@@ -438,6 +439,8 @@ struct Worker {
     http: reqwest::Client,
     /// Runner from `/api/tags` (`details.runner`), shown before the model is loaded.
     tag_runner: Option<String>,
+    /// Of the model as EVY calls it.
+    digest: Option<String>,
     /// The last failure (`None` once Ollama is up), which is not logged again.
     last_error: Option<ModelFailure>,
     program: Arc<Mutex<Program>>,
@@ -584,19 +587,23 @@ impl Worker {
 
     /// How EVY calls the model, which has to be there: on this computer by the name of its copy.
     async fn called(&mut self) -> Result<String, ModelFailure> {
-        if self.find_model().await?.is_none() {
+        let Some(tags) = self.find_model().await? else {
             return Err(ModelFailure::ModelMissing {
                 address: self.config.endpoint(),
                 model: self.config.model.clone(),
             });
-        }
+        };
         if self.external() {
+            let found = tags.find(&self.config.model);
+            self.digest = found.and_then(|found| found.digest.clone());
             return Ok(self.config.model.clone());
         }
         let copy = self.ensure_copy(false).await;
-        copy.map_err(|e| ModelFailure::CopyNotMade {
+        let copy = copy.map_err(|e| ModelFailure::CopyNotMade {
             why: format!("{e:#}"),
-        })
+        })?;
+        self.digest = Some(copy.digest);
+        Ok(copy.name)
     }
 
     /// Starts the server of the program that is on this computer, and returns its version. `err` says
@@ -744,7 +751,7 @@ impl Worker {
             };
             let before = self.tx.borrow().clone();
             let model = &before.model;
-            let seen = ps.status_of(model);
+            let seen = ps.status_of(model, self.digest.as_deref());
             if seen.loaded && (!before.loaded || before.context_length != seen.context_length) {
                 self.log.info(
                     Component::Model,

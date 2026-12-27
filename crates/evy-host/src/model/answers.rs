@@ -78,6 +78,8 @@ struct PsModel {
     #[serde(default)]
     model: String,
     #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
     context_length: Option<u64>,
     #[serde(default)]
     runner: Option<String>,
@@ -91,10 +93,12 @@ pub(super) struct PsStatus {
 }
 
 impl PsResponse {
-    pub(super) fn status_of(&self, model: &str) -> PsStatus {
-        self.models
-            .iter()
-            .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
+    /// Ollama loads two models of one digest once, and lists it under the name it was first called by.
+    pub(super) fn status_of(&self, model: &str, digest: Option<&str>) -> PsStatus {
+        let named = |m: &&PsModel| same_model(&m.name, model) || same_model(&m.model, model);
+        let same = |m: &&PsModel| digest.is_some() && m.digest.as_deref() == digest;
+        (self.models.iter().find(named))
+            .or_else(|| self.models.iter().find(same))
             .map_or_default(|m| PsStatus {
                 loaded: true,
                 runner: m.runner.clone(),

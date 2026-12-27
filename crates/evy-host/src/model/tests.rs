@@ -397,6 +397,12 @@ async fn detects_a_running_ollama_and_polls_ps() {
     *fake.ps.lock().unwrap() = no_models();
     let s = wait_for(&m, "unloaded", |s| !s.loaded).await;
     assert_eq!(s.context_length, None);
+
+    // Ollama loads two models of one digest once, under the name it was first called by.
+    let digest = fake.digests.lock().unwrap()[&copy_name()].clone();
+    let twin = json!({ "name": "twin", "digest": digest, "context_length": f.loaded_context });
+    *fake.ps.lock().unwrap() = json!({ "models": [twin] });
+    wait_for(&m, "loaded as its twin", |s| s.loaded).await;
     m.shutdown().await;
 }
 

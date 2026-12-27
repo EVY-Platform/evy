@@ -16,12 +16,15 @@ struct Server {
     warmed: Mutex<Value>,
     /// The context the model is loaded with.
     context: Mutex<Option<u64>>,
+    /// The name and the digest it is loaded under.
+    loaded: Mutex<[&'static str; 2]>,
     /// The answers that wait for this.
     gate: Option<(&'static str, Notify)>,
     asked: Mutex<Vec<(String, Value)>>,
 }
 
 const HAS: &str = "small";
+const DIGEST: &str = "its digest";
 const CONTEXT: u64 = 4096;
 
 /// Where the agents ask.
@@ -46,10 +49,11 @@ async fn respond(
     let answer = if path == paths.version {
         json!({ "version": "1.0.0" })
     } else if path == paths.tags {
-        json!({ "models": [{ "name": HAS, "model": HAS }] })
+        json!({ "models": [{ "name": HAS, "model": HAS, "digest": DIGEST }] })
     } else if path == paths.ps {
         let context = *server.context.lock().unwrap();
-        json!({ "models": [{ "name": HAS, "context_length": context }] })
+        let [name, digest] = *server.loaded.lock().unwrap();
+        json!({ "models": [{ "name": name, "digest": digest, "context_length": context }] })
     } else if path == warm_up() {
         server.warmed.lock().unwrap().clone()
     } else {
@@ -73,6 +77,7 @@ async fn serve_model(
         answer: Mutex::new(answer),
         warmed: Mutex::new(json!({ "choices": [] })),
         context: Mutex::new(Some(CONTEXT)),
+        loaded: Mutex::new([HAS, DIGEST]),
         gate,
         asked: Mutex::default(),
     });
@@ -129,6 +134,20 @@ async fn a_cold_model_is_warmed_before_it_is_timed() {
     assert_eq!([&warmed["model"], &timed["model"]], [HAS, HAS]);
     assert!(!warmed.to_string().contains("num_ctx"), "{warmed}");
     assert_eq!(timed["options"]["num_ctx"], CONTEXT);
+}
+
+/// Another EVY on this computer has a copy too, and Ollama loads the two once.
+#[tokio::test]
+async fn a_model_loaded_under_the_name_of_its_twin_works() {
+    let (server, target) = serve_model(right(), None).await;
+    *server.loaded.lock().unwrap() = ["twin", DIGEST];
+    checks().answers(&target).await.unwrap();
+    *server.loaded.lock().unwrap() = ["twin", "another"];
+    let failed = checks().answers(&target).await.unwrap_err();
+    assert!(
+        matches!(failed, ModelFailure::NotLoaded { .. }),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test]
