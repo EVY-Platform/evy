@@ -44,7 +44,7 @@ The first start needs an internet connection and takes a while. EVY uses the Oll
 | macOS | `qwen3.5:9b-mlx` | 8.9 GB |
 | Linux | `qwen3.5:9b` | 6.6 GB |
 
-When a [part EVY needs](docs/dev_notes.md#the-parts-evy-needs) is missing or stops working, EVY stops ordinary work and fixes it: your messages and a running task wait until it works. If EVY can't fix it, a message in a chat says why, with **Try again**.
+When a [part EVY needs](docs/dev_notes.md#the-parts-evy-needs) is missing or stops working, EVY stops ordinary work and fixes it: your messages and a running task wait until it works. If EVY can't fix it, a message in a chat says why, with **Try again**. If your saved chats or permissions can't open, the start screen says so.
 
 EVY runs without a browser. On a Mac with neither Chrome nor Edge, it installs Chrome when a task first uses the browser. On Linux it asks you to install one then.
 
