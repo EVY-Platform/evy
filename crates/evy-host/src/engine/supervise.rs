@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use evy_contracts::answers::Source;
 use evy_contracts::fill;
 use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
@@ -29,13 +30,13 @@ use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::{RuntimeState, StoreName};
 use crate::channel;
-use crate::config::{Component, EngineSettings};
+use crate::config::{Component, EngineSettings, ModelSettings};
 use crate::deps::progress::ProgressSink;
 use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime, profiles};
-use crate::store::Store;
+use crate::store::{Store, settings_keys};
 
 pub(super) enum Runtime {
     Stopped,
@@ -135,6 +136,7 @@ impl Core {
         let status = &mut self.snap.runtime;
         status.agent = None;
         status.other_model = None;
+        status.model = None;
         status.session_id = None;
         status.context_used = None;
         status.context_size = None;
@@ -267,6 +269,7 @@ impl Core {
         let endpoints = self.issue_launch(kind);
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
+        let model = self.config.settings.model().clone();
         let store = self.store.clone();
         let pinned = self.config.layout().pinned_installs_dir();
         let work = async move {
@@ -276,7 +279,7 @@ impl Core {
                 return TaskMsg::Started { op, result };
             }
             if prepares {
-                if let Err(e) = prepare(&*target, preparation, &store, &tx, op).await {
+                if let Err(e) = prepare(&*target, preparation, &model, &store, &tx, op).await {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
@@ -488,6 +491,7 @@ impl Core {
                 self.store_failed(StoreName::Chat, &error);
             }
         }
+        self.snap.runtime.model = Some(agents.clone());
         self.note_model(agents);
         self.read_profiles();
     }
@@ -742,6 +746,7 @@ pub(super) fn unfit_install<T>(result: &Result<T>) -> Option<UnfitInstall> {
 pub(super) async fn prepare(
     target: &dyn RuntimeAdapter,
     preparation: Preparation,
+    model: &ModelSettings,
     store: &Store,
     tasks: &mpsc::UnboundedSender<TaskMsg>,
     op: u64,
@@ -751,6 +756,7 @@ pub(super) async fn prepare(
         Preparation::Ensure => {}
         Preparation::Reinstall => target.condemn_install().await?,
     }
+    settle_chat_model(target, model, store)?;
     let progress_tasks = tasks.clone();
     let progress = ProgressSink::new(move |step| {
         channel::tell(&progress_tasks, TaskMsg::Progress { op, step });
@@ -763,6 +769,26 @@ pub(super) async fn prepare(
         (Err(failed), Err(unsaved)) => Err(unsaved.context(format!("{failed:#}"))),
         (prepared, saved) => prepared.and(saved),
     }
+}
+
+/// Puts the model I chose for the chat in `target`'s profile, once for each time the choice changes: a
+/// model I set in the profile myself stays until then.
+fn settle_chat_model(
+    target: &dyn RuntimeAdapter,
+    model: &ModelSettings,
+    store: &Store,
+) -> Result<()> {
+    let key = settings_keys::chat_model(target.kind());
+    let saved = store.get_setting(&key)?;
+    let chosen = model.layers().chat_choice();
+    if saved.as_deref().unwrap_or(Source::Local.as_str()) == chosen {
+        return Ok(());
+    }
+    let put_back = (target.write_model(model)).context("setting the model it chats with")?;
+    store.set_setting(&key, &chosen).or_else(|unsaved| {
+        put_back().with_context(|| format!("{unsaved:#}"))?;
+        Err(unsaved)
+    })
 }
 
 /// Frees what the pinned copies in `folder` take: the runtimes run from the programs found. One that

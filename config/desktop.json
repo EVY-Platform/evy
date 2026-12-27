@@ -219,6 +219,8 @@
       "own_copy": "EVY uses its own copy, {model}, which always has the room EVY needs.",
       "own_model": "EVY uses {model}.",
       "use_evys": "Use EVY’s model in Pi and Hermes",
+      "chosen": "I chose {model} for the chat.",
+      "use_chosen": "Use {model} in Pi and Hermes",
       "choose": {
         "open": "Change the model",
         "close": "Close",
@@ -235,12 +237,36 @@
         "checking": "Checking {model} at {address}",
         "failed": "EVY does not use {model} at {address}: {reason}",
         "replaces": "This also changes the model Pi and Hermes use.",
+        "keeps": "Pi and Hermes keep what they use, as I chose {model} for the chat.",
         "uses_at": "{agent} currently uses {model} at {address}.",
         "uses_of": "{agent} currently uses {model} of {provider}.",
         "uses_the_same": "{agent} currently uses the same.",
         "confirm": "Change",
         "cancel": "Cancel"
       }
+    },
+    "answers": {
+      "title": "What answers",
+      "about": "Claude is {model}, on my own subscription. What it is asked is sent to Anthropic.",
+      "uses": {
+        "chat": {
+          "name": "Chat",
+          "gets": "Pi and Hermes. Claude gets the whole chat, with what their tools return."
+        },
+        "permissions": {
+          "name": "Permissions",
+          "gets": "Reads what I allow, and names websites. Claude gets my messages, and the addresses and titles of the websites."
+        },
+        "steering": {
+          "name": "Steering",
+          "gets": "Reads whether a message I send during a task is about it. Claude gets the task and the message."
+        }
+      },
+      "sources": { "local": "Local model", "claude": "Claude" },
+      "set_by": "Set by {variable}, change it there",
+      "checking": "Checking whether {source} works",
+      "step": "Checking whether {source} works: {step}",
+      "failed": "EVY does not use {source}: {reason}"
     }
   },
   "formatting": {

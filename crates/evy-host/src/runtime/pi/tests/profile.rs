@@ -45,7 +45,7 @@ fn push_value(list: &mut Value, entry: Value) {
 }
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
-    let hook = native_tools::write_pi_hook(&a.layout).unwrap();
+    let hook = [native_tools::write_pi_hook(&a.layout).unwrap()];
     profiles::render_pi(&a.model(), tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
 }
 
@@ -413,4 +413,144 @@ fn two_launches_do_not_interleave() {
         second.join().unwrap().unwrap();
     });
     assert!(written());
+}
+
+/// The provider is an extension's, so `models.json` keeps only EVY's own model.
+#[test]
+fn the_choice_of_claude_is_written_and_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = &FX.layout;
+    let local = adapter_in(tmp.path());
+    launch(&local).unwrap();
+    let before = [&l.models, &l.settings].map(|file| tree(&local, file));
+    let bridge_settings = &CLAUDE.pi.bridge.settings;
+    assert!(!path(&local, bridge_settings).exists());
+
+    let claude = PiAdapter::new(&chats_with_claude(tmp.path()));
+    drop(claude.write_model(&claude.model()).unwrap());
+    let binding = launch(&claude).unwrap();
+    assert_eq!(binding, profiles::binding(RuntimeKind::Pi, &claude.model()));
+    let settings = tree(&claude, &l.settings);
+    assert_eq!(settings["defaultProvider"], "claude-bridge");
+    assert_eq!(settings["defaultModel"], "claude-sonnet-5-6");
+    let bridge = claude.bridge().unwrap().extension();
+    let loaded = settings["extensions"].as_array().unwrap();
+    assert!(loaded.contains(&json!(bridge)), "{loaded:?}");
+    assert_eq!(tree(&claude, &l.models), before[0]);
+    let evys: Value = serde_json::from_str(profiles::PI_CLAUDE_BRIDGE_JSON).unwrap();
+    assert_eq!(tree(&claude, bridge_settings), evys);
+
+    // Without the choice Pi does not run on Claude, whatever its profile says.
+    let error = launch(&local).unwrap_err().to_string();
+    let named = "claude-bridge/claude-sonnet-5-6";
+    assert!(error.contains(named), "{error}");
+    drop(local.write_model(&local.model()).unwrap());
+    let evys = profiles::binding(RuntimeKind::Pi, &local.model());
+    assert_eq!(launch(&local).unwrap(), evys);
+    let after = [&l.models, &l.settings].map(|file| tree(&local, file));
+    assert_eq!(after, before);
+}
+
+/// An adapter that chats with Claude, with every program in its home and `npm` as its npm.
+fn with_npm(root: &Path, npm: &str) -> PiAdapter {
+    let a = PiAdapter::for_owner(&chats_with_claude(root), owner());
+    let home = a.programs.home();
+    fake_home::put_pi(home, &FX.launch.bare_program);
+    fake_home::put_browser_server(home);
+    fake_home::put(home, &HOME.npm, npm);
+    a
+}
+
+/// What an npm that installs the bridge leaves, and what it notes in `calls` beside it.
+const INSTALLS: &str = "#!/bin/sh\n\
+    echo \"$* $(cksum < package-lock.json) $npm_config_cache\" >> ../calls\n\
+    mkdir -p node_modules/pi-claude-bridge \"$npm_config_cache\"\n";
+
+#[tokio::test]
+async fn the_bridge_to_claude_is_installed_once_and_again_when_it_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = with_npm(tmp.path(), INSTALLS);
+    let progress = ProgressSink::discard();
+    let calls = || {
+        let noted = a.layout.runtime_dir(RuntimeKind::Pi).join("calls");
+        std::fs::read_to_string(noted).unwrap()
+    };
+    a.prepare(&progress).await.unwrap();
+    a.prepare(&progress).await.unwrap();
+    let called = calls();
+    assert_eq!(called.lines().count(), 1, "{called}");
+    assert!(called.starts_with("ci ") && called.contains("--ignore-scripts"));
+    let cache = called.trim_end().rsplit(' ').next().unwrap();
+    assert!(Path::new(cache).starts_with(tmp.path()), "{cache}");
+    assert!(!Path::new(cache).exists(), "the cache is of no more use");
+
+    let bridge = a.bridge().unwrap();
+    std::fs::remove_dir_all(bridge.extension()).unwrap();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture().into());
+    let gone = start.await.expect_err("nothing to load");
+    assert!(gone.is::<ProgramsChanged>(), "{gone:#}");
+    a.prepare(&progress).await.unwrap();
+    assert!(bridge.is_installed().unwrap());
+    assert_eq!(calls().lines().count(), 2);
+}
+
+#[tokio::test]
+async fn a_bridge_that_was_not_installed_to_the_end_fails_the_prepare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let halfway = format!("{INSTALLS}echo 'no network' >&2\nexit 1\n");
+    let a = with_npm(tmp.path(), INSTALLS);
+    let progress = ProgressSink::discard();
+    a.prepare(&progress).await.unwrap();
+
+    // Another lock file than the one that was installed.
+    let bridge = a.bridge().unwrap();
+    let record = (bridge.extension().ancestors().nth(2).unwrap()).join(&CLAUDE.pi.bridge.record);
+    std::fs::write(&record, "another").unwrap();
+    fake_home::put(a.programs.home(), &HOME.npm, &halfway);
+    for _ in 0..2 {
+        let failed = format!("{:#}", a.prepare(&progress).await.unwrap_err());
+        let (told, said) = (&CLAUDE.pi.bridge.failure, "no network");
+        assert!(failed.contains(told) && failed.contains(said), "{failed}");
+        assert!(!bridge.is_installed().unwrap());
+    }
+}
+
+/// Before I choose Claude for a chat on the local model.
+#[tokio::test]
+async fn what_only_claude_needs_is_installed_before_pi_uses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = with_npm(tmp.path(), "#!/bin/sh\necho 'no network' >&2\nexit 1\n");
+    let a = PiAdapter::for_owner(&config_in(tmp.path()), owner());
+    let progress = ProgressSink::discard();
+    a.ensure_reach(&a.model(), &progress).await.unwrap();
+    let failed = a.ensure_reach(&claude.model(), &progress).await;
+    let failed = format!("{:#}", failed.unwrap_err());
+    assert!(failed.contains("no network"), "{failed}");
+
+    fake_home::put(a.programs.home(), &HOME.npm, INSTALLS);
+    a.ensure_reach(&claude.model(), &progress).await.unwrap();
+    assert!(claude.bridge().unwrap().is_installed().unwrap());
+    assert!(a.bridge().is_none(), "the chat stays on the local model");
+}
+
+/// What leads Claude Code to its login reaches Pi only when it chats with Claude.
+#[test]
+fn the_place_of_my_claude_login_is_passed_on_only_to_a_pi_that_uses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let programs = fake_home::programs(&fake_home::home_of(tmp.path()));
+    let place = ("CLAUDE_CONFIG_DIR".into(), "/its/place".into());
+    let owner = HostEnvironment::from_vars(owner().vars().iter().cloned().chain([place]));
+    let passed = |config: &HostConfig| {
+        let a = PiAdapter::for_owner(config, owner.clone());
+        let spec = a.spec(&programs, "/bin", None).unwrap();
+        spec.env_value("CLAUDE_CONFIG_DIR").is_some()
+    };
+    assert!(passed(&chats_with_claude(tmp.path())));
+    assert!(!passed(&config_in(tmp.path())));
+}
+
+fn chats_with_claude(root: &Path) -> HostConfig {
+    let env = [("EVY_CHAT_MODEL", "claude")];
+    let env = crate::config::Environment::from_pairs(env);
+    config_in(root).with_settings(crate::config::Settings::resolve(&env).unwrap())
 }

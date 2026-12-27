@@ -332,3 +332,76 @@ fn two_launches_do_not_interleave() {
     });
     assert!(written());
 }
+
+fn chats_with_claude(root: &Path) -> HermesAdapter {
+    let env = crate::config::Environment::from_pairs([("EVY_CHAT_MODEL", "claude")]);
+    hosted(root, crate::config::Settings::resolve(&env).unwrap())
+}
+
+/// Hermes knows Anthropic's address and the model's context itself.
+#[test]
+fn the_choice_of_claude_is_written_and_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = adapter(tmp.path());
+    launch(&local).unwrap();
+    let mut before = tree(&local);
+
+    let claude = chats_with_claude(tmp.path());
+    drop(claude.write_model(&claude.model()).unwrap());
+    let mut expected = before.clone();
+    expected["model"] = json!({ "provider": "anthropic", "default": "claude-sonnet-5-6" });
+    expected["auth"] = json!({ "adopt_external_logins": false });
+    assert_eq!(tree(&claude), expected);
+    let binding = launch(&claude).unwrap();
+    assert_eq!(
+        binding,
+        profiles::binding(RuntimeKind::Hermes, &claude.model())
+    );
+    assert_eq!(
+        tree(&claude),
+        expected,
+        "a launch adds none of the local model's"
+    );
+
+    drop(local.write_model(&local.model()).unwrap());
+    before["auth"] = json!({});
+    assert_eq!(tree(&local), before);
+}
+
+/// Hermes says it in words: its exit code is the same either way.
+#[tokio::test]
+async fn a_hermes_that_is_not_signed_in_to_claude_does_not_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = chats_with_claude(tmp.path());
+    let version = &HOME.versions[HERMES];
+    let put = |says: &str| {
+        let status = format!(
+            "[ \"$*\" = '-p evy auth status anthropic' ] && {{ echo 'anthropic: {says}'; exit; }}\n"
+        );
+        put_running_with(&a, version, &status);
+    };
+    put("logged out");
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture().into());
+    let refused = failure(start.await);
+    let (data, program) = (a.layout.hermes_data(), a.programs.home().join(&HOME.hermes));
+    let command = format!(
+        "HERMES_HOME='{}' '{}' -p evy auth add anthropic --type oauth",
+        data.display(),
+        program.display()
+    );
+    assert!(refused.ends_with(&command), "{refused}");
+    assert!(a.gateway.lock().await.is_none(), "nothing runs");
+    let programs = a.programs.in_use().await.unwrap();
+    let claude = profiles::binding(RuntimeKind::Hermes, &a.model());
+    let mine = hosted(tmp.path(), crate::config::Settings::defaults());
+    mine.check_signed_in(&programs, &mine.model(), &claude)
+        .await
+        .unwrap();
+
+    put("logged in");
+    let (result, group, _) = started(&a).await;
+    drop(result.unwrap());
+    a.stop().await.unwrap();
+    assert_nothing_left(&a, group).await;
+}

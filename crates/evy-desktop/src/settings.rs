@@ -22,8 +22,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use self::start::StartSettings;
-pub(crate) use self::tools_panel::ChooseTexts;
 use self::tools_panel::ToolsPanelSettings;
+pub(crate) use self::tools_panel::{AnswersTexts, ChooseTexts};
 
 pub const DESKTOP_JSON: &str = include_str!("../../../config/desktop.json");
 

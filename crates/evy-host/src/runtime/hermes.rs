@@ -30,6 +30,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::config::claude::CLAUDE;
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
@@ -51,6 +52,7 @@ use crate::runtime::{
     HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
     profiles, valid_session_id,
 };
+use crate::text::shell_word;
 use cli::{Cli, Dependencies, ImportSources, LostTurn};
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/hermes/launch.json");
@@ -250,6 +252,45 @@ impl HermesAdapter {
                 progress,
             )
             .await
+    }
+
+    /// Fails with what I have to run when `chosen` has the chat with Claude, the profile names Claude
+    /// (`named`) and Hermes has no login of its own for it, in its folder. EVY never reads a login. A Claude I set in the profile myself, with
+    /// a key or a login I gave it there, is mine to sign in.
+    async fn check_signed_in(
+        &self,
+        programs: &Programs,
+        chosen: &ModelSettings,
+        named: &ModelBinding,
+    ) -> Result<()> {
+        let claude = &CLAUDE.hermes;
+        if !profiles::chats_with_claude(chosen) || named.provider != claude.provider {
+            return Ok(());
+        }
+        let data = self.layout.hermes_data();
+        let values = [
+            ("provider", claude.provider.as_str()),
+            ("profile", &LAUNCH.profile),
+            ("data", &shell_word(path_text(&data)?)),
+            (
+                "hermes",
+                &shell_word(path_text(&programs.get(HERMES)?.program)?),
+            ),
+        ];
+        let status: Vec<String> = (claude.status.iter())
+            .map(|arg| fill(arg, &values))
+            .collect();
+        // It ends well either way.
+        let said = (self.cli(programs)?.printed(&status).await)
+            .context("asking Hermes whether it is signed in to Claude")?;
+        let signed_in = fill(&claude.signed_in, &values);
+        ensure!(
+            said.lines().any(|line| line.trim() == signed_in),
+            "Hermes is not signed in to Claude, which I chose for the chat. I can run this in a \
+             terminal, then try again: {}",
+            fill(&claude.sign_in, &values)
+        );
+        Ok(())
     }
 
     /// `<hermes-data>/profiles/evy/config.yaml`.
@@ -655,6 +696,11 @@ impl RuntimeAdapter for HermesAdapter {
         set.undoable(|| self.settle(&set, || Ok(())).map(drop))
     }
 
+    async fn ensure_reach(&self, model: &ModelSettings, _progress: &ProgressSink) -> Result<()> {
+        let named = profiles::binding(RuntimeKind::Hermes, model);
+        (self.check_signed_in(&self.programs.found(), model, &named)).await
+    }
+
     fn install_holds(&self) -> InstallHolds {
         self.programs.holds().clone()
     }
@@ -684,6 +730,7 @@ impl RuntimeAdapter for HermesAdapter {
         // saved of EVY's values (such as a command exception) and restores EVY's copy of the
         // plugin.
         let launch = self.launch_from(&programs, &endpoints, &groups)?;
+        (self.check_signed_in(&programs, &self.model(), &launch.model)).await?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;

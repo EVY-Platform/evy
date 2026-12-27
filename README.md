@@ -50,7 +50,7 @@ EVY runs without a browser. On a Mac with neither Chrome nor Edge, it installs C
 
 ### Configuration
 
-EVY works out of the box and never reads a `.env` file. To use another model, or an Ollama on another computer, press **Change the model** in the **Tools** panel. EVY checks your choice, then uses it without a restart. `EVY_MODEL` and `EVY_OLLAMA_URL` win over what you chose there: export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default.
+EVY works out of the box and never reads a `.env` file. To use another model, or an Ollama on another computer, press **Change the model** in the **Tools** panel. EVY checks your choice, then uses it without a restart. `EVY_MODEL` and `EVY_OLLAMA_URL` win over what you chose there: export the variable in your shell and start EVY from that shell. [`.env.example`](.env.example) lists every override and its default. While you develop, each part of EVY that asks a model can [use Claude](docs/dev_notes.md#using-claude-while-you-develop) in place of the local model.
 
 | System | Data directory |
 | --- | --- |

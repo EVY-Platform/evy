@@ -128,12 +128,13 @@ impl Core {
         let op = self.next_op();
         let adapter = self.adapter(to);
         let tx = self.tasks_tx.clone();
+        let model = self.config.settings.model().clone();
         let store = self.store.clone();
         let work = async move {
             // Before the current runtime is stopped for one that would refuse to start.
             let prepared = stopper.run(async {
                 adapter.check_settings()?;
-                prepare(&*adapter, preparation, &store, &tx, op).await
+                prepare(&*adapter, preparation, &model, &store, &tx, op).await
             });
             let result = (prepared.await).unwrap_or_else(|| Err(LaunchEnded(stopper.why()).into()));
             TaskMsg::SwitchPrepared { op, result }

@@ -114,6 +114,26 @@
     ]
   },
   {
+    "id": "claude",
+    "name": "Claude, which I chose in place of the local model",
+    "required": "claude_code_in_use",
+    "needs": [],
+    "quick": {
+      "limit": [
+        "checks.server_answer_ms"
+      ]
+    },
+    "full": {
+      "check": "claude",
+      "limit": [
+        "intent.timeout_ms"
+      ]
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
     "id": "classifier",
     "name": "the part that checks each step",
     "required": "always",

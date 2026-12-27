@@ -2,7 +2,7 @@
 //! the window looks the same before and after EVY has started, except that only an EVY that has
 //! started says where its model is.
 
-use evy_host::api::model::ModelStatus;
+use evy_host::api::HostSnapshot;
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -121,13 +121,18 @@ pub(crate) fn frame<C: IntoIterator<Item = Button>>(
         )
 }
 
-/// `model`: the one that replies, once EVY said which.
+/// `host`: what says who replies, once EVY told.
 pub(crate) fn empty_chat(
     settings: &DesktopSettings,
-    model: Option<&ModelStatus>,
+    host: Option<&HostSnapshot>,
 ) -> impl IntoElement + use<> {
-    let replies = model.map(|model| {
-        if model.local {
+    let replies = host.map(|host| {
+        let model = &host.model;
+        if let Some(other) = &host.runtime.other_model {
+            format!("Replies come from {}.", other.agents.model)
+        } else if let Some(claude) = &host.model_use.chat {
+            format!("Replies come from {claude} at Anthropic.")
+        } else if model.local {
             "Replies come from a model running on this computer.".to_owned()
         } else {
             format!("Replies come from the model at {}.", model.endpoint)

@@ -1,5 +1,7 @@
-//! The address and the model I am choosing: the list I asked for and the change that is on its way.
-//! [`super::pair`] does both.
+//! The model I am choosing: the list I asked for and the change that is on its way, to another address
+//! and model ([`super::pair`]) or of where one use gets its answers ([`super::source_change`]).
+
+use evy_contracts::answers::{Layer, Source};
 
 use super::turn_state::AbortOnDrop;
 use crate::config::ModelSettings;
@@ -13,20 +15,33 @@ pub(super) struct Choosing {
     pub(super) change: Option<Change>,
 }
 
-/// A pair I want used.
 pub(super) struct Change {
     pub(super) op: u64,
+    pub(super) of: ChangeOf,
     pub(super) stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangeOf {
+    /// The address and the model.
+    Pair,
+    /// Where one use gets its answers.
+    Source,
+}
+
+/// What I chose, once it works.
+pub(super) enum Works {
+    /// The model, as it is called.
+    Pair(Box<ModelSettings>),
+    Source(Layer, Source),
 }
 
 pub(super) enum Stage {
     Checking {
         _check: AbortOnDrop,
     },
-    /// It works, as `model` calls it. It is used as soon as no agent starts and no tool changes.
-    Checked {
-        model: Box<ModelSettings>,
-    },
+    /// It is used as soon as no agent starts and no tool changes.
+    Checked(Works),
 }
 
 /// What a task tells of the operation `op`. An error is in the words I read.
@@ -37,8 +52,10 @@ pub(super) enum PairMsg {
     },
     Checked {
         op: u64,
-        result: Result<Box<ModelSettings>, String>,
+        result: Result<Works, String>,
     },
+    /// What the check does now, when that takes long.
+    Step { op: u64, step: String },
 }
 
 impl Choosing {
@@ -49,12 +66,17 @@ impl Choosing {
             .filter(|change| change.op == op && matches!(change.stage, Stage::Checking { .. }))
     }
 
-    /// The model that works, for whoever uses it now: the change is over with that.
-    pub(super) fn take_checked(&mut self) -> Option<Box<ModelSettings>> {
-        let checked = |change: &mut Change| matches!(change.stage, Stage::Checked { .. });
+    /// What works, for whoever uses it now: the change is over with that.
+    pub(super) fn take_checked(&mut self) -> Option<Works> {
+        let checked = |change: &mut Change| matches!(change.stage, Stage::Checked(_));
         match self.change.take_if(checked)?.stage {
-            Stage::Checked { model } => Some(model),
+            Stage::Checked(works) => Some(works),
             Stage::Checking { .. } => None,
         }
+    }
+
+    /// The check of another pair goes on, or its use is waited for.
+    pub(super) fn changes_pair(&self) -> bool {
+        (self.change.as_ref()).is_some_and(|change| change.of == ChangeOf::Pair)
     }
 }

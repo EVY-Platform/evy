@@ -13,11 +13,12 @@ use evy_contracts::runtime_names::RuntimeKind;
 
 use super::intent::Failure;
 use super::intent::contract::INTENT;
-use super::intent::ollama::OllamaExtractor;
+use super::intent::reader::ModelReader;
 use crate::config::Settings;
 use crate::deps;
 use crate::deps::provider::Resolved;
 use crate::model::check::{ModelChecks, ModelTarget, no_answer};
+use crate::model::claude::{Claude, ClaudeFault};
 use crate::runtime::browser::{server_programs, server_tool};
 
 /// What a check is asked of: the part as it is there now.
@@ -32,6 +33,8 @@ pub enum Checked {
     EvysModel(ModelTarget),
     /// One only an agent uses.
     Model(ModelTarget),
+    /// The owner's Claude Code.
+    Claude,
     /// Where the programs of an agent were found, and those only its browser tools need. None of these
     /// without their server.
     Agent {
@@ -69,6 +72,7 @@ pub enum CheckFault {
     /// Its program is not where it was found.
     Gone(PathBuf),
     Model(ModelFailure),
+    Claude(ClaudeFault),
     /// An agent refused to open a session, with this error.
     Session(String),
     /// It did not end within its limit.
@@ -96,20 +100,22 @@ pub trait PartChecks: Send + Sync {
 pub struct HostChecks {
     settings: Settings,
     model: ModelChecks,
+    claude: Claude,
 }
 
 impl HostChecks {
-    pub fn new(settings: &Settings) -> HostChecks {
+    pub fn new(settings: &Settings, claude: Claude) -> HostChecks {
         HostChecks {
             settings: settings.clone(),
             model: ModelChecks::new(settings),
+            claude,
         }
     }
 
     /// The model reads a request in time, asked as it is for each message of mine.
     async fn reads(&self, target: &ModelTarget) -> Result<(), ModelFailure> {
         let ceiling = self.settings.model().timing().check_ceiling;
-        let reader = OllamaExtractor::for_check(&self.settings, target, ceiling);
+        let reader = ModelReader::for_check(&self.settings, target, &self.claude, ceiling);
         let ask = || async {
             let read = reader.run(&INTENT.check.message).await;
             read.map(drop)
@@ -178,6 +184,7 @@ impl PartChecks for HostChecks {
             Checked::EvysModel(target) | Checked::Model(target) => {
                 self.model.listed(target).await?;
             }
+            Checked::Claude => drop(self.claude.program()?),
         }
         Ok(Vec::new())
     }
@@ -193,6 +200,7 @@ impl PartChecks for HostChecks {
                 self.reads(target).await?;
             }
             Checked::Model(target) => self.model.answers(target).await?,
+            Checked::Claude => self.claude.answers().await?,
             Checked::Agent { programs, .. } => there(programs).await?,
         }
         Ok(())
@@ -205,10 +213,13 @@ impl PartChecks for HostChecks {
 
 /// What [`EngineParts::new`](super::EngineParts::new) starts with, so that an engine nobody gave its
 /// checks never says a part works.
+#[cfg(feature = "test-support")]
 pub(super) struct NoChecks;
 
+#[cfg(feature = "test-support")]
 const NO_CHECKS: &str = "no check";
 
+#[cfg(feature = "test-support")]
 #[async_trait]
 impl PartChecks for NoChecks {
     async fn look(&self, of: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
@@ -230,6 +241,12 @@ impl From<ModelFailure> for CheckFault {
     }
 }
 
+impl From<ClaudeFault> for CheckFault {
+    fn from(fault: ClaudeFault) -> CheckFault {
+        CheckFault::Claude(fault)
+    }
+}
+
 impl CheckFault {
     /// What to tell me, after the part's name.
     pub fn reason(&self) -> String {
@@ -240,8 +257,18 @@ impl CheckFault {
             }
             CheckFault::Model(failure) => failure.text(),
             CheckFault::Session(error) => fill(&texts.session, &[("error", error)]),
-            CheckFault::Late => texts.late.clone(),
+            CheckFault::Late | CheckFault::Claude(ClaudeFault::Late) => texts.late.clone(),
             CheckFault::Broke(error) => fill(&texts.broke, &[("error", error)]),
+            CheckFault::Claude(ClaudeFault::NoProgram { program }) => {
+                fill(&texts.no_claude, &[("program", program)])
+            }
+            CheckFault::Claude(ClaudeFault::Refused(error)) => fill(
+                &texts.claude_refused,
+                &[("error", error.trim_end_matches('.'))],
+            ),
+            CheckFault::Claude(ClaudeFault::WrongAnswer | ClaudeFault::TooLong) => {
+                texts.wrong_answer.clone()
+            }
         }
     }
 }
@@ -264,6 +291,7 @@ mod tests {
     use super::*;
     use crate::config::defaults::MODEL;
     use crate::config::operational::Operational;
+    use crate::deps::environment::HostEnvironment;
     use crate::engine::intent::Candidates;
 
     const HAS: &str = "small";
@@ -275,6 +303,12 @@ mod tests {
         answers: Mutex<[Value; 2]>,
         /// The readings wait for this.
         gate: Option<Notify>,
+    }
+
+    fn checks_of(settings: &Settings) -> HostChecks {
+        let nobody = HostEnvironment::from_vars([]);
+        let claude = Claude::new(settings, PathBuf::new(), nobody);
+        HostChecks::new(settings, claude)
     }
 
     fn context() -> u64 {
@@ -334,7 +368,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_and_a_check_ask_the_server_what_their_part_needs() {
         let (server, settings, target) = serve(None, |_| {}).await;
-        let checks = HostChecks::new(&settings);
+        let checks = checks_of(&settings);
         let paths = &OLLAMA.paths;
         let warm = format!("{}{}", MODEL.runtime_api_path, paths.completions);
         let its_server = Checked::Server {
@@ -359,7 +393,7 @@ mod tests {
     #[tokio::test]
     async fn ready_means_both_questions_were_answered_in_time() {
         let (server, settings, target) = serve(None, |_| {}).await;
-        let checks = HostChecks::new(&settings);
+        let checks = checks_of(&settings);
         let model = Checked::EvysModel(target);
         checks.check(&model).await.unwrap();
         for (at, to) in [(1, ModelQuestion::Request), (0, ModelQuestion::Plain)] {
@@ -375,7 +409,7 @@ mod tests {
         let limit = TIMING.poll();
         let gate = Some(Notify::new());
         let (server, settings, target) = serve(gate, |o| o.timing.intent.timeout = limit).await;
-        let checks = HostChecks::new(&settings);
+        let checks = checks_of(&settings);
         let model = Checked::EvysModel(target);
         let chats = || {
             let asked = server.asked.lock().unwrap();
@@ -440,7 +474,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let [one, two] = ["one", "two"].map(|name| folder.path().join(name));
         std::fs::write(&one, "").unwrap();
-        let checks = HostChecks::new(&Settings::defaults());
+        let checks = checks_of(&Settings::defaults());
         let agent = |programs: &[&PathBuf]| Checked::Agent {
             programs: programs.iter().map(|program| (*program).clone()).collect(),
             browser: Vec::new(),

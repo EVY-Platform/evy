@@ -14,11 +14,13 @@ use tokio::sync::oneshot;
 use tokio::sync::{mpsc, watch};
 
 use super::browser_state::browser_need;
-use super::checks::{HostChecks, NoChecks, PartChecks};
+#[cfg(feature = "test-support")]
+use super::checks::NoChecks;
+use super::checks::{HostChecks, PartChecks};
 use super::clock::Clock;
 use super::fixes_state::{FixHandler, Need};
 use super::history::Gate;
-use super::intent::ollama::OllamaExtractor;
+use super::intent::reader::ModelReader;
 use super::intent::steer::SteerReader;
 use super::intent::{IntentExtractor, PageNamer};
 use crate::api::PeerStatus;
@@ -29,6 +31,7 @@ use crate::deps;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::manager::ToolManager;
 use crate::host_rank::HostRank;
+use crate::model::claude::Claude;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 use crate::runtime::browser::OwnersBrowsers;
@@ -124,7 +127,7 @@ impl EngineParts {
         sync: SyncConfig,
     ) -> Self {
         let local = LocalClients::of(Arc::new(super::scripts::Unanswered));
-        Self::with_local_model(adapters, model, sync, local)
+        Self::with_local_model(adapters, model, sync, local, Arc::new(NoChecks))
     }
 
     fn with_local_model(
@@ -132,13 +135,14 @@ impl EngineParts {
         model: Arc<dyn ModelManager>,
         sync: SyncConfig,
         local: LocalClients,
+        checks: Arc<dyn PartChecks>,
     ) -> Self {
         EngineParts {
             adapters,
             model,
             sync,
             tools: None,
-            checks: Arc::new(NoChecks),
+            checks,
             hooks: EngineHooks::default(),
             clock: Clock::system(),
             intent: local.intent,
@@ -198,21 +202,25 @@ impl EngineParts {
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         let model = OllamaManager::for_host(config, owner, store.clone())?;
         let sync = SyncConfig::from_host_config(config);
-        // The one place the intent extractor, the page namer and the steer reader are chosen: the
-        // agent's model on the Ollama on this machine only. Extraction runs once per interactive
-        // turn that uses a native tool, and again after each message that joins the turn; naming
-        // once per site a browser step opens; both once more after a failure. The steer reader runs
-        // once per message sent during a task.
-        let clients: MakeClients =
-            Arc::new(|settings| LocalClients::of(Arc::new(OllamaExtractor::new(settings))));
+        // The one place the intent extractor, the page namer and the steer reader are chosen: one
+        // reader, which asks the model of each layer. Extraction runs once per interactive turn that
+        // uses a native tool, and again after each message that joins the turn; naming once per site a
+        // browser step opens; both once more after a failure. The steer reader runs once per message
+        // sent during a task.
+        let (folder, theirs) = (config.data_dir.clone(), owner.clone());
+        let claude = Claude::new(&config.settings, config.data_dir.clone(), owner.clone());
+        let clients: MakeClients = Arc::new(move |settings| {
+            let claude = Claude::new(settings, folder.clone(), theirs.clone());
+            LocalClients::of(Arc::new(ModelReader::new(settings, claude)))
+        });
         let local = clients(&config.settings);
-        let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
+        let checks = Arc::new(HostChecks::new(&config.settings, claude));
+        let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local, checks);
         parts.clients = Some(clients);
         if config.browser == BrowserTarget::Owners {
             let browsers = OwnersBrowsers::new(config, owner)?;
             parts.hooks.needs.push(browser_need(browsers));
         }
-        parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
 }

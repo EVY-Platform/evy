@@ -10,6 +10,8 @@
 //! To stop a turn, send `session/cancel` and wait for `stopReason: "cancelled"` before closing
 //! stdin: closing it mid-turn leaves an unanswered user message in Pi's file.
 
+mod bridge;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
@@ -22,6 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
+use crate::config::claude::CLAUDE;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
@@ -39,9 +42,10 @@ use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::profile_files::{FileRules, Format, ProfileFile, ProfileSet, read_tree};
 use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
-    HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
-    pi_session, profiles, valid_session_id,
+    HistoryTurn, ProgramsChanged, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime,
+    native_tools, pi_session, profiles, valid_session_id,
 };
+use bridge::Bridge;
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.json");
 
@@ -162,7 +166,7 @@ impl PiAdapter {
 
     /// pi-acp's command and environment; `launch` is `None` only to describe it.
     ///
-    /// The environment is the allow-list plus that of
+    /// The environment is the allow-list, what leads Claude Code to its login when I chose Claude, and that of
     /// `config/runtimes/pi/launch.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
     /// `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it. `HOME` is `<pi-home>`, where pi-acp keeps its
     /// session map (`$HOME/.pi/pi-acp/`). `NPM_CONFIG_OFFLINE` and `NODE_ENV` are for pi-acp only:
@@ -196,7 +200,9 @@ impl PiAdapter {
         let set: Vec<(String, String)> = (LAUNCH.env.iter())
             .map(|(name, value)| (name.clone(), fill(value, &values)))
             .collect();
-        let mut env = self.programs.owner().child(&[], &path, &set)?;
+        let claude = profiles::chats_with_claude(&self.model());
+        let pass: &[String] = if claude { &CLAUDE.pi.pass } else { &[] };
+        let mut env = self.programs.owner().child(pass, &path, &set)?;
         env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
         env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         Ok(LaunchSpec {
@@ -232,6 +238,17 @@ impl PiAdapter {
         self.layout
             .runtime_dir(RuntimeKind::Pi)
             .join(&LAUNCH.data_home)
+    }
+
+    /// What Pi chats with Claude through, when I chose Claude for the chat.
+    fn bridge(&self) -> Option<Bridge> {
+        self.bridge_for(&self.model())
+    }
+
+    /// What Pi chats with `model` through.
+    fn bridge_for(&self, model: &ModelSettings) -> Option<Bridge> {
+        let folder = self.layout.runtime_dir(RuntimeKind::Pi);
+        profiles::chats_with_claude(model).then(|| Bridge::in_folder(&folder))
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -311,19 +328,27 @@ impl PiAdapter {
         let mut written = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let agent = self.agent_dir();
         create_folder(&self.workspace())?;
-        let hook = native_tools::write_pi_hook(&self.layout)?;
-        let profile = profiles::render_pi(&self.model(), tools, launch, &hook, command_prefix)?;
+        let bridge = self.bridge();
+        let extensions: Vec<PathBuf> = (bridge.iter().map(Bridge::extension))
+            .chain([native_tools::write_pi_hook(&self.layout)?])
+            .collect();
+        let profile =
+            profiles::render_pi(&self.model(), tools, launch, &extensions, command_prefix)?;
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let file = |name: &str, rules, evys| ProfileFile {
             path: agent.join(name),
             rules,
             evys,
         };
+        let bridge_settings = bridge.map(|_| {
+            let settings = profiles::PI_CLAUDE_BRIDGE_JSON.to_owned();
+            file(&CLAUDE.pi.bridge.settings, &rules.claude_bridge, settings)
+        });
         // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile.
         let set = ProfileSet {
             agent: RuntimeKind::Pi.display_name(),
-            files: vec![
+            files: [
                 file(&names.models, &rules.models, profile.models_json),
                 file(&names.settings, &rules.settings, profile.settings_json),
                 file(&names.mcp, &rules.mcp, profile.mcp_json),
@@ -332,9 +357,12 @@ impl PiAdapter {
                     &rules.system_prompt,
                     profile.system_md.to_owned(),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(bridge_settings)
+            .collect(),
         };
-        let model = settle(&set)?;
+        let model = settle(&self.model(), &set)?;
         // Only in a folder the set accepted: one that is a link may lead to the owner's own profile.
         let sessions = agent.join(&PI_SESSION.layout.sessions_dir);
         create_folder(&sessions.join(&LAUNCH.import_dir))?;
@@ -364,12 +392,6 @@ impl PiAdapter {
 
 fn create_folder(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
-}
-
-/// Settles a set whose first two files are `models.json` and `settings.json`.
-fn settle(set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
-    let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
-    set.settle(|trees| profiles::check_pi_profile((models, &trees[0]), (settings, &trees[1])))
 }
 
 fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
@@ -403,6 +425,16 @@ fn header_id(path: &Path) -> Option<String> {
     (v["type"] == PI_SESSION.entry_types.header.as_str())
         .then(|| v["id"].as_str().map(str::to_owned))
         .flatten()
+}
+
+/// Writes the files of `set`, of which the first is `models.json` and the second `settings.json`, for
+/// an agent that is to chat with `model`.
+fn settle(model: &ModelSettings, set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
+    let claude = profiles::chats_with_claude(model);
+    let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
+    set.settle(|trees| {
+        profiles::check_pi_profile(claude, (models, &trees[0]), (settings, &trees[1]))
+    })
 }
 
 #[async_trait]
@@ -443,6 +475,9 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.ensure(progress).await?;
         self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.ensure(progress).await?;
+        if let Some(bridge) = self.bridge() {
+            (bridge.ensure(programs.folder(NODE)?, &self.programs, progress)).await?;
+        }
         progress.report("writing Pi settings…");
         self.write_config(&groups, Some(&ToolEndpoint::unissued()), None)
             .map(drop)
@@ -457,7 +492,9 @@ impl RuntimeAdapter for PiAdapter {
         let [models, settings] =
             [&names.models, &names.settings].map(|name| self.agent_dir().join(name));
         let trees = read_tree(&models, Format::Json)?.zip(read_tree(&settings, Format::Json)?);
-        let model = trees.map(|(m, s)| profiles::check_pi_profile((&models, &m), (&settings, &s)));
+        let claude = profiles::chats_with_claude(&self.model());
+        let model =
+            trees.map(|(m, s)| profiles::check_pi_profile(claude, (&models, &m), (&settings, &s)));
         Ok(model.transpose()?.map(|model| model.binding))
     }
 
@@ -482,7 +519,16 @@ impl RuntimeAdapter for PiAdapter {
         if !set.files.iter().any(|file| file.path.exists()) {
             return Ok(Box::new(|| Ok(())));
         }
-        set.undoable(|| settle(&set).map(drop))
+        set.undoable(|| settle(model, &set).map(drop))
+    }
+
+    /// It reaches Claude through the bridge, on the login of Claude Code, which has a check of its own.
+    async fn ensure_reach(&self, model: &ModelSettings, progress: &ProgressSink) -> Result<()> {
+        let Some(bridge) = self.bridge_for(model) else {
+            return Ok(());
+        };
+        let programs = self.programs.ensure(progress).await?;
+        (bridge.ensure(programs.folder(NODE)?, &self.programs, progress)).await
     }
 
     fn install_holds(&self) -> InstallHolds {
@@ -509,6 +555,9 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.for_start().await?;
         let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start().await?;
+        if let Some(bridge) = self.bridge() {
+            ensure!(bridge.is_installed()?, ProgramsChanged);
+        }
         // `prepare` has no command prefix, and the owner may have edited the profile since.
         let launch = self.launch_from(&programs, &endpoints, &groups)?;
         log.info(

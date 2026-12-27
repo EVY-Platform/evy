@@ -47,6 +47,7 @@
             "-builtin:codemode",
             "-builtin:tool-search",
             "!extensions/**",
+            "*/claude-bridge/node_modules/pi-claude-bridge",
             "*/hooks/evy-hook.ts"
           ]
         },
@@ -83,6 +84,25 @@
             "evy-schedule",
             "chrome-devtools"
           ]
+        }
+      ],
+      "required": []
+    },
+    "claude_bridge": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "provider.userSettings",
+          "launches": "all"
+        },
+        {
+          "path": "provider.disableAllHooks",
+          "launches": "all"
+        },
+        {
+          "path": "provider.systemPromptPreset",
+          "launches": "all"
         }
       ],
       "required": []
@@ -157,15 +177,19 @@
         },
         {
           "path": "model.base_url",
-          "launches": "all"
+          "launches": "some"
         },
         {
           "path": "model.context_length",
-          "launches": "all"
+          "launches": "some"
         },
         {
           "path": "model.ollama_num_ctx",
-          "launches": "all"
+          "launches": "some"
+        },
+        {
+          "path": "auth.adopt_external_logins",
+          "launches": "some"
         }
       ]
     },

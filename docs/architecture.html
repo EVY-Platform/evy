@@ -388,8 +388,9 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/audit.rs"><code>engine/audit.rs</code></a></td><td>The rows of the permission history: who decided and why.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent.rs"><code>engine/intent.rs</code></a></td><td>Owner intent candidates and their checks.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/contract.rs"><code>engine/intent/contract.rs</code></a></td><td>The prompts, reply schemas and limits of the two local-model questions.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/intent/reader.rs"><code>engine/intent/reader.rs</code></a></td><td>The host's three questions, asked of the model chosen for each.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/coverage.rs"><code>engine/intent/coverage.rs</code></a></td><td>Matches the owner's request with an operation's verified facts.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama intent extractor.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama's answers to those questions.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/steer.rs"><code>engine/intent/steer.rs</code></a></td><td>Whether a message I send during a task is about that task.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/benchmark.rs"><code>engine/intent/benchmark.rs</code></a></td><td>The entry point of the <a href="#intent-benchmark">intent benchmark</a>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>How the CatBoost classifier scores an operation, and the check of the golden vectors.</td></tr>
@@ -420,6 +421,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/acp/handshake.rs"><code>acp/handshake.rs</code></a></td><td><code>initialize</code>, and whether EVY can speak with the agent. <a href="../crates/evy-host/src/acp/error.rs"><code>error.rs</code></a> has the errors an agent answers with.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/steering.rs"><code>acp/steering.rs</code></a></td><td>Steering the turn in hand by <code>_session/steering</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama startup, model downloads and status.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/model/claude.rs"><code>model/claude.rs</code></a></td><td>One question to the owner's Claude Code, in a development build.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model/install.rs"><code>model/install.rs</code></a></td><td>The program to start when no server answers, and what the host remembers of it.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model/check.rs"><code>model/check.rs</code></a></td><td>Whether a model server answers and whether a model on it works, for any address and model.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model/copy.rs"><code>model/copy.rs</code></a></td><td>EVY's own copy of the model.</td></tr>
@@ -435,6 +437,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings, renders <code>.env.example</code> and defines <code>HostConfig</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/data_dir.rs"><code>config/data_dir.rs</code></a></td><td>The data folder: its paths, the single-process lock and the host key.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/claude.rs"><code>config/claude.rs</code></a></td><td>Which layers ask Claude in place of the local model.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/environment.rs"><code>config/environment.rs</code></a></td><td>Captures permitted variables and parses their values.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and derives the runtime model URL and the loopback tool URLs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations and retry delays.</td></tr>
@@ -468,6 +471,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/runtime/marks.rs"><code>runtime/marks.rs</code></a></td><td>Marks the processes a runtime's commands start, so a stop can end what they leave running.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Checks the settings each runtime depends on, renders a new agent profile and reads from an existing one which model the agent runs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/pi.rs"><code>runtime/pi.rs</code></a></td><td>Pi process, agent files and session management.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/pi/bridge.rs"><code>runtime/pi/bridge.rs</code></a></td><td>Installs the extension through which Pi chats with Claude, in a development build.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/pi_session.rs"><code>runtime/pi_session.rs</code></a></td><td>Pi session history in JSON Lines format.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td><td>Hermes gateway and ACP process.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/hermes/import.rs"><code>runtime/hermes/import.rs</code></a></td><td>One history import: the staged chat and the run of Hermes' Python over it.</td></tr>
@@ -520,6 +524,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../runtimes/hermes/import_session.py"><code>runtimes/hermes/import_session.py</code></a></td><td>Imports a chat into Hermes' session store with Hermes' own Python.</td></tr>
         <tr><td><a href="../runtimes/pi/evy-hook.ts"><code>runtimes/pi/evy-hook.ts</code></a></td><td>Pi's hook: an extension that sends <code>attach</code>, <code>check</code> and <code>report</code> and obeys the answer.</td></tr>
         <tr><td><a href="../runtimes/pi/start-pi.sh"><code>runtimes/pi/start-pi.sh</code></a></td><td>What pi-acp runs as Pi: gives Pi the owner's <code>HOME</code> and <code>PATH</code> and starts it on the Node.js EVY checked (<a href="../runtimes/pi/node-for-pi.sh"><code>node-for-pi.sh</code></a>, <a href="upstream/pi-launcher-prefers-its-own-node.md">why</a>).</td></tr>
+        <tr><td><a href="../runtimes/pi/claude-bridge/package-lock.json"><code>runtimes/pi/claude-bridge/</code></a></td><td>The packages of <code>pi-claude-bridge</code>, the extension through which Pi chats with <a href="dev_notes.md#using-claude-while-you-develop">Claude</a>, each at its version.</td></tr>
         <tr><td><a href="../runtimes/hermes/evy/__init__.py"><code>runtimes/hermes/evy/</code></a></td><td>Hermes' hook: a plugin that does the same from <code>on_session_open</code>, <code>pre_tool_call</code> and <code>post_tool_call</code>.</td></tr>
         <tr><td><a href="../scripts/dev-two-hosts.sh"><code>scripts/dev-two-hosts.sh</code></a></td><td>Launches two hosts with separate data folders and mutual peer addresses.</td></tr>
       </tbody>
@@ -536,6 +541,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <tbody>
         <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>The runtime of a new host (<code>default_runtime</code>), native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder, its program and its limits).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), the prefix of <a href="#model">EVY's own copy</a>, reasoning effort, context sizes, the plain question of the model's check, and the arguments and the address variable <code>ollama serve</code> starts with.</td></tr>
+        <tr><td><a href="../config/claude.json"><code>config/claude.json</code></a></td><td>The Claude model, and how Pi, Hermes and Claude Code are given it and its login. For <a href="dev_notes.md#using-claude-while-you-develop">development builds</a> only.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, the texts of the Tools panel, formatting, worker threads and shutdown limits.</td></tr>
@@ -563,7 +569,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_attempts</code></td><td>Tracks each host’s attempt by occurrence and version, so restart can find unfinished local dispatches.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_results</code>, <code>visible_turns</code></td><td>Maps completed turn IDs to occurrences. Chat reads and session history use the view to hide competing replies after sync.</td><td>Derived</td></tr>
-        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code> (the agent I chose), <code>standing_in</code> (the agent EVY uses while that one does not work, and why), <code>model_pair</code> (the address and model I chose), <code>model_copies</code> and <code>model_downloads</code> (the name and digest of each model EVY made or downloaded), <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
+        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code> (the agent I chose), <code>standing_in</code> (the agent EVY uses while that one does not work, and why), <code>model_pair</code> (the address and model I chose), <code>model_copies</code> and <code>model_downloads</code> (the name and digest of each model EVY made or downloaded), <code>name</code>, one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>) and what each runtime's profile was last given to chat with (<code>chat_model.pi</code> and <code>chat_model.hermes</code>, development builds).</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
         <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
         <tr><td class="k"><code>task_operations</code></td><td>What each task that has not ended asked to do, in order: the operation, its tool, a digest of the call, whether it only reads, my answer when it may have happened, and for EVY's own tools what they answered. The rows are removed with the task's waiting messages.</td><td>No</td></tr>
@@ -595,6 +601,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 ├── local.json                 which stores were made, drafts, saved stops and my other computers
 ├── evy.db                     SQLite, WAL, synchronous=FULL
 ├── sync.addr                  the sync socket addresses this host bound
+├── models.json                what answers the chat, the permissions and the steering, as chosen in the Tools panel (development builds)
 ├── logs/host.log              host log (the debug panel keeps the last 500 lines)
 ├── logs/ollama.log            output of an ollama serve this host started
 ├── logs/hermes-gateway.log    output of the Hermes gateway
@@ -609,6 +616,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     ├── pi/home/               pi-acp's HOME; Pi's settings and sessions in agent/
     ├── pi/workspace/          pi-acp's working folder and every session's cwd
     ├── pi/start-pi.sh         starts Pi for pi-acp with the owner's HOME and PATH
+    ├── pi/claude-bridge/      the extension through which Pi chats with Claude (development builds)
     ├── pi/node-for-pi/        the Node.js that Pi's own launcher finds: runs the one EVY checked
     ├── pi/process.json        the running pi-acp, for cleanup after a crash
     ├── hermes/data/           HERMES_HOME, profile at profiles/evy/ with EVY's hook in plugins/evy/
@@ -1285,6 +1293,7 @@ sequenceDiagram
 <section id="model">
   <h2>Model and Ollama</h2>
   <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use EVY's copy of <code>qwen3.5:9b-mlx</code> (<code>qwen3.5:9b</code> on Linux) with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both, and so does a choice in the app: <a href="../crates/evy-host/src/engine/pair.rs"><code>engine/pair.rs</code></a> lists the models at an address, runs the full check on what I choose, writes both profiles, saves the pair as <code>model_pair</code> and moves the model manager, the three clients, the fixes and the agent to it without a restart. A variable wins over the saved pair.</p>
+  <p>A development build can <a href="dev_notes.md#using-claude-while-you-develop">use Claude</a> for the chat, the permissions and the steering, each by itself. The host asks its own questions through one <code>Provider</code>, whatever answers them: <a href="../crates/evy-host/src/engine/intent/provider.rs"><code>engine/intent/provider.rs</code></a> says which one each use has. The chat goes through Pi or Hermes, and their profiles name the model. <a href="../crates/evy-host/src/engine/source_change.rs"><code>engine/source_change.rs</code></a> makes sure that the source I choose in the app works, saves it in <code>models.json</code> and moves the clients or the agent to it without a restart of EVY.</p>
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>
@@ -1399,7 +1408,7 @@ stateDiagram-v2
         <tr><td>Shared decision time · total <code>check</code> wait · attach wait</td><td class="n">2 min · 125 s · 10 s</td><td><a href="../crates/evy-host/src/engine/approval.rs"><code>engine/approval.rs</code></a>, <a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td></tr>
         <tr><td>Questions waiting for me at once · requests of a runtime that wait for EVY · permission request size</td><td class="n">1 · 16 · 1 MiB</td><td><a href="../crates/evy-host/src/engine/approval.rs"><code>engine/approval.rs</code></a>, <a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a>, <a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td></tr>
         <tr><td>Permission history shown · audit rows kept</td><td class="n">200 · 10,000</td><td><a href="../crates/evy-host/src/engine/operations.rs"><code>engine/operations.rs</code></a></td></tr>
-        <tr><td>Intent extraction · request · response</td><td class="n">30 s · 32 KiB · 8 KiB</td><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td></tr>
+        <tr><td>Intent extraction · request · response</td><td class="n">30 s · 32 KiB · 8 KiB</td><td><a href="../crates/evy-host/src/engine/intent/reader.rs"><code>engine/intent/reader.rs</code></a></td></tr>
         <tr><td>Recorded tool calls per turn · each input or output</td><td class="n">32 · 32 KiB</td><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a>, <a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td></tr>
         <tr><td>Sync dial attempt · backoff</td><td class="n">2 s · 250 ms to 5 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>
         <tr><td>Sync handshake · grace per shutdown step</td><td class="n">10 s · 3 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>

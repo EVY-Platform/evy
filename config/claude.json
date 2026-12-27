@@ -1,0 +1,56 @@
+{
+  "model": "claude-sonnet-5-6",
+  "pi": {
+    "provider": "claude-bridge",
+    "api": "claude-bridge",
+    "pass": ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
+    "bridge": {
+      "folder": "claude-bridge",
+      "extension": "node_modules/pi-claude-bridge",
+      "settings": "claude-bridge.json",
+      "install": ["{node_bin}/npm", "ci", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"],
+      "env": {
+        "npm_config_cache": "{cache}",
+        "npm_config_userconfig": "{folder}/npmrc",
+        "npm_config_globalconfig": "{folder}/npmrc-global",
+        "npm_config_update_notifier": "false"
+      },
+      "cache": "npm-cache",
+      "record": "installed.sha256",
+      "step": "installing what Pi reaches Claude through…",
+      "failure": "pi-claude-bridge, through which Pi reaches Claude, could not be installed"
+    }
+  },
+  "hermes": {
+    "provider": "anthropic",
+    "status": ["-p", "{profile}", "auth", "status", "{provider}"],
+    "signed_in": "{provider}: logged in",
+    "sign_in": "HERMES_HOME={data} {hermes} -p {profile} auth add {provider} --type oauth"
+  },
+  "code": {
+    "program": "claude",
+    "args": [
+      "--print",
+      "--model", "{model}",
+      "--system-prompt", "{system}",
+      "--json-schema", "{schema}",
+      "--output-format", "json",
+      "--tools", "",
+      "--strict-mcp-config",
+      "--setting-sources", "",
+      "--disable-slash-commands",
+      "--no-session-persistence"
+    ],
+    "pass": ["HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
+    "max_output_bytes": 262144,
+    "plain": {
+      "system": "Answer the question in as few words as you can.",
+      "schema": {
+        "type": "object",
+        "properties": { "answer": { "type": "string" } },
+        "required": ["answer"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

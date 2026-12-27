@@ -9,6 +9,7 @@
 
 pub(crate) mod answers;
 pub mod check;
+pub mod claude;
 pub(crate) mod copy;
 mod install;
 mod manager;

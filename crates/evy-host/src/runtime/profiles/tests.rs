@@ -33,7 +33,9 @@ struct NativeCase {
 #[derive(serde::Deserialize)]
 struct Fixture {
     /// Where the Pi profiles load EVY's hook from.
-    hook: std::path::PathBuf,
+    hook: PathBuf,
+    /// Where one that chats with Claude loads that from.
+    bridge: PathBuf,
     native_tools: NativeCase,
     overridden: Overridden,
     punctuated_models: Vec<String>,
@@ -65,6 +67,14 @@ fn other_model() -> Settings {
     )]))
 }
 
+fn chats_with_claude() -> Settings {
+    let name = environment::name(EnvTarget::ChatModel);
+    settings(&std::collections::BTreeMap::from([(
+        name.to_owned(),
+        "claude".to_owned(),
+    )]))
+}
+
 fn parse_yaml(text: &str) -> Value {
     serde_saphyr::from_str(text).unwrap()
 }
@@ -89,7 +99,7 @@ fn plain_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiPro
         model,
         tools,
         &launch(&[ToolGroup::Browser]),
-        &fixture().hook,
+        &[fixture().hook],
         None,
     )
 }
@@ -237,7 +247,14 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
     assert_eq!(entry["tools"], json!({"include": server.tools}));
     assert!(hermes["mcp_servers"][tools.server_name()].is_object());
 
-    let pi = render_pi(settings.model(), Some(&tools), &on, &hook, None).unwrap();
+    let pi = render_pi(
+        settings.model(),
+        Some(&tools),
+        &on,
+        std::slice::from_ref(&hook),
+        None,
+    )
+    .unwrap();
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let entry = &mcp["mcpServers"][&server.name];
     assert_eq!(entry["command"], json!(server.command));
@@ -255,7 +272,14 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
         }),
         ..on
     };
-    let pi = render_pi(settings.model(), Some(&tools), &off, &hook, None).unwrap();
+    let pi = render_pi(
+        settings.model(),
+        Some(&tools),
+        &off,
+        std::slice::from_ref(&hook),
+        None,
+    )
+    .unwrap();
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), &off, &timing).unwrap());
     for servers in [&mcp["mcpServers"], &hermes["mcp_servers"]] {
@@ -277,7 +301,14 @@ fn every_profile_loads_the_hook_and_the_groups_turn_on_the_tools() {
     let timing = settings.tools();
     let on = launch(&[ToolGroup::Files, ToolGroup::Browser]);
     for launch in [&launch(&[ToolGroup::Browser]), &on] {
-        let pi = render_pi(settings.model(), Some(&tools), launch, &f.hook, None).unwrap();
+        let pi = render_pi(
+            settings.model(),
+            Some(&tools),
+            launch,
+            std::slice::from_ref(&f.hook),
+            None,
+        )
+        .unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         let extensions = pi_settings["extensions"].as_array().unwrap();
         assert_eq!(extensions.last().unwrap(), &json!(f.hook.to_str().unwrap()));
@@ -299,7 +330,14 @@ fn every_profile_loads_the_hook_and_the_groups_turn_on_the_tools() {
         );
         assert_eq!(hermes[&native_tools::hermes().allowlist_key], json!([]));
     }
-    let pi = render_pi(settings.model(), Some(&tools), &on, &f.hook, None).unwrap();
+    let pi = render_pi(
+        settings.model(),
+        Some(&tools),
+        &on,
+        std::slice::from_ref(&f.hook),
+        None,
+    )
+    .unwrap();
     let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
     assert_eq!(pi_settings["defaultTools"], f.native_tools.pi_default_tools);
     let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), &on, &timing).unwrap());
@@ -369,7 +407,8 @@ fn a_pi_profile_whose_model_is_missing_or_too_small_is_refused() {
     let settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
     let paths = ["/agent/models.json", "/agent/settings.json"].map(Path::new);
     let check = |models: &Value, settings: &Value| {
-        check_pi_profile((paths[0], models), (paths[1], settings)).map_err(|e| format!("{e:#}"))
+        check_pi_profile(false, (paths[0], models), (paths[1], settings))
+            .map_err(|e| format!("{e:#}"))
     };
     check(&models, &settings).unwrap();
 
@@ -436,7 +475,7 @@ fn a_new_profile_names_the_model_of_the_settings() {
         let model = settings.model();
         let path = Path::new("file");
         let (models, own) = (pi_models(model), pi_settings(model));
-        let pi = check_pi_profile((path, &models), (path, &own)).unwrap();
+        let pi = check_pi_profile(false, (path, &models), (path, &own)).unwrap();
         assert_eq!(pi.binding, binding(RuntimeKind::Pi, model));
         let provider = &models["providers"][&TEMPLATES.pi_provider];
         assert_eq!(json!(pi.api), provider["api"]);
@@ -526,18 +565,27 @@ fn rendered(
     tools: Option<&ToolEndpoint>,
     groups: &[ToolGroup],
     prefix: Option<&str>,
-) -> [(&'static FileRules, Value); 4] {
+) -> [(&'static FileRules, Value); 5] {
     let settings = Settings::defaults();
+    let claude = chats_with_claude();
     let launch = launch(groups);
-    let pi = render_pi(settings.model(), tools, &launch, &fixture().hook, prefix).unwrap();
-    let hermes = render_hermes(settings.model(), tools, &launch, &settings.tools()).unwrap();
+    let extensions = [fixture().bridge, fixture().hook];
+    let pi = render_pi(claude.model(), tools, &launch, &extensions, prefix).unwrap();
+    let hermes = |settings: &Settings| {
+        let config = render_hermes(settings.model(), tools, &launch, &settings.tools());
+        parse_yaml(&config.unwrap())
+    };
+    let mut fullest = hermes(&settings);
+    // Only a Hermes that chats with Claude has it, and that one names no address.
+    fullest["auth"] = hermes(&claude)["auth"].clone();
     let json = |text: &str| serde_json::from_str(text).unwrap();
     let rules = &*PROFILE_RULES;
     [
         (&rules.pi.models, json(&pi.models_json)),
         (&rules.pi.settings, json(&pi.settings_json)),
         (&rules.pi.mcp, json(&pi.mcp_json)),
-        (&rules.hermes.config, parse_yaml(&hermes)),
+        (&rules.pi.claude_bridge, json(PI_CLAUDE_BRIDGE_JSON)),
+        (&rules.hermes.config, fullest),
     ]
 }
 
@@ -547,7 +595,6 @@ const EVERY_GROUP: [ToolGroup; 3] = [ToolGroup::Files, ToolGroup::Shell, ToolGro
 /// lists and servers are exactly theirs.
 #[test]
 fn every_rule_path_is_one_a_render_can_produce() {
-    let hook = fixture().hook;
     let tools = ToolEndpoint::fixture();
     let sorted = |mut names: Vec<String>| {
         names.sort();
@@ -570,19 +617,22 @@ fn every_rule_path_is_one_a_render_can_produce() {
                 Owns::Entries(owned) => {
                     let list = value.as_array().unwrap().iter();
                     let list = list.map(|entry| entry.as_str().unwrap().to_owned());
-                    (owned, list.collect())
+                    (owned, list.collect::<Vec<_>>())
                 }
                 Owns::Names(owned) => {
                     let names = value.as_object().unwrap().keys();
                     (owned, names.cloned().collect())
                 }
             };
-            // The hook's folder is this computer's.
-            let owned = owned.iter().map(|entry| match entry.strip_prefix('*') {
-                Some(end) if hook.to_str().unwrap().ends_with(end) => hook.display().to_string(),
-                _ => entry.clone(),
-            });
-            assert_eq!(sorted(there), sorted(owned.collect()), "{path:?}");
+            // The folder of an extension is this computer's.
+            let owned: Vec<String> = (owned.iter())
+                .map(|entry| match entry.strip_prefix('*') {
+                    Some(end) => there.iter().find(|name| name.ends_with(end)),
+                    None => Some(entry),
+                })
+                .map(|entry| entry.unwrap().clone())
+                .collect();
+            assert_eq!(sorted(there), sorted(owned), "{path:?}");
         }
     }
 }
@@ -607,6 +657,11 @@ fn the_managed_paths_cover_what_the_hook_relies_on() {
         &["/extensions", "/defaultTools", "/shellCommandPrefix"],
         &["/mcpServers"],
         &[
+            "/provider/userSettings",
+            "/provider/disableAllHooks",
+            "/provider/systemPromptPreset",
+        ],
+        &[
             "/approvals/mode",
             "/command_allowlist",
             "/plugins/enabled",
@@ -615,7 +670,7 @@ fn the_managed_paths_cover_what_the_hook_relies_on() {
             "/mcp_servers",
         ],
     ];
-    assert!(relied_on[3].contains(&format!("/{}", hermes.allowlist_key).as_str()));
+    assert!(relied_on[4].contains(&format!("/{}", hermes.allowlist_key).as_str()));
     let copies = rendered(Some(&tools), &EVERY_GROUP, Some("prefix"));
     for ((rules, evys), relied_on) in copies.iter().zip(relied_on) {
         for at in relied_on {

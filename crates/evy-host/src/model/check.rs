@@ -179,9 +179,8 @@ impl ModelChecks {
             NoAnswer::Silent => e.of_server(&target.address),
             e => wrong(e.words(&target.address, self.ceiling)),
         })?;
-        let said = chat.message.content.trim();
-        if said.trim_end_matches('.') != question.answer {
-            let said = clip(said, SHOWN);
+        if !question.is_answered_by(&chat.message.content) {
+            let said = clip(chat.message.content.trim(), SHOWN);
             return Err(wrong(fill(&REPAIR_TEXT.reasons.said, &[("said", &said)])));
         }
         Ok(())

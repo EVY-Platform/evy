@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use evy_contracts::runtime_names::ModelBinding;
 
 use super::Core;
+use super::intent::provider;
 use crate::api::OtherModel;
 use crate::api::model::ModelPair;
 use crate::config::endpoints::parse_ollama_origin;
@@ -43,6 +44,8 @@ fn saved_pair(store: &Store) -> Result<Option<ModelPair>> {
     };
     serde_json::from_str(&text).with_context(|| format!("reading the setting {key}"))
 }
+use evy_contracts::answers::Layer;
+use evy_contracts::parts::PartId;
 
 impl Core {
     /// Another model has the name EVY's copy was to have, so the copy has another: EVY's calls and
@@ -63,6 +66,7 @@ impl Core {
         let settings = Settings::clone(&self.config.settings).with_model(model);
         self.config.settings = Arc::new(settings);
         self.snap.model_use.show(self.config.settings.model());
+        self.snap.sources.show(self.config.settings.model());
         if let Some(make) = &self.makers.clients {
             let clients = make(&self.config.settings);
             self.approvals.ask(clients.intent, clients.pages);
@@ -94,5 +98,10 @@ impl Core {
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();
         self.model_rx = Some(model);
+    }
+
+    /// The part that answers `layer`, one of the host's own questions.
+    pub(super) fn part_of(&self, layer: Layer) -> PartId {
+        provider::part_of(self.config.settings.model().layers().source(layer))
     }
 }

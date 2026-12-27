@@ -90,6 +90,9 @@ impl Core {
             Required::Always => true,
             Required::AgentInUse => part.id == PartId::agent(self.kind),
             Required::ModelOnThisComputer => self.snap.model.local,
+            Required::ClaudeCodeInUse => {
+                (self.config.settings.model().layers()).use_claude_code(self.kind)
+            }
         }
     }
 
@@ -152,6 +155,7 @@ impl Core {
             },
             Check::Ollama => self.server_found(part),
             Check::Model => self.model_found(part),
+            Check::Claude => self.last_check(part),
             Check::AgentSession => self.agent_found(part),
         }
     }
@@ -264,6 +268,7 @@ impl Core {
                 gave_up: gave_up(state),
             }),
             Check::Model => (*state == ModelState::Ready).then_some(Subject::EvysModel),
+            Check::Claude => Some(Subject::Claude),
             Check::AgentSession => {
                 self.conn()?;
                 Some(Subject::Agent(self.launched.as_ref()?.number))
@@ -345,6 +350,7 @@ impl Core {
                 program: self.tools.server_program().map(|p| p.program.clone()),
             },
             Subject::EvysModel => Checked::EvysModel(self.evys_target()),
+            Subject::Claude => Checked::Claude,
             Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
             Subject::Agent(_) => Checked::agent(self.kind, self.adapter(self.kind).programs()),
         }
@@ -358,6 +364,10 @@ impl Core {
                 format!("{} {version}", self.snap.model.endpoint)
             }
             Subject::EvysModel => said(&self.evys_target()),
+            Subject::Claude => {
+                let layers = self.config.settings.model().layers();
+                layers.claude_model().to_owned()
+            }
             Subject::AgentsModel { target, .. } => said(target),
             Subject::Agent(launch) => match &self.snap.runtime.agent {
                 Some(agent) => format!("{} {}, launch {launch}", agent.name, agent.version),
@@ -398,7 +408,7 @@ impl Core {
         check.wanted
             && check.running.is_none()
             && match subject {
-                Subject::Server { .. } => true,
+                Subject::Server { .. } | Subject::Claude => true,
                 Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
                     !self.model_is_in_use() && !self.health.asks_a_model()
@@ -406,9 +416,9 @@ impl Core {
             }
     }
 
-    /// Something else than a check of [`Health`] asks a model: the agent, or the check of the pair I chose.
+    /// Something else than a check of [`Health`] asks the model: the agent, or the check of the pair I chose.
     fn model_is_in_use(&self) -> bool {
-        self.agent_answers() || self.choosing.change.is_some()
+        self.agent_answers() || self.choosing.changes_pair()
     }
 
     /// A turn has the agent. A paused one has none.
@@ -456,11 +466,16 @@ impl Core {
             .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
+    /// How long the full check of the part `id` takes at most.
+    pub(super) fn check_limit(&self, id: PartId) -> Duration {
+        (parts::packaged().iter())
+            .find(|part| part.id == id)
+            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+    }
+
     /// How long the full check of a model takes at most, whoever names the model.
     pub(super) fn model_check_limit(&self) -> Duration {
-        (parts::packaged().iter())
-            .find(|part| part.full.check == Check::Model)
-            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+        self.check_limit(PartId::LocalModel)
     }
 
     /// How long the full check of the agent in use takes at most.

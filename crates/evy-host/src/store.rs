@@ -53,6 +53,7 @@ use message_rows::{message_only_in, messages_in};
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
     use evy_contracts::STORAGE;
+    use evy_contracts::runtime_names::RuntimeKind;
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -64,6 +65,12 @@ pub mod settings_keys {
 
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
+    }
+
+    /// What the profile of `kind` was last given to chat with. None is saved: the local model.
+    pub fn chat_model(kind: RuntimeKind) -> String {
+        let prefix = &STORAGE.settings_keys.chat_model_prefix;
+        format!("{prefix}{}", kind.as_str())
     }
 
     pub fn model_pair() -> &'static str {

@@ -13,14 +13,16 @@
 //! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
 //! is what a new one names). `profile_files.rs` applies the rules.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
+use evy_contracts::answers::Layer;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
+use crate::config::claude::CLAUDE;
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::digest::sha256_hex;
@@ -33,6 +35,10 @@ pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtime
 pub(crate) const PI_SETTINGS_JSON: &str =
     include_str!("../../../../config/runtimes/pi/settings.json");
 pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp.json");
+/// Its Claude Code runs with neither the owner's settings nor their hooks, and says to Claude only
+/// what Pi says.
+pub(crate) const PI_CLAUDE_BRIDGE_JSON: &str =
+    include_str!("../../../../config/runtimes/pi/claude-bridge.json");
 pub const PI_SYSTEM_MD: &str = include_str!("../../../../config/runtimes/pi/SYSTEM.md");
 pub(crate) const HERMES_CONFIG_YAML: &str =
     include_str!("../../../../config/runtimes/hermes/config.yaml");
@@ -53,6 +59,8 @@ pub(crate) struct PiRules {
     pub models: FileRules,
     pub settings: FileRules,
     pub mcp: FileRules,
+    /// Written only for a Pi that chats with Claude.
+    pub claude_bridge: FileRules,
     pub system_prompt: FileRules,
 }
 
@@ -242,6 +250,9 @@ pub fn identity_digest(kind: RuntimeKind, binding: &ModelBinding) -> String {
 
 /// The binding of a profile as EVY writes a new one from its settings.
 pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
+    if chats_with_claude(model) {
+        return claude_binding(kind, model.layers().claude_model());
+    }
     let (provider, context) = match kind {
         RuntimeKind::Pi => (&TEMPLATES.pi_provider, model.pi_context()),
         RuntimeKind::Hermes => (&TEMPLATES.hermes_provider, model.ollama_context()),
@@ -251,6 +262,28 @@ pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
         model: model.id().to_owned(),
         address: Some(model.runtime_base().as_str().to_owned()),
         context: Some(context),
+    }
+}
+
+/// Whether the agents chat with Claude in place of the local model.
+pub(crate) fn chats_with_claude(model: &ModelSettings) -> bool {
+    model.layers().is_claude(Layer::Chat)
+}
+
+/// What `kind` calls the provider of Claude. Each knows its address and the model's context itself.
+fn claude_provider(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Pi => &CLAUDE.pi.provider,
+        RuntimeKind::Hermes => &CLAUDE.hermes.provider,
+    }
+}
+
+fn claude_binding(kind: RuntimeKind, model: &str) -> ModelBinding {
+    ModelBinding {
+        provider: claude_provider(kind).to_owned(),
+        model: model.to_owned(),
+        address: None,
+        context: None,
     }
 }
 
@@ -396,13 +429,24 @@ fn check_pi_budget(budget: PiBudget, context: u64) -> Result<()> {
 }
 
 /// What EVY needs of Pi's profile, before `models.json` and `settings.json`, each with its path,
-/// are written. Returns the model they select.
+/// are written. Returns the model they select. `claude`: I chose Claude for the chat, whose provider
+/// is an extension and so is not in `models.json`.
 pub(crate) fn check_pi_profile(
+    claude: bool,
     models: (&Path, &Value),
     settings: (&Path, &Value),
 ) -> Result<PiModel> {
     let ((models_path, models), (settings_path, settings)) = (models, settings);
     let [provider, id] = ["defaultProvider", "defaultModel"].map(|key| &settings[key]);
+    if claude
+        && provider == claude_provider(RuntimeKind::Pi)
+        && let Some(id) = id.as_str()
+    {
+        return Ok(PiModel {
+            binding: claude_binding(RuntimeKind::Pi, id),
+            api: CLAUDE.pi.api.clone(),
+        });
+    }
     let selected = provider.as_str().zip(id.as_str()).and_then(|(name, id)| {
         let provider = models.get("providers")?.get(name)?;
         let mut entries = provider.get("models")?.as_array()?.iter();
@@ -466,18 +510,20 @@ pub(crate) fn pi_models(model: &ModelSettings) -> Value {
 pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     let t = &*TEMPLATES;
     let mut settings = t.pi_settings.clone();
-    settings["defaultProvider"] = json!(t.pi_provider);
-    settings["defaultModel"] = json!(model.id());
+    let binding = binding(RuntimeKind::Pi, model);
+    settings["defaultProvider"] = json!(binding.provider);
+    settings["defaultModel"] = json!(binding.model);
     settings
 }
 
-/// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'.
+/// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'. `extensions` are
+/// those EVY has Pi load.
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
 pub(crate) fn render_pi(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
     launch: &LaunchGroups,
-    hook: &Path,
+    extensions: &[PathBuf],
     command_prefix: Option<&str>,
 ) -> Result<PiProfile> {
     let t = &*TEMPLATES;
@@ -486,7 +532,7 @@ pub(crate) fn render_pi(
     settings["extensions"]
         .as_array_mut()
         .expect("checked at load")
-        .push(json!(hook.to_string_lossy()));
+        .extend(extensions.iter().map(|path| json!(path.to_string_lossy())));
     if let Some(prefix) = command_prefix {
         settings[native_tools::pi_command_setting()] = json!(prefix);
     }
@@ -522,12 +568,22 @@ pub(crate) fn render_pi(
 /// Hermes' `config.yaml` with EVY's model, and nothing of a launch.
 pub(crate) fn hermes_config(model: &ModelSettings) -> Value {
     let mut config = TEMPLATES.hermes.clone();
+    let binding = binding(RuntimeKind::Hermes, model);
     let m = &mut config["model"];
-    m["default"] = json!(model.id());
-    m["base_url"] = json!(model.runtime_base().as_str());
-    m["context_length"] = json!(model.ollama_context());
-    m["ollama_num_ctx"] = json!(model.ollama_context());
+    m["provider"] = json!(binding.provider);
+    m["default"] = json!(binding.model);
+    if let Some(address) = binding.address {
+        m["base_url"] = json!(address);
+    }
+    if let Some(context) = binding.context {
+        m["context_length"] = json!(context);
+        m["ollama_num_ctx"] = json!(context);
+    }
     config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
+    if chats_with_claude(model) {
+        // Hermes would refresh a login it borrowed from Claude Code, which could sign me out there.
+        config["auth"]["adopt_external_logins"] = json!(false);
+    }
     config
 }
 

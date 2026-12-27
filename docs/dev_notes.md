@@ -90,12 +90,49 @@ When it passes, EVY writes both profiles, saves the pair as the setting `model_p
 | The model loads | 2.95 s from cold | 3 min |
 | It answers a plain question | 0.14 s | 5 s, which is what a page's naming gets |
 | It reads a request | 12.2 s from cold | 30 s, which is what each message of yours gets |
+| Claude Code starts and answers a plain question, when a layer or Pi's chat uses it | 2.9 s | 30 s, the time a reading of your request gets |
 | A session opens on Pi and its hook attaches | 0.56 s | 10 s |
 | A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
 
 A computer that needs longer than this fails the check. Raise the limit there, and send the times.
 
 **The model's check** first loads the model the way the agents do, however cold it is, and looks at the context Ollama gave it. Then it asks two questions with fixed texts: a plain one, and to read a request. EVY waits up to 90 seconds for an answer whose limit is over, to say how long it takes, and asks once more before it calls the model too slow. The model an agent's own profile names gets the same check without the request. EVY checks its model again when Ollama loaded it anew, but never while a task runs.
+
+## Using Claude while you develop
+
+EVY asks the local model everywhere. In a development build on your own computer, you can have Claude Sonnet 5.6 answer instead, for each use by itself. A release build shows no choice, and refuses to start with Claude chosen.
+
+| Use | Variable | In `models.json` | What Claude gets | How it is reached |
+|---|---|---|---|---|
+| The chat, in Pi and Hermes | `EVY_CHAT_MODEL` | `chat` | The whole chat, with what the agent's tools return | Pi through Claude Code, Hermes by itself |
+| Permissions: reading what you asked for, and naming a website | `EVY_PERMISSIONS_MODEL` | `permissions` | Your messages, and the site's address and title | `claude -p` |
+| Steering: reading a message sent during a task | `EVY_STEERING_MODEL` | `steering` | The task and the message | `claude -p` |
+
+**To choose**, open the **Tools** panel and pick **Local model** or **Claude** for each use, under **What answers**. EVY first makes sure that Claude answers there: for a chat in Pi it installs the extension Pi needs, and for one in Hermes it looks whether Hermes is signed in. If it does not, the panel says why and nothing changes. If it does, EVY saves the choice in `models.json` in the [data directory](../README.md#configuration) and follows it at once. For the chat it writes the profiles of both agents and starts the running one again. You cannot choose while a task runs.
+
+You can also write `models.json` yourself while EVY is closed, with only the keys you want to change:
+
+```json
+{ "chat": "claude", "permissions": "claude", "steering": "claude" }
+```
+
+A variable wins over the file for one run, and the panel then shows which variable it is: `EVY_CHAT_MODEL=local cargo run -p evy-desktop`. `EVY_CLAUDE_MODEL`, or `claude_model` in the file, names another Claude model. The live tests and `model_benchmark` read the same variables and the file in the default data directory, or in `EVY_DATA_DIR`.
+
+**To add a source**, give it a name in `Source` ([`answers.rs`](../crates/evy-contracts/src/answers.rs)), and an implementation of `Provider` and the part that has to work for it in [`engine/intent/provider.rs`](../crates/evy-host/src/engine/intent/provider.rs). For the chat, `runtime/profiles.rs` says what an agent's profile names for it. Permissions and steering do not go through an agent. Measured on 28 December 2026 with six questions: Pi on the local model gave a usable answer to two and ran over 45 s on three, where Ollama answered all six. Pi on Claude answered all six in 1.2 to 4.2 s, but it saves a transcript of each question in your Claude Code folder and cannot be held to the shape of the answer. `claude -p` does neither.
+
+**Sign in.** EVY never reads, copies or stores a login.
+
+- **`claude -p`** uses the Claude Code on your `PATH`, or the one `EVY_CLAUDE` names, as you are signed in to it.
+- **Pi** uses that same login. It reaches Claude through [`pi-claude-bridge`](https://www.npmjs.com/package/pi-claude-bridge), a Pi extension that brings its own Claude Code. EVY passes on `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN` when you set them, so the commands Pi runs can read that token too.
+- **Hermes** has a login of its own in EVY's data directory, so you sign in once per data directory. EVY turns off that Hermes borrows the login of Claude Code, which it would refresh and so could sign you out there. When its own is missing, the status line gives the command to run: `HERMES_HOME=<data directory>/runtimes/hermes/data hermes -p evy auth add anthropic --type oauth`.
+
+**The Pi extension.** EVY installs it the first time Pi chats with Claude, in `runtimes/pi/claude-bridge` of the data directory: 99 npm packages and about 350 MB, at the versions in [`package-lock.json`](../runtimes/pi/claude-bridge/package-lock.json) and without their install scripts. It runs with your Claude login. Pi stays the agent: it runs every tool, and EVY's hook checks each call first. EVY turns your Claude Code settings and hooks off for these chats. Claude Code saves a transcript of each chat in its own folder, under `projects/`, and EVY does not delete it.
+
+**What it costs.** `claude -p` and Pi's chats count towards your plan's limits, the same ones Claude Code uses. Hermes says that a chat through it needs a Max plan with extra usage credits, billed per token. Look at your usage page after the first chat.
+
+**What stays the same.** Ollama and the local model are still required, and CatBoost still scores every step. When Claude does not work, EVY says so and pauses the work that needs it until it works again: the local model never stands in. After you sign in, press **Try again**. When your choice for the chat changes, EVY writes the model to an agent's profile once, the next time that agent starts. A model you set in a profile yourself then stays.
+
+Measured on 26 December 2026 with Sonnet 5.6 on the tuning cases: it named 35 of 36 websites as expected, with no bank or password page missed and no extra question, and read 42 of 42 steering messages. Half the answers took more than 2.1 s, and 95% came within 2.5 s. Reading requests is slower: half took more than 2.9 s, and 95% came within 3.7 s. Of 231 steps in 167 requests, 229 ended as expected, no "don't" was missed, and the other 2 asked a question that wasn't needed. It gave no permission to act that wasn't in the request, and 3 to look that weren't.
 
 ## Permissions
 
@@ -119,7 +156,7 @@ Scheduled turns can read files but not create or change them, and run no command
 
 EVY's rules decide every step. Two helpers on this computer join them on every chat turn, and there is no setting to turn either one off:
 
-- **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
+- **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer, unless you [chose Claude](#using-claude-while-you-develop) for it in a development build. Scheduled runs are never read.
 - **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
 **When one of them fails.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, your messages wait, the status line says why, and EVY [repairs it](#the-parts-evy-needs). The same happens when it fails to check a step twice: that step doesn't run, and the task waits and carries on by itself once the classifier works. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
@@ -343,7 +380,7 @@ job runs `live_install` in an empty home, repeats its tests if the pull request 
 result. So a new release of Pi, pi-acp, Hermes or the browser server can turn these checks, **EVY Lint** or the audit red with no change of ours:
 compare the versions in the summary with those of the last green run.
 
-**Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
+**Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code, or [Claude](#using-claude-while-you-develop) where you chose it. It is a tool, not a test, and needs Ollama with that model, or Claude Code. Run it after a change to a prompt or to the model.
 
 - `intent` extracts the owner's request from each case in `training/permissions/intent/cases.jsonl`. It prints the delays and every miss, and writes one JSON line per case under `training/permissions/artifacts/intent/`; `python3 training/permissions/intent/evaluate.py` adds up the scores from there. A run the model cannot finish writes nothing.
 - `pages` names 72 fictional sites from their address and title. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.

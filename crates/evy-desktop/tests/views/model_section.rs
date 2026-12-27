@@ -3,7 +3,7 @@
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::settings::{AppAction, desktop};
 use evy_host::api::model::{Found, ListedModels, ModelPair, PairChange};
-use evy_host::api::{Command, HostSnapshot};
+use evy_host::api::{Command, HostSnapshot, OtherModel};
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 
@@ -85,6 +85,43 @@ fn agents_with_different_models_are_named_one_by_one(cx: &mut TestAppContext) {
         label(cx, "model-agents").as_deref(),
         Some("Pi uses mine. Hermes uses base. EVY uses evy-base.")
     );
+}
+
+#[gpui::test]
+fn what_i_chose_for_the_chat_is_named_in_place_of_evys_model(cx: &mut TestAppContext) {
+    let mut snapshot = with(&[(RuntimeKind::Pi, "mine")]);
+    snapshot.model_use.chat = Some("claude-test".into());
+    let (_app, cx, fx) = open_app(cx, snapshot);
+    toggle(cx);
+    let agents = label(cx, "model-agents");
+    let said = "Pi uses mine. I chose claude-test for the chat.";
+    assert_eq!(agents.as_deref(), Some(said));
+    let button = label(cx, BUTTON);
+    assert_eq!(button.as_deref(), Some("Use claude-test in Pi and Hermes"));
+    let replies = label(cx, "empty-replies");
+    let from = "Replies come from claude-test at Anthropic.";
+    assert_eq!(replies.as_deref(), Some(from));
+
+    fx.set_snapshot(|s| {
+        let (agents, evys) = (naming("mine"), naming("claude-test"));
+        s.runtime.other_model = Some(OtherModel { agents, evys });
+    });
+    cx.run_until_parked();
+    let replies = label(cx, "empty-replies");
+    assert_eq!(replies.as_deref(), Some("Replies come from mine."));
+}
+
+#[gpui::test]
+fn another_pair_leaves_the_chat_where_i_chose_it(cx: &mut TestAppContext) {
+    let mut form = form_open(cx, |s| {
+        s.model_use.chat = Some("claude-test".into());
+        s.model_use.profiles = [(RuntimeKind::Pi, naming("claude-test"))].into();
+    });
+    form.finds("here", two_models());
+    (form.cx).update(|window, cx| window.click("check-model", cx));
+    form.cx.run_until_parked();
+    let keeps = "Pi and Hermes keep what they use, as I chose claude-test for the chat.";
+    assert_eq!(form.label("model-replaces").as_deref(), Some(keeps));
 }
 
 /// The form is open on the address `here`, where EVY uses `mine`.

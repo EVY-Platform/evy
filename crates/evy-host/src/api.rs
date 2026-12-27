@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
+use evy_contracts::answers::{Layer, Source};
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
 use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT, StandIn};
@@ -26,7 +27,7 @@ use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
-use model::{ModelPair, ModelStatus, ModelUse};
+use model::{ModelPair, ModelStatus, ModelUse, Sources};
 
 /// Where the app sends its [`Command`]s. The engine runs while a clone is left.
 #[derive(Clone, Debug)]
@@ -74,6 +75,12 @@ pub enum Command {
     /// Check a pair, and use it in EVY and both agents when it works: [`ModelUse::change`]. Refused for
     /// the reason in [`ModelUse::no_pair_change`].
     ChangeModel(ModelPair),
+    /// Have `layer` answered by `source` from now on, once that is known to work: [`Sources::change`].
+    /// Refused for the reason in [`Sources::no_change`]. Ignored for a layer that a variable sets.
+    ChooseSource {
+        layer: Layer,
+        source: Source,
+    },
     /// End the install that [`HostSnapshot::installing`] tells of. EVY does not start it again until I say
     /// so. Ignored when there is none.
     StopInstall,
@@ -637,6 +644,7 @@ pub struct HostSnapshot {
     pub model: ModelStatus,
     /// Which model the agents use, next to EVY's.
     pub model_use: ModelUse,
+    pub sources: Sources,
     pub peers: Vec<PeerStatus>,
     /// origin host ID → last contiguous seq held locally.
     pub cursors: BTreeMap<String, u64>,
@@ -700,6 +708,7 @@ impl HostSnapshot {
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),
             model_use: ModelUse::default(),
+            sources: Sources::default(),
             peers: Vec::new(),
             cursors: BTreeMap::new(),
             counts: StoreCounts::default(),
@@ -745,6 +754,8 @@ pub struct RuntimeStatus {
     pub agent: Option<AgentInfo>,
     /// Set when the agent's profile names another model than EVY's settings.
     pub other_model: Option<OtherModel>,
+    /// The model the agent runs, as its profile says. `None` until it runs.
+    pub model: Option<ModelBinding>,
     /// Native session of the active or last turn.
     pub session_id: Option<String>,
     /// Context window use from the last `usage_update`.
@@ -764,6 +775,7 @@ impl RuntimeStatus {
             description: None,
             agent: None,
             other_model: None,
+            model: None,
             session_id: None,
             context_used: None,
             context_size: None,

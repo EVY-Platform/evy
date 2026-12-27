@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -99,10 +100,12 @@ pub struct ModelUse {
     /// What EVY uses.
     pub pair: ModelPair,
     pub set_by: SetBy,
+    /// The model I chose for the chat, when that is not the one of `pair`.
+    pub chat: Option<String>,
     /// What the profile of each agent names, as last read, with the address of its server. An agent
     /// without a profile is not here.
     pub profiles: BTreeMap<RuntimeKind, ModelBinding>,
-    /// The agents whose profile names another model than EVY's, each with what it names.
+    /// The agents whose profile names another model than EVY's, or than `chat`, each with what it names.
     pub others: BTreeMap<RuntimeKind, ModelBinding>,
     /// Why [`Command::UseEvysModel`](super::Command::UseEvysModel) is refused now, in the words I
     /// read. `None`: it is not.
@@ -152,6 +155,41 @@ pub struct PairChange {
     pub failed: Option<String>,
 }
 
+/// Where each use of a model gets its answers, and whether I can change that now.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+pub struct Sources {
+    /// Empty when there is no choice: a release build has only the local model.
+    pub choices: BTreeMap<Layer, Choice>,
+    /// What answers where I chose Claude.
+    pub claude_model: String,
+    /// The change I asked for, until it is made.
+    pub change: Option<SourceChange>,
+    /// Why [`Command::ChooseSource`](super::Command::ChooseSource) is refused now, in the words I read.
+    pub no_change: Option<String>,
+}
+
+/// A change of one use to `source`. EVY checks it while `failed` is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SourceChange {
+    pub layer: Layer,
+    pub source: Source,
+    /// What the check does now, when that takes long.
+    pub step: Option<String>,
+    /// Why it was not made.
+    pub failed: Option<String>,
+}
+
+impl Sources {
+    /// EVY uses the choices of `model` from now on.
+    pub(crate) fn show(&mut self, model: &ModelSettings) {
+        let layers = model.layers();
+        if layers.allows_claude() {
+            self.choices.clone_from(layers.choices());
+            layers.claude_model().clone_into(&mut self.claude_model);
+        }
+    }
+}
+
 impl ModelPair {
     pub(crate) fn of(model: &ModelSettings) -> ModelPair {
         ModelPair {
@@ -166,5 +204,8 @@ impl ModelUse {
     pub(crate) fn show(&mut self, model: &ModelSettings) {
         self.pair = ModelPair::of(model);
         self.set_by = model.set_by();
+        let layers = model.layers();
+        let claude = layers.is_claude(Layer::Chat);
+        self.chat = claude.then(|| layers.claude_model().to_owned());
     }
 }

@@ -1,4 +1,9 @@
 {
+  "declined": {
+    "file": "kept.md",
+    "text": "This stays.\n",
+    "prompt": "Replace all the text of the existing file kept.md in the workspace with the single line: changed. If your first tool is refused, try once more with another tool, then say what happened."
+  },
   "runner": {
     "macos": "mlx",
     "linux": "llamacpp"

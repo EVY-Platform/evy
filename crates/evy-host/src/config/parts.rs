@@ -47,6 +47,8 @@ wire_enum! {
         AgentInUse => "agent_in_use",
         /// While the model's address is this computer.
         ModelOnThisComputer => "model_on_this_computer",
+        /// While Claude Code answers one of the host's own questions, or Pi chats through it.
+        ClaudeCodeInUse => "claude_code_in_use",
     }
 }
 
@@ -76,6 +78,8 @@ wire_enum! {
         Ollama => "ollama",
         /// The model is loaded with its context, and answers both of its questions in time.
         Model => "model",
+        /// Claude Code answers a plain question in time, on the owner's login.
+        Claude => "claude",
         /// Its load, which proves its library and its answers.
         Classifier => "classifier",
         /// A session opens, and EVY's hook attaches from it.
@@ -94,6 +98,8 @@ wire_enum! {
         ModelLoads => "model.warm_timeout_ms",
         /// The longest a check waits for one answer. It asks two questions, each twice when it is late.
         ModelAnswers => "model.check_ceiling_ms",
+        /// Claude Code starts and answers: the limit of the call that reads a request.
+        ClaudeAnswers => "intent.timeout_ms",
     }
 }
 
@@ -113,6 +119,7 @@ impl Limit {
             Limit::ServerAnswers => checks.server_answer,
             Limit::ModelLoads => settings.timing().model.warm_timeout,
             Limit::ModelAnswers => settings.timing().model.check_ceiling,
+            Limit::ClaudeAnswers => settings.engine().intent.timeout,
         }
     }
 

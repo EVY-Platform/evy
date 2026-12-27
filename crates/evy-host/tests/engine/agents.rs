@@ -308,7 +308,7 @@ async fn standing_in(fixture: &HostFixture) -> Host {
 }
 
 /// [`standing_in`] on a computer with tools, where the hook of Pi's next `starts` does not attach.
-async fn standing_in_with_tools(computer: &Computer, starts: usize) -> Host {
+pub(super) async fn standing_in_with_tools(computer: &Computer, starts: usize) -> Host {
     let opens = vec![FakeOpen::Die; starts];
     computer.host.fakes.pi.end_check_as(&opens);
     let mut host = Box::pin(computer.start_broken(two_agents())).await;

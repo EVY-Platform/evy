@@ -239,7 +239,7 @@ impl Core {
             Component::Engine,
             format!("trying {kind}, which is not in use"),
         );
-        let settings = &self.config.settings;
+        let settings = self.config.settings.clone();
         let part = parts::packaged()
             .iter()
             .find(|part| part.id == PartId::agent(kind));
@@ -250,12 +250,13 @@ impl Core {
             attached: sessions,
             log: self.log.clone(),
             clock: self.clock.clone(),
-            limit: part.map_or_default(|part| Limit::total(&part.full.limit, settings)),
+            limit: part.map_or_default(|part| Limit::total(&part.full.limit, &settings)),
             grace: settings.engine().stop_grace,
         };
         let (store, tasks) = (self.store.clone(), self.tasks_tx.clone());
         let work = async move {
-            let prepared = prepare(&*trying.adapter, Preparation::Ensure, &store, &tasks, op);
+            let (adapter, model) = (&*trying.adapter, settings.model());
+            let prepared = prepare(adapter, Preparation::Ensure, model, &store, &tasks, op);
             let prepared = stopper.run(prepared).await;
             channel::tell(&tasks, TaskMsg::Prepared { op });
             let ran = match prepared.unwrap_or_else(|| Err(anyhow!(stopper.why()))) {

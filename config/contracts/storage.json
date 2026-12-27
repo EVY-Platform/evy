@@ -8,6 +8,7 @@
     "selected_runtime": "selected_runtime",
     "standing_in": "standing_in",
     "name": "name",
+    "chat_model_prefix": "chat_model.",
     "model_pair": "model_pair",
     "model_copies": "model_copies",
     "model_downloads": "model_downloads"

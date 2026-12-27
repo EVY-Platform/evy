@@ -1,5 +1,5 @@
 //! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one, below the section of the model. The host decides which of those
+//! to install, update or remove one, below the sections of the model and of what answers. The host decides which of those
 //! it offers; the panel draws them.
 
 use evy_contracts::fill;
@@ -19,6 +19,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 
+use crate::answers_section::AnswersSection;
 use crate::format::{ago, capitalized};
 use crate::model_section::ModelSection;
 use crate::panel::{self, line};
@@ -30,6 +31,7 @@ pub struct ToolsPanel {
     commands: Commands,
     tools: Vec<ToolView>,
     model: Entity<ModelSection>,
+    answers: Entity<AnswersSection>,
     /// The tool whose removal I have to confirm.
     removing: Option<String>,
     scroll: ScrollHandle,
@@ -41,6 +43,7 @@ impl ToolsPanel {
     pub fn new(commands: Commands, snapshot: &HostSnapshot, cx: &mut Context<Self>) -> Self {
         ToolsPanel {
             model: cx.new(|cx| ModelSection::new(commands.clone(), snapshot, cx)),
+            answers: cx.new(|cx| AnswersSection::new(commands.clone(), snapshot, cx)),
             settings: current(cx),
             commands,
             tools: snapshot.tools.clone(),
@@ -53,6 +56,8 @@ impl ToolsPanel {
     pub fn set_snapshot(&mut self, snapshot: &HostSnapshot, cx: &mut Context<Self>) {
         self.model
             .update(cx, |model, cx| model.set_snapshot(snapshot, cx));
+        self.answers
+            .update(cx, |answers, cx| answers.set_snapshot(snapshot, cx));
         self.set_tools(&snapshot.tools, cx);
     }
 
@@ -324,6 +329,7 @@ impl Render for ToolsPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(self.model.clone())
+                    .child(self.answers.clone())
                     .children(tools),
             )
     }

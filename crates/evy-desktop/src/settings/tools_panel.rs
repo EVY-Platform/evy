@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
+use evy_contracts::answers::{Layer, Source};
 use evy_contracts::installs::ToolAction;
 use evy_contracts::placeholders;
 use serde::Deserialize;
@@ -28,6 +29,62 @@ pub struct ToolsPanelSettings {
     pub activities: ActivityTexts,
     pub actions: ActionTexts,
     pub model: ModelTexts,
+    pub answers: AnswersTexts,
+}
+
+/// The section that says what answers each use of a model, below that of the model.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswersTexts {
+    pub title: String,
+    /// `{model}`: the Claude that answers.
+    pub about: String,
+    pub uses: BTreeMap<Layer, UseTexts>,
+    pub sources: BTreeMap<Source, String>,
+    /// `{variable}`.
+    pub set_by: String,
+    /// `{source}`.
+    pub checking: String,
+    /// `{source}`, and the `{step}` of a check that takes long.
+    pub step: String,
+    /// `{source}` and the `{reason}`, which has no full stop.
+    pub failed: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UseTexts {
+    pub name: String,
+    /// What it does, and what Claude gets of it.
+    pub gets: String,
+}
+
+impl AnswersTexts {
+    fn validate(&self) -> Result<()> {
+        ensure!(!self.title.is_empty(), "the answers title is empty");
+        for layer in Layer::ALL {
+            let texts = self.uses.get(&layer);
+            let said = texts.is_some_and(|of| !of.name.is_empty() && !of.gets.is_empty());
+            ensure!(said, "the answers have no texts for {}", layer.as_str());
+        }
+        for source in Source::ALL {
+            let said = self
+                .sources
+                .get(&source)
+                .is_some_and(|text| !text.is_empty());
+            ensure!(said, "the answers have no name for {}", source.as_str());
+        }
+        let templates: [(&str, &String, &[&str]); 4] = [
+            ("about", &self.about, &["model"]),
+            ("set by", &self.set_by, &["variable"]),
+            ("checking", &self.checking, &["source"]),
+            ("failed", &self.failed, &["source", "reason"]),
+        ];
+        for (what, template, names) in templates {
+            placeholders(template, names).with_context(|| format!("the answers {what} text"))?;
+        }
+        Ok(())
+    }
 }
 
 /// The section of the model, above the tools.
@@ -47,6 +104,10 @@ pub struct ModelTexts {
     pub own_model: String,
     /// The button that puts EVY's in both profiles.
     pub use_evys: String,
+    /// `{model}`: in place of EVY's, when I chose it for the chat.
+    pub chosen: String,
+    /// `{model}`: the button that puts it in both profiles.
+    pub use_chosen: String,
     pub choose: ChooseTexts,
 }
 
@@ -82,6 +143,8 @@ pub struct ChooseTexts {
     pub failed: String,
     /// Before what each profile names now.
     pub replaces: String,
+    /// In its place when I chose `{model}` for the chat.
+    pub keeps: String,
     /// `{agent}`, `{model}` and `{address}`.
     pub uses_at: String,
     /// `{agent}`, `{model}` and `{provider}`: its profile names no address.
@@ -243,6 +306,7 @@ impl ToolsPanelSettings {
             placeholders(template, names)
                 .with_context(|| format!("the tools panel {what} text"))?;
         }
-        self.model.choose.validate()
+        self.model.choose.validate()?;
+        self.answers.validate()
     }
 }

@@ -10,7 +10,8 @@ use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use super::checks::{CheckFault, Checked};
 use super::fixes_state::{Mend, Target};
 use super::health::target_of;
-use super::pair_state::{Change, PairMsg, Stage};
+use super::model_change::Written;
+use super::pair_state::{Change, ChangeOf, PairMsg, Stage, Works};
 use super::tools_state::Tools;
 use super::turn_state::AbortOnDrop;
 use super::{Core, Exit, Runtime, TaskMsg, model_fixes};
@@ -20,6 +21,7 @@ use crate::config::endpoints::{OllamaManagement, OllamaOrigin, parse_ollama_orig
 use crate::config::{Component, ModelSettings, default_models};
 use crate::model::answers::same_model;
 use crate::model::copy;
+use crate::runtime::profiles;
 use crate::store::settings_keys;
 
 impl Core {
@@ -102,12 +104,16 @@ impl Core {
             let values = [("address", address), ("model", model)];
             return Some(fill(&texts.set_by, &values));
         }
-        let fixing = [PartId::Ollama, PartId::LocalModel]
+        (self.agents_are_busy())
+            .or_else(|| self.fixes_the_model().then(|| texts.getting_ready.clone()))
+    }
+
+    /// A fix of the model or of its server goes on.
+    pub(super) fn fixes_the_model(&self) -> bool {
+        [PartId::Ollama, PartId::LocalModel]
             .map(Target::Part)
             .iter()
-            .any(|part| self.fixes.mend(part).is_some_and(Mend::goes_on));
-        self.agents_are_busy()
-            .or_else(|| fixing.then(|| texts.getting_ready.clone()))
+            .any(|part| self.fixes.mend(part).is_some_and(Mend::goes_on))
     }
 
     /// I choose `wanted`: its full check begins, and it is used when it passes.
@@ -142,7 +148,7 @@ impl Core {
                 let called = manager.callable(&model).await?;
                 let model = model.with_copy(&called);
                 checks.check(&Checked::EvysModel(target_of(&model))).await?;
-                Ok(Box::new(model))
+                Ok(Works::Pair(Box::new(model)))
             };
             let ended = tokio::time::timeout(limit, check).await;
             checked(ended.unwrap_or(Err(CheckFault::Late)))
@@ -151,7 +157,8 @@ impl Core {
         let stage = Stage::Checking {
             _check: AbortOnDrop(task),
         };
-        self.choosing.change = Some(Change { op, stage });
+        let of = ChangeOf::Pair;
+        self.choosing.change = Some(Change { op, of, stage });
     }
 
     fn show_change(&mut self, pair: ModelPair, failed: Option<String>) {
@@ -189,31 +196,46 @@ impl Core {
                     return;
                 };
                 match result {
-                    Ok(model) => change.stage = Stage::Checked { model },
+                    Ok(works) => change.stage = Stage::Checked(works),
                     Err(why) => {
+                        let of = change.of;
                         self.choosing.change = None;
-                        self.change_failed(why);
+                        match of {
+                            ChangeOf::Pair => self.change_failed(why),
+                            ChangeOf::Source => self.source_failed(why),
+                        }
                     }
+                }
+            }
+            PairMsg::Step { op, step } => {
+                if self.choosing.checking(op).is_some()
+                    && let Some(change) = &mut self.snap.sources.change
+                {
+                    change.step = Some(step);
                 }
             }
         }
     }
 
-    /// Uses the pair whose check passed, once nothing it would cut off runs. Called after every input.
+    /// Uses what I chose and whose check passed, once nothing it would cut off runs. Called after every input.
     pub(super) fn use_checked_pair(&mut self) {
         let starting = matches!(self.runtime, Runtime::Starting { .. });
         if self.closing.is_some() || starting || self.tools.changes_one() {
             return;
         }
-        if let Some(model) = self.choosing.take_checked() {
-            self.use_pair(*model);
+        match self.choosing.take_checked() {
+            Some(Works::Pair(model)) => self.use_pair(*model),
+            Some(Works::Source(layer, source)) => self.use_source(layer, source),
+            None => {}
         }
     }
 
     /// Both profiles name `model`, then it is saved, then all of EVY follows. A write that fails leaves
-    /// the profiles as they were and the pair before it in use.
+    /// the profiles as they were and the pair before it in use. Agents that chat with another source are
+    /// left as they are.
     fn use_pair(&mut self, model: ModelSettings) {
-        let named = match self.write_profiles(&model) {
+        let chats = !profiles::chats_with_claude(&model);
+        let named = match chats.then(|| self.write_profiles(&model)).transpose() {
             Ok(named) => named,
             Err(why) => return self.change_failed(why),
         };
@@ -221,7 +243,7 @@ impl Core {
         let saved = (serde_json::to_string(&pair).map_err(anyhow::Error::from))
             .and_then(|text| self.store.set_setting(settings_keys::model_pair(), &text));
         if let Err(e) = saved {
-            for told in named.put_back() {
+            for told in named.into_iter().flat_map(Written::put_back) {
                 self.log.error(Component::Engine, told);
             }
             return self.store_failed(StoreName::Chat, &e);
@@ -238,7 +260,9 @@ impl Core {
         }
         self.snap.model_use.change = None;
         self.snap.model_use.failed = None;
-        self.restart_by_me();
+        if chats {
+            self.restart_by_me();
+        }
     }
 
     /// What manages, fixes and checks the model does so for the pair of the settings from now on.

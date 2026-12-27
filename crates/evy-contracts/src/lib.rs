@@ -11,6 +11,7 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod answers;
 pub mod installs;
 pub mod messages;
 pub mod model_failure;
@@ -609,6 +610,8 @@ pub struct SettingsKeys {
     /// The agent EVY uses while my choice does not work, and why it does not.
     pub standing_in: String,
     pub name: String,
+    /// The runtime's name follows it.
+    pub chat_model_prefix: String,
     /// The address and the model I chose, as they were checked together.
     pub model_pair: String,
     /// The copies EVY made of a model, each with its digest.

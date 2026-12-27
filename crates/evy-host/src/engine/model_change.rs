@@ -68,7 +68,8 @@ impl Core {
 
     /// Why the agents cannot be given EVY's model now, in the words I read.
     pub(super) fn no_model_change(&self) -> Option<String> {
-        let works = self.snap.model.state == ModelState::Ready;
+        let works = self.snap.model.state == ModelState::Ready
+            || profiles::chats_with_claude(self.config.settings.model());
         let not_working = || REPAIR_TEXT.model.no_change.not_working.clone();
         (self.agents_are_busy()).or_else(|| (!works).then(not_working))
     }
@@ -81,13 +82,14 @@ impl Core {
             return;
         }
         let model = self.config.settings.model().clone();
+        let named = profiles::binding(self.kind, &model);
         let written = self.write_profiles(&model);
         self.read_profiles();
         self.snap.model_use.failed = match written {
             Ok(_) => {
                 self.log.info(
                     Component::Engine,
-                    format!("the profiles of the agents name {} now", model.id()),
+                    format!("the profiles of the agents name {} now", named.model),
                 );
                 self.restart_by_me();
                 None

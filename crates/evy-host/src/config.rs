@@ -5,6 +5,7 @@
 //! ([`environment`]), validated and derived into URLs ([`endpoints`]) once, at the application
 //! boundary. [`HostConfig`] carries it; each component receives only the part it uses.
 
+pub mod claude;
 mod data_dir;
 pub(crate) mod defaults;
 pub mod endpoints;
@@ -21,8 +22,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use claude::LayerModels;
 use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
 use endpoints::{OllamaManagement, OllamaOrigin};
+use evy_contracts::answers::{Layer, Source};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_contracts::wire_name;
@@ -217,6 +220,7 @@ pub struct ModelSettings {
     serve_args: Vec<String>,
     host_variable: String,
     use_proxy: bool,
+    layers: LayerModels,
     set_by: SetBy,
 }
 
@@ -339,6 +343,25 @@ impl ModelSettings {
     pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
     }
+
+    /// The same settings, in which `layer` gets its answers from `source`.
+    #[must_use]
+    pub(crate) fn with_source(mut self, layer: Layer, source: Source) -> ModelSettings {
+        self.layers = self.layers.with(layer, source);
+        self
+    }
+
+    /// The same settings, in which every layer gets its answers from this model.
+    #[must_use]
+    pub(crate) fn all_local(mut self) -> ModelSettings {
+        self.layers = self.layers.all_local();
+        self
+    }
+
+    /// Where each layer gets its answers.
+    pub fn layers(&self) -> &LayerModels {
+        &self.layers
+    }
 }
 
 impl Settings {
@@ -382,6 +405,7 @@ impl Settings {
 
         let home = env.system_path(EnvTarget::Home);
         let data_dir = data_directory(os, env, home.as_deref())?;
+        let layers = LayerModels::resolve(env, data_dir.as_deref(), cfg!(debug_assertions))?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
             name: HOST.name.clone(),
@@ -422,6 +446,7 @@ impl Settings {
             serve_args: MODEL.binary.serve_args.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
+            layers,
             set_by,
         };
 
@@ -551,8 +576,13 @@ impl Settings {
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
             EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
+            EnvTarget::ChatModel | EnvTarget::PermissionsModel | EnvTarget::SteeringModel => {
+                Some(Source::Local.as_str().to_owned())
+            }
+            EnvTarget::ClaudeModel => Some(self.model.layers.claude_model().to_owned()),
             EnvTarget::DataDir
             | EnvTarget::DataHome
+            | EnvTarget::ClaudeBinary
             | EnvTarget::OllamaBinary
             | EnvTarget::PiBinary
             | EnvTarget::PiAcpBinary

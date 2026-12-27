@@ -9,7 +9,8 @@
 //! Only a message that arrives from me during the turn is ever read. One that a restart put back in
 //! line ([`super::waiting_state::WaitingLine::open`]) is not, and so never steers.
 
-use evy_contracts::parts::{Blocked, PartId};
+use evy_contracts::answers::Layer;
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::Feature;
 
 use super::health_state::Asker;
@@ -103,7 +104,7 @@ impl Core {
             let line = format!("could not tell what a waiting message is about ({reason})");
             self.log.info(Component::Engine, line);
             if reason.is_of_the_model() {
-                self.request_full_check(PartId::LocalModel, Asker::Health);
+                self.request_full_check(self.part_of(Layer::Steering), Asker::Health);
             }
         }
     }
