@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
+use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT, StandIn};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,9 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// End the install that [`HostSnapshot::installing`] tells of. EVY does not start it again until I say
+    /// so. Ignored when there is none.
+    StopInstall,
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
@@ -615,7 +618,10 @@ pub struct HostSnapshot {
     /// Available even when this host cannot dispatch scheduled work.
     pub host_rank: Option<HostRankSample>,
     pub schedule_rank: ScheduleRank,
+    /// The agent I chose.
     pub selected_runtime: RuntimeKind,
+    /// The agent EVY uses instead, while mine does not work.
+    pub standing_in: Option<StandIn>,
     pub runtime: RuntimeStatus,
     pub model: ModelStatus,
     pub peers: Vec<PeerStatus>,
@@ -627,6 +633,9 @@ pub struct HostSnapshot {
     pub active_turn: Option<ActiveTurn>,
     /// The parts EVY needs now, in the order of `config/parts.json`.
     pub parts: Vec<PartStatus>,
+    /// What an installer does while an agent is made ready, e.g. "installing Hermes: checking it".
+    /// [`Command::StopInstall`] ends it.
+    pub installing: Option<String>,
     /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
     /// Why [`Command::SwitchRuntime`] is refused now, in the words I read. `None`: it is not.
@@ -674,6 +683,7 @@ impl HostSnapshot {
             host_rank: None,
             schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
+            standing_in: None,
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),
             peers: Vec::new(),
@@ -682,6 +692,7 @@ impl HostSnapshot {
             switch: None,
             active_turn: None,
             parts: Vec::new(),
+            installing: None,
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             no_switch: Some(REPAIR_TEXT.no_switch.getting_ready.clone()),
             waiting: Vec::new(),
@@ -902,6 +913,8 @@ pub enum PeerPathKind {
 pub struct SwitchStatus {
     pub from: RuntimeKind,
     pub to: RuntimeKind,
+    /// EVY switches by itself, and the agent I chose stays my choice.
+    pub keeps_choice: bool,
     pub step: SwitchStep,
     pub started_at_ms: i64,
     /// Set once a failed switch has ended, rollback included; `None` while it runs (also during

@@ -14,9 +14,11 @@ use super::installs::InstallLock;
 use super::manager::ToolManager;
 use super::progress::ProgressSink;
 use super::provider::{
-    AfterFailure, FailedUpdate, Maintained, Provider, Resolved, Servers, UpdateProgress, UpdateWay,
+    AfterFailure, FailedUpdate, Maintained, Pending, Provider, Resolved, Servers, UpdateProgress,
+    UpdateWay, WentBack,
 };
 use crate::config::Settings;
+use crate::fresh::new_id;
 
 /// How the updates of a [`FakeTool`] fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,13 @@ pub enum FakeFailure {
 /// What a [`FakeTool`] calls when it is changed.
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// How the pending updates of a [`FakeTool`] were settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeSettled {
+    Accepted(String),
+    PutBack(WentBack),
+}
+
 struct State {
     found: Option<Resolved>,
     /// Only its running server says its version.
@@ -39,15 +48,53 @@ struct State {
     held: Option<Arc<Notify>>,
     on_update: Option<OnChange>,
     on_install: Option<OnChange>,
+    /// With the copy that was there before.
+    pending: Option<(Pending, Resolved)>,
+    /// The one before is there, and nothing told yet that it is.
+    going_back: bool,
+    settled: Vec<FakeSettled>,
+    hold_put_back: Option<Arc<Notify>>,
+    fail_put_back: Option<String>,
     newest_asked: usize,
+    hold_newest: Option<Arc<Notify>>,
     updates: usize,
     installs: usize,
     hold_install: Option<Arc<Notify>>,
     fail_install: Option<String>,
+    /// This version does not run.
+    broken: Option<String>,
     /// Why no look finds anything out.
     unreadable: Option<String>,
     /// The looks that may change something.
     locates: usize,
+    hold_locate: Option<Arc<Notify>>,
+}
+
+impl State {
+    fn pend(&mut self, new: &str, old: Resolved) {
+        let pending = Pending {
+            id: new_id(),
+            version: new.to_owned(),
+        };
+        self.pending = Some((pending, old));
+    }
+
+    fn end_going_back(&mut self) -> Option<WentBack> {
+        if !std::mem::take(&mut self.going_back) {
+            return None;
+        }
+        let (pending, old) = self.pending.take()?;
+        let back = WentBack {
+            new: pending.version,
+            old: old.version.unwrap_or_default(),
+        };
+        self.settled.push(FakeSettled::PutBack(back.clone()));
+        Some(back)
+    }
+
+    fn take_pending(&mut self, id: &str) -> Option<(Pending, Resolved)> {
+        self.pending.take_if(|(pending, _)| pending.id == id)
+    }
 }
 
 /// One tool of the [`ToolManager`] that [`FakeTool::manager`] makes.
@@ -78,13 +125,21 @@ impl FakeTool {
                 held: None,
                 on_update: None,
                 on_install: None,
+                pending: None,
+                going_back: false,
+                settled: Vec::new(),
+                hold_put_back: None,
+                fail_put_back: None,
                 newest_asked: 0,
+                hold_newest: None,
                 updates: 0,
                 installs: 0,
                 hold_install: None,
                 fail_install: None,
+                broken: None,
                 unreadable: None,
                 locates: 0,
+                hold_locate: None,
             }),
         })
     }
@@ -100,6 +155,10 @@ impl FakeTool {
             let tool: Arc<dyn Maintained> = tool.clone();
             Ok(Some(tool))
         })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -167,9 +226,46 @@ impl FakeTool {
         self.state().on_install = Some(Arc::new(f));
     }
 
+    /// The next version before an update is there again, and the way back goes on once the returned gate
+    /// is notified.
+    pub fn hold_next_put_back(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_put_back = Some(gate.clone());
+        gate
+    }
+
+    /// The next version before an update cannot be put back, for `why`.
+    pub fn fail_next_put_back(&self, why: &str) {
+        self.state().fail_put_back = Some(why.to_owned());
+    }
+
+    /// An update from `old` to `new` is not judged yet, as another host or an earlier start left it.
+    pub fn leave_pending(&self, old: &str, new: &str, source: Source) {
+        let old = self.at(old, source);
+        self.put(new, source);
+        self.state().pend(new, old);
+    }
+
+    pub fn pending_version(&self) -> Option<String> {
+        let state = self.state();
+        (state.pending.as_ref()).map(|(pending, _)| pending.version.clone())
+    }
+
+    /// How its pending updates were settled, in order.
+    pub fn settled(&self) -> Vec<FakeSettled> {
+        self.state().settled.clone()
+    }
+
     /// How often its latest version was asked for.
     pub fn checks(&self) -> usize {
         self.state().newest_asked
+    }
+
+    /// The next answer to which version is the latest waits until the returned gate is notified.
+    pub fn hold_next_check(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_newest = Some(gate.clone());
+        gate
     }
 
     /// How often an update began.
@@ -193,6 +289,11 @@ impl FakeTool {
         self.state().fail_install = Some(why.to_owned());
     }
 
+    /// `version` does not run, wherever it is put.
+    pub fn breaks_at(&self, version: &str) {
+        self.state().broken = Some(version.to_owned());
+    }
+
     pub fn program(&self) -> Option<Resolved> {
         self.state().found.clone()
     }
@@ -200,6 +301,13 @@ impl FakeTool {
     /// Every look at it from now on fails with `why` (`None`: none does).
     pub fn fail_looks(&self, why: Option<&str>) {
         self.state().unreadable = why.map(str::to_owned);
+    }
+
+    /// The next look that may change something waits until the returned gate is notified.
+    pub fn hold_next_locate(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_locate = Some(gate.clone());
+        gate
     }
 
     /// How often it was looked for in the way that may change something.
@@ -211,7 +319,15 @@ impl FakeTool {
 #[async_trait]
 impl Provider for FakeTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
-        self.state().locates += 1;
+        let held = {
+            let mut state = self.state();
+            state.locates += 1;
+            state.end_going_back();
+            state.hold_locate.take()
+        };
+        if let Some(held) = held {
+            held.notified().await;
+        }
         self.observe(needs).await
     }
 
@@ -220,7 +336,8 @@ impl Provider for FakeTool {
         if let Some(why) = &state.unreadable {
             bail!("{why}");
         }
-        Ok(state.found.clone().map(|found| Resolved {
+        let runs = |found: &Resolved| state.broken.is_none() || found.version != state.broken;
+        Ok(state.found.clone().filter(runs).map(|found| Resolved {
             version: found.version.filter(|_| !state.is_server),
             ..found
         }))
@@ -256,9 +373,15 @@ impl Provider for FakeTool {
 #[async_trait]
 impl Maintained for FakeTool {
     async fn newest(&self) -> Result<String> {
-        let mut state = self.state();
-        state.newest_asked += 1;
-        (state.newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
+        let held = {
+            let mut state = self.state();
+            state.newest_asked += 1;
+            state.hold_newest.take()
+        };
+        if let Some(held) = held {
+            held.notified().await;
+        }
+        (self.state().newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
     }
 
     fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
@@ -299,13 +422,56 @@ impl Maintained for FakeTool {
                 let newest = self.state().newest.clone();
                 let newest = newest.or(current.version.clone()).unwrap_or_default();
                 self.put(&newest, current.source);
+                self.state().pend(&newest, current.clone());
                 Ok(self.at(&newest, current.source))
             }
         }
     }
 
+    fn pending(&self, _current: Option<&Resolved>) -> Result<Option<Pending>> {
+        let state = self.state();
+        Ok(state.pending.as_ref().map(|(pending, _)| pending.clone()))
+    }
+
+    async fn accept(&self, id: &str) -> Result<()> {
+        let mut state = self.state();
+        if let Some((pending, _)) = state.take_pending(id) {
+            state.settled.push(FakeSettled::Accepted(pending.version));
+        }
+        Ok(())
+    }
+
+    async fn put_back(
+        &self,
+        id: &str,
+        _needs: &[PathBuf],
+        progress: &ProgressSink,
+    ) -> Result<Option<WentBack>> {
+        let held = {
+            let mut state = self.state();
+            let ours = state.pending.as_ref().filter(|(its, _)| its.id == id);
+            let Some((_, old)) = ours.cloned() else {
+                return Ok(None);
+            };
+            if let Some(why) = state.fail_put_back.take() {
+                state.pending = None;
+                bail!("{why}");
+            }
+            state.found = Some(old);
+            state.going_back = true;
+            state.hold_put_back.take()
+        };
+        progress.report("putting it back");
+        if let Some(held) = held {
+            held.notified().await;
+        }
+        Ok(self.state().end_going_back())
+    }
+
     async fn remove(&self, _program: &Resolved) -> Result<()> {
-        self.state().found = None;
+        let mut state = self.state();
+        state.found = None;
+        state.pending = None;
         Ok(())
     }
 }

@@ -12,6 +12,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
+#[cfg(feature = "test-support")]
+use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -19,6 +21,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
+#[cfg(feature = "test-support")]
+use super::fixes_state::FixHandler;
 use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
@@ -28,6 +32,7 @@ use super::parts::EngineParts;
 use super::parts::Observed;
 use super::peers::PeerBook;
 use super::scheduler::Scheduler;
+use super::standing_state::Standing;
 use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
@@ -38,7 +43,7 @@ use crate::api::{
     StoreName,
 };
 use crate::channel;
-use crate::config::{HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
+use crate::config::{EngineSettings, HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
 use crate::deps;
 use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
@@ -104,7 +109,8 @@ impl Engine {
     }
 
     /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
-    /// between the engine and a real runtime, such as one that breaks the runtime's hook.
+    /// between the engine and a real runtime, such as one that breaks the runtime's hook. EVY stays on
+    /// that runtime and tells of it: the other agent does not stand in.
     #[cfg(feature = "test-support")]
     pub fn start_observed_wrapped(
         config: HostConfig,
@@ -115,6 +121,8 @@ impl Engine {
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
+            let stays = |kind| (PartId::agent(kind), FixKind::OtherAgent, FixHandler::TellMe);
+            parts.hooks.fixes.extend(RuntimeKind::ALL.map(stays));
             Ok(parts)
         })
     }
@@ -498,6 +506,29 @@ fn check_adapters(parts: &EngineParts) -> Result<()> {
     }
 }
 
+fn open_permissions(
+    folder: &Folder,
+    path: &Path,
+    settings: &EngineSettings,
+    chats: &Store,
+) -> Result<PermissionStore, StartFailure> {
+    folder.open_store(
+        StoreName::Permissions,
+        path,
+        |path| {
+            // Before there is a new one, so that no crash leaves a step that looks as if it did not start.
+            chats.doubt_operations()?;
+            Ok(PermissionStore::create_at(path, &settings.permissions)?)
+        },
+        |path| {
+            Ok(PermissionStore::open_existing_at(
+                path,
+                &settings.permissions,
+            )?)
+        },
+    )
+}
+
 /// Opens the stores of `folder`, builds the parts and spawns the engine. The rest of the start is
 /// [`Core::startup`], on the engine's task.
 fn open<T>(
@@ -520,22 +551,10 @@ fn open<T>(
         |path| Store::open_existing(path, &settings.store),
     )?;
     let store = Arc::new(store);
-    let permissions = folder.open_store(
-        StoreName::Permissions,
-        &permissions_db,
-        |path| {
-            // Before there is a new one, so that no crash leaves a step that looks as if it did not start.
-            store.doubt_operations()?;
-            Ok(PermissionStore::create_at(path, &settings.permissions)?)
-        },
-        |path| {
-            Ok(PermissionStore::open_existing_at(
-                path,
-                &settings.permissions,
-            )?)
-        },
-    )?;
+    let permissions = open_permissions(&folder, &permissions_db, settings, &store)?;
     let selected = choose_runtime(&config, &store, &db)?;
+    let standing = Standing::open(&store, selected).map_err(&chats)?;
+    let in_use = standing.agent().map_or(selected, |other| other.agent);
     let secret_key = layout.load_or_create_secret_key().map_err(&host)?;
     let (log, log_rx) = LogSink::channel();
     let (tool_server, tool_requests, permission_requests) =
@@ -548,8 +567,9 @@ fn open<T>(
     check_adapters(&parts).map_err(&host)?;
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
-    let mut snap =
-        first_snapshot(&config, &secret_key, &store, &parts, selected).map_err(&chats)?;
+    let mut snap = first_snapshot(&config, &secret_key, &store, &parts, in_use).map_err(&chats)?;
+    snap.selected_runtime = selected;
+    snap.standing_in = standing.agent().cloned();
     let max_waiting = config.settings.engine().limits.max_waiting;
     let mut waiting = WaitingLine::open(store.clone(), max_waiting).map_err(&chats)?;
     snap.waiting = waiting.changed().unwrap_or_default();
@@ -614,7 +634,8 @@ fn open<T>(
         tasks,
         last_op: 0,
         selected,
-        kind: selected,
+        standing,
+        kind: in_use,
         runtime: Runtime::Stopped,
         turn: None,
         waiting,
@@ -637,6 +658,7 @@ fn open<T>(
         approvals: approval::Services::new(permissions, parts.intent, parts.pages),
         checker,
         launched: None,
+        trial: None,
         history,
     };
     rt.spawn(core.run(secret_key, parts.sync, done_tx, ended_tx));
@@ -671,11 +693,11 @@ fn first_snapshot(
     key: &SecretKey,
     store: &Store,
     parts: &EngineParts,
-    selected: RuntimeKind,
+    in_use: RuntimeKind,
 ) -> Result<HostSnapshot> {
-    let mut snap = HostSnapshot::new(host_id_of(key), &config.name, &config.data_dir, selected);
+    let mut snap = HostSnapshot::new(host_id_of(key), &config.name, &config.data_dir, in_use);
     snap.model = ModelStatus::for_settings(&config.settings);
-    snap.runtime.description = Some(parts.adapters[&selected].describe());
+    snap.runtime.description = Some(parts.adapters[&in_use].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;
     snap.messages = store.open_messages()?;

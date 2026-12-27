@@ -165,7 +165,7 @@ fn checked_by(script: &Arc<Script>) -> Opts {
 }
 
 /// How long the full check of `part` may take, on a host that is [`limited`] to it.
-fn limit(part: PartId) -> Duration {
+pub(super) fn limit(part: PartId) -> Duration {
     let entry = packaged().iter().find(|entry| entry.id == part).unwrap();
     Limit::total(&entry.full.limit, &limited_to(part))
 }

@@ -108,3 +108,24 @@ async fn only_the_end_of_what_a_command_prints_is_kept() {
     let error = format!("{:#}", endless.unwrap_err());
     assert!(error.contains("a line of more than 64 bytes"), "{error}");
 }
+
+#[tokio::test]
+async fn the_steps_a_command_tells_are_shown_as_they_come() {
+    let folder = tempfile::tempdir().unwrap();
+    let (progress, mut steps) = ProgressSink::channel();
+    let mut told = Told::new("> ", &progress);
+    let script = "echo '> Checking out main (attempt 1 of 2)'; echo a detail; echo '>'; \
+                  mkfifo go; printf '> Installing '; echo dependencies; read -r line < go; exit 3";
+    let argv = shell(script);
+    let (settings, env) = (keeping(1000), environment());
+    let command = run_told(&settings, &argv, folder.path(), &env, &mut told);
+    let reads = async {
+        assert_eq!(steps.recv().await.unwrap(), "checking out main");
+        assert_eq!(steps.recv().await.unwrap(), "installing dependencies");
+        std::fs::write(folder.path().join("go"), "\n").unwrap();
+    };
+    let (ended, ()) = tokio::join!(command, reads);
+    ended.unwrap_err();
+    assert_eq!(told.last().unwrap(), "installing dependencies");
+    assert_eq!(steps.try_recv().ok(), None);
+}

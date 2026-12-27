@@ -191,6 +191,7 @@
     "updates": {
       "up_to_date": "Up to date",
       "available": "Update available: {latest}",
+      "waits": "Update available: {latest}. It waits until EVY uses {agent}.",
       "not_by_evy": "Update available: {latest}. {reason}.",
       "unknown": "EVY does not know yet if there is a newer version"
     },

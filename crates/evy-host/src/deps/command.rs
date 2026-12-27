@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -13,8 +14,9 @@ use tokio::process::Child;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::config::InstallSettings;
+use crate::deps::progress::ProgressSink;
 use crate::process_group::{
-    Killing, Signalled, end_group_now, gone_within, group_alive, new_session, signal_group,
+    Killing, Signalled, end_group_now, gone_within, group_alive, new_session,
 };
 
 tokio::task_local! {
@@ -59,6 +61,72 @@ pub(crate) async fn run(
     succeeded(settings, argv, &ended)
 }
 
+/// The steps that a command prints as it comes to them, each on a line of its own after `mark`.
+#[derive(Debug)]
+pub(crate) struct Told<'a> {
+    mark: &'a str,
+    progress: &'a ProgressSink,
+    /// What came of the line that has not ended.
+    line: Vec<u8>,
+    last: Option<String>,
+}
+
+impl<'a> Told<'a> {
+    pub(crate) fn new(mark: &'a str, progress: &'a ProgressSink) -> Told<'a> {
+        Told {
+            mark,
+            progress,
+            line: Vec::new(),
+            last: None,
+        }
+    }
+
+    /// The step it was at when it ended.
+    pub(crate) fn last(self) -> Option<String> {
+        self.last
+    }
+
+    /// Takes the next of what it printed. Of a line only the first `longest` bytes count.
+    fn hear(&mut self, printed: &[u8], longest: usize) {
+        for part in printed.split_inclusive(|byte| *byte == b'\n') {
+            let room = longest.saturating_sub(self.line.len());
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            if part.ends_with(b"\n") {
+                let line = std::mem::take(&mut self.line);
+                if let Some(step) = self.step(&String::from_utf8_lossy(&line)) {
+                    self.progress.report(step.as_str());
+                    self.last = Some(step);
+                }
+            }
+        }
+    }
+
+    /// The step `line` tells, as a status line goes on with it: "→ Checking out main (attempt 1 of 2)" is
+    /// "checking out main".
+    fn step(&self, line: &str) -> Option<String> {
+        let said = line.trim().strip_prefix(self.mark)?;
+        let said = said.split_once(" (").map_or(said, |(step, _)| step);
+        let mut letters = said.trim().chars().filter(|c| !c.is_control());
+        let first = letters.next()?;
+        Some(first.to_lowercase().chain(letters).collect())
+    }
+}
+
+/// [`run`], which shows the steps the command tells meanwhile.
+pub(crate) async fn run_told(
+    settings: &InstallSettings,
+    argv: &[String],
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    told: &mut Told<'_>,
+) -> Result<()> {
+    let limit = settings.step_timeout;
+    let longest = settings.output_max_bytes;
+    let hear = |printed: &[u8]| told.hear(printed, longest);
+    let ended = output_heard(settings, argv, cwd, env, limit, hear).await?;
+    succeeded(settings, argv, &ended)
+}
+
 pub(crate) fn succeeded(settings: &InstallSettings, argv: &[String], ended: &Output) -> Result<()> {
     if !ended.status.success() {
         let text = said(ended);
@@ -86,26 +154,46 @@ pub(crate) async fn output(
     env: &[(OsString, OsString)],
     limit: Duration,
 ) -> Result<Output> {
+    output_heard(settings, argv, cwd, env, limit, |_| ()).await
+}
+
+/// [`output`], of which `hear` gets all that goes to the standard output as it comes.
+async fn output_heard(
+    settings: &InstallSettings,
+    argv: &[String],
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    limit: Duration,
+    hear: impl FnMut(&[u8]),
+) -> Result<Output> {
     let mut running = Running::start(settings, argv, cwd, env)?;
     let kept = settings.output_max_bytes;
-    let stdout = read_end(running.child.stdout.take().context("no output")?, kept);
+    let stdout = running.child.stdout.take().context("no output")?;
+    let stdout = read_end(stdout, kept, hear);
     let stderr = read_end(
         running.child.stderr.take().context("no error output")?,
         kept,
+        |_| (),
     );
     let ended = {
-        let child = &mut running.child;
-        let ended = async { tokio::try_join!(child.wait(), stdout, stderr) };
+        let (child, killing) = (&mut running.child, &mut running.killing);
+        // What it started can hold its output open after it ended.
+        let waited_for = AtomicBool::new(false);
+        let status = async {
+            let status = child.wait().await;
+            waited_for.store(true, Ordering::Relaxed);
+            status
+        };
+        let ended = async { tokio::try_join!(status, stdout, stderr) };
         tokio::pin!(ended);
-        match timeout(limit, &mut ended).await {
-            Ok(ended) => Some(ended),
-            Err(_)
-                if signal_group(running.group, rustix::process::Signal::KILL)
-                    == Signalled::Refused =>
-            {
-                Some(ended.await)
+        if let Ok(ended) = timeout(limit, &mut ended).await {
+            Some(ended)
+        } else {
+            if waited_for.load(Ordering::Relaxed) {
+                killing.leader_waited_for();
             }
-            Err(_) => None,
+            let refused = killing.look() == Signalled::Refused;
+            if refused { Some(ended.await) } else { None }
         }
     };
     let Some(ended) = ended else {
@@ -138,7 +226,7 @@ pub(crate) async fn printed_line(
     let mut lines = BufReader::new(running.child.stdout.take().context("no output")?);
     let errors = running.child.stderr.take().context("no error output")?;
     // Read meanwhile, or a command that says much there would wait forever.
-    let errors = tokio::spawn(read_end(errors, kept));
+    let errors = tokio::spawn(read_end(errors, kept, |_| ()));
     let mut deadline = Instant::now() + settings.check_timeout;
     let mut found = None;
     let mut stdout = Vec::new();
@@ -189,11 +277,16 @@ async fn next_line(lines: &mut (impl AsyncBufRead + Unpin), longest: usize) -> R
     Ok(line)
 }
 
-/// Reads `from` to its end and keeps its last `kept` bytes.
-async fn read_end(mut from: impl AsyncRead + Unpin, kept: usize) -> std::io::Result<Vec<u8>> {
+/// Reads `from` to its end and keeps its last `kept` bytes. `hear` gets all of them.
+async fn read_end(
+    mut from: impl AsyncRead + Unpin,
+    kept: usize,
+    mut hear: impl FnMut(&[u8]),
+) -> std::io::Result<Vec<u8>> {
     let mut end = Vec::new();
     let mut chunk = Vec::with_capacity(kept);
     while from.read_buf(&mut chunk).await? > 0 {
+        hear(&chunk);
         keep_end(&mut end, &chunk, kept);
         chunk.clear();
     }
@@ -257,6 +350,9 @@ impl Running {
     fn kill(&mut self) -> Signalled {
         // An ended process counts until it is waited for.
         let waited_for = matches!(self.child.try_wait(), Ok(Some(_)));
+        if waited_for {
+            self.killing.leader_waited_for();
+        }
         match self.killing.look() {
             Signalled::Gone if !waited_for => Signalled::Sent,
             left => left,

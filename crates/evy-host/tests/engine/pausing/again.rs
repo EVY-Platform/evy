@@ -18,7 +18,7 @@ async fn asked_for(case: &str) -> (HostFixture, Model, Host, String, Hook) {
 
 impl Host {
     /// The page `hook` asks for is asked about, and I say no.
-    async fn asks_about(&mut self, hook: &Hook, page: &str) {
+    pub(crate) async fn asks_about(&mut self, hook: &Hook, page: &str) {
         let waiting = hook.ask("asks", call(page));
         let question = self.questions(1).await;
         self.answer(&question, OwnerDecision::Decline);

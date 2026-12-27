@@ -3,6 +3,10 @@
     "macos": "{home}/Library/Application Support/EVY/install.lock",
     "linux": "{home}/.local/share/EVY/install.lock"
   },
+  "kept": {
+    "macos": "{home}/Library/Application Support/EVY/kept",
+    "linux": "{home}/.local/share/EVY/kept"
+  },
   "purposes": {
     "model_server": { "use": "ollama", "options": ["ollama"] },
     "agent_runtime": { "options": ["pi", "hermes"] },

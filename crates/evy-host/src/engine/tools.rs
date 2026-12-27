@@ -36,6 +36,7 @@ impl Core {
         let Some(manager) = self.tools.manager.clone() else {
             return;
         };
+        self.judge_updates();
         loop {
             // What a stopped installer left may still change a tool.
             let settled = self.settled() && !self.fixes.stopping();
@@ -46,6 +47,9 @@ impl Core {
             match job {
                 Job::Look | Job::Check => self.look_at_tools(job, &manager),
                 Job::Do(change) => self.answer_tool_change(change, &manager),
+                Job::Accept(tool) => self.accept_update(tool, &manager),
+                Job::PutBack(tool, by) => self.begin_put_back(tool, by),
+                Job::Try(kind) => self.try_agent(kind),
             }
         }
     }
@@ -73,12 +77,31 @@ impl Core {
         }
     }
 
-    /// EVY may update `tool` by itself: its latest version did not fail, and its update does not wait for me.
-    fn may_update(&self, tool: usize) -> bool {
-        let name = &self.tools.all()[tool].name;
+    /// EVY may update `tool` by itself: its latest version did not fail, its update does not wait for me,
+    /// and an agent that runs from it is in use, or is my own and EVY looks whether it can return to it.
+    /// Nothing needs the new version of any other yet.
+    pub(super) fn may_update(&self, tool: usize) -> bool {
+        let managed = &self.tools.all()[tool];
+        let used = managed.runtimes.is_empty()
+            || managed.runtimes.contains(&self.kind)
+            || self.returns_by(managed);
         let holds = self.folder.local.holds();
-        let held = holds.iter().any(|hold| hold.update && hold.tool == *name);
-        !held && self.tools.entry(tool).is_untried()
+        let held = holds
+            .iter()
+            .any(|hold| hold.update && hold.tool == managed.name);
+        used && !held && self.tools.entry(tool).is_untried()
+    }
+
+    /// Queues every update that is known, in the order of the tools, so each is made after those it needs.
+    pub(super) fn queue_updates(&mut self) {
+        let uses = self.tool_uses();
+        for tool in 0..self.tools.all().len() {
+            if self.tools.update_state(tool, &uses) == UpdateState::Available
+                && self.may_update(tool)
+            {
+                self.tools.queue_update(tool);
+            }
+        }
     }
 
     /// Neither the runtime nor the model server is on its way up or down, so neither installs its
@@ -95,9 +118,10 @@ impl Core {
         runtime && model
     }
 
-    fn tool_uses(&self) -> Uses {
+    pub(super) fn tool_uses(&self) -> Uses {
         let switch = self.switch.as_ref().map(|s| s.to);
         Uses {
+            in_use: self.kind,
             runtimes: [Some(self.selected), Some(self.kind), switch],
             served: self.snap.model.version.clone(),
         }
@@ -111,7 +135,12 @@ impl Core {
         }
     }
 
-    fn begin_tool_job(&mut self, job: Job, stops_runtime: bool, stops_model: bool) -> u64 {
+    pub(super) fn begin_tool_job(
+        &mut self,
+        job: Job,
+        stops_runtime: bool,
+        stops_model: bool,
+    ) -> u64 {
         let op = self.next_op();
         self.tools.begin(Running {
             op,
@@ -134,7 +163,7 @@ impl Core {
             let newest = async {
                 match job {
                     Job::Check => manager.newest().await,
-                    Job::Look | Job::Do(_) => Vec::new(),
+                    _ => Vec::new(),
                 }
             };
             let look = async {
@@ -193,11 +222,15 @@ impl Core {
         }
     }
 
-    /// The runtime ended for the update in hand; `failed` says why it may not have.
+    /// The runtime ended for the update in hand, or for the way back from one; `failed` says why it may not
+    /// have.
     pub(super) fn on_stopped_for_update(&mut self, failed: Option<String>) {
-        match failed {
-            None => self.update_tool(),
-            Some(why) => self.give_up_update(anyhow!("stopping {}: {why}", self.kind)),
+        let failed = failed.map(|why| anyhow!("stopping {}: {why}", self.kind));
+        let job = self.tools.running().map(|running| running.job);
+        match (job, failed) {
+            (Some(Job::PutBack(tool, _)), failed) => self.put_back(tool, failed),
+            (_, None) => self.update_tool(),
+            (_, Some(error)) => self.give_up_update(error),
         }
     }
 
@@ -262,7 +295,7 @@ impl Core {
         });
     }
 
-    fn steps_of(&self, op: u64, going_back: bool) -> ProgressSink {
+    pub(super) fn steps_of(&self, op: u64, going_back: bool) -> ProgressSink {
         let tasks = self.tasks_tx.clone();
         ProgressSink::new(move |step| {
             let step = ToolMsg::Step {
@@ -275,7 +308,17 @@ impl Core {
     }
 
     fn change_tool(&mut self, op: u64, change: impl Future<Output = Changed> + Send + 'static) {
-        let done = move |changed| TaskMsg::Tools(ToolMsg::Changed { op, changed });
+        self.run_change(change, move |changed| ToolMsg::Changed { op, changed });
+    }
+
+    /// Makes `change` for the job in hand, whose stopper ends it.
+    pub(super) fn run_change<T: Send + 'static>(
+        &mut self,
+        change: impl Future<Output = Changed<T>> + Send + 'static,
+        told: impl Fn(Changed<T>) -> ToolMsg + Clone + Send + 'static,
+    ) {
+        let done = move |changed| TaskMsg::Tools(told(changed));
+        let panicked = done.clone();
         let stopper = self.tools.running().map(|running| running.stopper.clone());
         let stopper = stopper.unwrap_or_default();
         let change = async move {
@@ -285,15 +328,18 @@ impl Core {
                 Changed::failed(anyhow!(why.clone()), why)
             })
         };
-        self.spawn_task(async move { done(change.await) }, move |panic| {
-            done(Changed::failed(anyhow!(panic.clone()), panic))
+        let change = async move {
+            let changed = change.await;
+            done(changed)
+        };
+        self.spawn_task(change, move |panic| {
+            panicked(Changed::failed(anyhow!(panic.clone()), panic))
         });
     }
 
     pub(super) fn on_tools(&mut self, msg: ToolMsg) {
-        let (ToolMsg::Step { op, .. } | ToolMsg::Looked { op, .. } | ToolMsg::Changed { op, .. }) =
-            &msg;
-        if self.tools.running().is_none_or(|running| running.op != *op) {
+        let op = msg.op();
+        if self.tools.running().is_none_or(|running| running.op != op) {
             return;
         }
         match msg {
@@ -307,10 +353,8 @@ impl Core {
                     if running.stops_model {
                         self.model.show_update(step.clone());
                     }
-                    if let Job::Do(change) = running.job
-                        && change.by == ChangeBy::Fix
-                    {
-                        let tool = self.tools.all()[change.tool].name.clone();
+                    if let Some(tool) = running.fixes() {
+                        let tool = self.tools.all()[tool].name.clone();
                         self.hear_tool(&tool, step);
                     }
                 }
@@ -320,6 +364,8 @@ impl Core {
                 self.on_tools_looked_at(looked, newest);
             }
             ToolMsg::Changed { changed, .. } => self.on_tool_changed(changed),
+            ToolMsg::Settled { changed, .. } => self.on_settled(changed),
+            ToolMsg::Tried { ran, .. } => self.on_tried(&ran),
         }
     }
 
@@ -337,10 +383,12 @@ impl Core {
                 self.no_library(why);
             }
         }
+        if newest.is_empty() {
+            return;
+        }
+        self.tools.judge_again();
         let now = self.clock.now_ms();
-        let uses = self.tool_uses();
         let mut checked = Vec::new();
-        // In the order of the tools, so each is updated after those it needs.
         for (tool, newest) in newest.into_iter().enumerate() {
             let entry = self.tools.entry_mut(tool);
             match newest {
@@ -349,11 +397,6 @@ impl Core {
                     entry.known.checked_at_ms = Some(now);
                     entry.check_failure = None;
                     checked.push(entry.known.clone());
-                    if self.tools.update_state(tool, &uses) == UpdateState::Available
-                        && self.may_update(tool)
-                    {
-                        self.tools.queue_update(tool);
-                    }
                 }
                 Err(message) => {
                     self.log.warn(Component::Engine, message.clone());
@@ -361,12 +404,14 @@ impl Core {
                 }
             }
         }
+        self.standing.look_again();
+        self.queue_updates();
         self.tools_saved(self.store.save_tool_updates(&checked));
     }
 
     /// Saves where the tools are, and shows it. A server that was found keeps the version it said. One
     /// whose place cannot be saved has failed.
-    fn found_tools(&mut self, mut looked: Vec<Looked>) {
+    pub(super) fn found_tools(&mut self, mut looked: Vec<Looked>) {
         for looked in &mut looked {
             let Some(found) = looked.program.clone() else {
                 continue;
@@ -381,9 +426,16 @@ impl Core {
             }
         }
         self.tools.found(looked);
+        self.note_mine_changed();
     }
 
-    fn tools_saved(&self, saved: Result<()>) {
+    /// Saves what is known of the updates of `tool`.
+    pub(super) fn save_known(&self, tool: usize) {
+        let known = self.tools.entry(tool).known.clone();
+        self.tools_saved(self.store.save_tool_updates(&[known]));
+    }
+
+    pub(super) fn tools_saved(&self, saved: Result<()>) {
         if let Err(e) = saved.context("saving what is known of the tools") {
             self.chat_store_said(Component::Engine, &e);
         }
@@ -431,14 +483,13 @@ impl Core {
             }
         }
         if action == ToolAction::Update {
-            let known = entry.known.clone();
-            self.tools_saved(self.store.save_tool_updates(&[known]));
+            self.save_known(tool);
         }
         if running.stops_model {
             self.model.resume();
         }
         if running.stops_runtime {
-            self.launch(self.selected, StartReason::Manual, Preparation::Ensure);
+            self.launch(self.in_use(), StartReason::Manual, Preparation::Ensure);
         }
         self.tool_change_ended(change, result);
     }
@@ -451,6 +502,9 @@ impl Core {
             self.tools.ask_look();
             self.on_checker_installed(&name, result.as_ref().copied());
             return self.on_tool_installed(&name, result);
+        }
+        if change.action == ToolAction::Install && result.is_ok() {
+            self.look_at_held(&name);
         }
         if change.action != ToolAction::Update {
             return;

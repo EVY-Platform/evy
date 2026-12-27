@@ -875,6 +875,7 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
+            keeps_choice: false,
             step: SwitchStep::Start,
             started_at_ms: now_ms() - 3_000,
             error: None,

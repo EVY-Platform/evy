@@ -40,15 +40,21 @@ impl Core {
         }
     }
 
-    fn stop_fix(&mut self, target: &Target) {
+    pub(super) fn stop_fix(&mut self, target: &Target) {
         let by = match self.fixes.mend(target).map(|mend| &mend.state) {
             Some(State::Working(hand)) => Some(hand.by.clone()),
             _ => self.launch_of(target).then_some(By::Launch),
         };
+        let agent = match target {
+            Target::Part(part) => part.as_agent(),
+            Target::Tool(_) | Target::Update(_) => None,
+        };
         let tool = match by {
-            Some(By::Launch) => self.kind.features_program().to_owned(),
+            Some(By::Launch | By::Switch(_)) => {
+                (agent.unwrap_or(self.kind).features_program()).to_owned()
+            }
             Some(By::Tool(tool)) => tool,
-            Some(By::Work { .. }) | None => target.subject(),
+            Some(By::Work { .. } | By::OtherAgent) | None => target.subject(),
         };
         let line = format!("I stopped the fix of {}", target.subject());
         self.log.info(Component::Engine, line);
@@ -66,6 +72,10 @@ impl Core {
         if let Target::Update(tool) = target {
             self.release_update(tool);
             return (self.tools).ask(tool, ToolAction::Update);
+        }
+        if matches!(target, Target::Part(part) if part.as_agent().is_some()) {
+            // Whatever ended the change to it, it may stand in again.
+            self.health.failed_agents.remove(&self.other_agent());
         }
         let kind = match end {
             End::Held { tool, reason, kind } => {
@@ -87,9 +97,16 @@ impl Core {
         };
         let list = self.fixes.handlers.list(target);
         let handler = kind.and_then(|kind| self.fixes.handlers.of(target, kind));
-        let goes_straight = matches!(handler, Some(FixHandler::Work(_) | FixHandler::Tool(_)))
-            && (kind.zip(self.fixes.mend_mut(target)))
-                .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
+        let goes_straight = matches!(
+            handler,
+            Some(
+                FixHandler::Work(_)
+                    | FixHandler::Tool(_)
+                    | FixHandler::PutBack
+                    | FixHandler::OtherAgent
+            )
+        ) && (kind.zip(self.fixes.mend_mut(target)))
+            .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
         match *target {
             Target::Part(part) if !goes_straight => {
                 let op = self.prove(part);

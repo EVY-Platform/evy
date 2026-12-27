@@ -20,7 +20,7 @@ impl Core {
     /// Logs a warning when the model serves less context than the selected runtime plans for: the
     /// model manager does not know which runtime is selected.
     pub(super) fn check_model_context(&mut self) {
-        let expected = self.adapter(self.selected).context_window();
+        let expected = self.adapter(self.in_use()).context_window();
         if let Some(len) = self.snap.model.context_length
             && len < expected
             && self.context_warned != Some(len)
@@ -31,7 +31,7 @@ impl Core {
                 format!(
                     "the model serves a {len}-token context but {} expects {expected}; \
                      long chats may be cut short",
-                    self.selected.display_name()
+                    self.in_use().display_name()
                 ),
             );
         }

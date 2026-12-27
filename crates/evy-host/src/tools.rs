@@ -157,6 +157,18 @@ impl ToolServer {
         endpoints
     }
 
+    /// Fresh tokens for the launch `launch` of an agent that is tried beside the one that runs, whose own
+    /// stay.
+    pub(crate) fn issue_trial(&self, launch: u64) -> LaunchEndpoints {
+        let mut ingress = self.ingress.lock().expect("ingress lock");
+        let (_, tokens) = ingress.trial.insert((launch, Tokens::fresh()));
+        endpoints(self.local, tokens)
+    }
+
+    pub(crate) fn revoke_trial(&self) {
+        self.ingress.lock().expect("ingress lock").trial = None;
+    }
+
     /// Where the current launch reaches EVY, when one holds tokens.
     #[cfg(feature = "test-support")]
     pub(crate) fn launch_watch(&self) -> Box<dyn Fn() -> Option<LaunchEndpoints> + Send + Sync> {

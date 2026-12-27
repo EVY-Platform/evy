@@ -1,6 +1,6 @@
-//! Looks up the latest version, brings a copy that is there up to date and goes back to its earlier
-//! version when the new one does not work, or when the host ended before it knew. Also removes a copy
-//! EVY installed.
+//! Looks up the latest version and brings a copy that is there up to date. The version before it is
+//! kept until the new one is accepted. EVY goes back to it when the new one does not work, or when the
+//! host ended during the update. Also removes a copy EVY installed.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use evy_contracts::installs::Source;
 use evy_contracts::{fill, version};
 
-use super::kept::{self, Brew, Kept, KeptBy};
+use super::kept::{self, Brew, Kept, KeptBy, KeptState};
 use super::published::Asking;
 use super::spec::{Change, Evidence, HOMEBREW, Step};
 use super::{Setting, SystemTool, ask_version, ownership, runnable};
@@ -18,9 +18,10 @@ use crate::deps::elevate::Refused;
 use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::{
-    AfterFailure, FailedUpdate, Maintained, Resolved, UpdateProgress, UpdateWay,
+    AfterFailure, FailedUpdate, Maintained, Pending, Resolved, UpdateProgress, UpdateWay, WentBack,
 };
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
+use crate::fresh::new_id;
 
 /// What updates a copy.
 enum Updater {
@@ -87,6 +88,45 @@ impl Maintained for SystemTool {
         }
     }
 
+    fn pending(&self, current: Option<&Resolved>) -> Result<Option<Pending>> {
+        if self.place.named.is_some() {
+            return Ok(None);
+        }
+        let kept = ownership::read::<Kept>(&self.kept_path())?;
+        let ours = |kept: &Kept| current.is_none_or(|it| it.program == kept.program.program);
+        Ok(kept.filter(ours).and_then(|kept| kept.pending()))
+    }
+
+    async fn accept(&self, id: &str) -> Result<()> {
+        match self.kept_pending(id)?.map(|(kept, _)| kept.state) {
+            Some(KeptState::Pending { .. }) => self.forget().await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn put_back(
+        &self,
+        id: &str,
+        needs: &[PathBuf],
+        progress: &ProgressSink,
+    ) -> Result<Option<WentBack>> {
+        let Some((mut kept, new)) = self.kept_pending(id)? else {
+            return Ok(None);
+        };
+        // From here on whoever looks takes it to its end.
+        kept.state = KeptState::GoingBack {
+            version: new.clone(),
+        };
+        ownership::write(&self.kept_path(), &kept)?;
+        self.prepare_work().await?;
+        let back = self.go_back(kept, needs, progress).await;
+        let cleared = self.clear_work().await;
+        match back {
+            Ok(old) => cleared.map(|()| Some(WentBack { new, old })),
+            Err(error) => Err(and_then(error, cleared)),
+        }
+    }
+
     async fn remove(&self, program: &Resolved) -> Result<()> {
         let named = self.place.named.is_some();
         let installed = self.installed()?;
@@ -111,14 +151,18 @@ impl Maintained for SystemTool {
 }
 
 impl SystemTool {
-    /// Holds a copy of the files an update replaces.
-    fn kept_folder(&self) -> PathBuf {
-        self.place.work.with_extension("kept")
+    /// Beside [`Place::kept`](super::Place::kept), the copy of the files an update replaces: a [`Kept`].
+    fn kept_path(&self) -> PathBuf {
+        self.place.kept.with_extension("json")
     }
 
-    /// Beside [`Self::kept_folder`]: a [`Kept`].
-    fn kept_path(&self) -> PathBuf {
-        self.place.work.with_extension("kept.json")
+    /// The record of the pending update `id`, and the version it brought.
+    fn kept_pending(&self, id: &str) -> Result<Option<(Kept, String)>> {
+        let kept = ownership::read::<Kept>(&self.kept_path())?;
+        Ok(kept.and_then(|kept| {
+            let pending = kept.pending().filter(|pending| pending.id == id)?;
+            Some((kept, pending.version))
+        }))
     }
 
     fn updater(&self, program: &Path) -> Result<Updater> {
@@ -224,7 +268,7 @@ impl SystemTool {
                 ]
             }
             None => vec![
-                ("kept", path_text(&self.kept_folder())?.to_owned()),
+                ("kept", path_text(&self.place.kept)?.to_owned()),
                 ("version", before.version.clone().unwrap_or_default()),
             ],
         };
@@ -255,8 +299,8 @@ impl SystemTool {
         let prepared = self.steps_in(preparing, &setting, updating).await;
         prepared.map_err(unchanged)?;
         let kept = self.keep(before, brew, updating).await;
-        let kept = kept.map_err(unchanged)?;
-        let error = match self.change(&kept, &changing, &setting, updating).await {
+        let mut kept = kept.map_err(unchanged)?;
+        let error = match self.change(&mut kept, &changing, &setting, updating).await {
             Ok(updated) => return Ok(updated),
             Err(Stopped::Refused(error)) => {
                 return Err(unchanged(and_then(error, self.forget().await)));
@@ -264,7 +308,7 @@ impl SystemTool {
             Err(Stopped::Failed(error)) => error,
         };
         let after = match self.go_back(kept, needs, &progress.going_back).await {
-            Ok(()) => AfterFailure::WentBack,
+            Ok(_) => AfterFailure::WentBack,
             Err(why) => AfterFailure::Lost(why),
         };
         Err(FailedUpdate { error, after })
@@ -282,25 +326,29 @@ impl SystemTool {
             KeptBy::Homebrew { versions, brew }
         } else {
             progress.report(&MESSAGES.keeping);
+            // One may be there of another copy, which has nothing to do with what is kept now.
+            remove_if_present(&self.kept_path())?;
             let places = self.filled(self.steps().keep())?;
-            let (copied, folder) = (places.clone(), self.kept_folder());
+            let (copied, folder) = (places.clone(), self.place.kept.clone());
             blocking("keeping a version", move || kept::keep(&copied, &folder)).await?;
             KeptBy::Files(places)
         };
         let kept = Kept {
+            id: new_id(),
             program,
             by,
-            failed: false,
+            host: self.place.data.clone(),
+            state: KeptState::Changing,
         };
         ownership::write(&self.kept_path(), &kept)?;
         Ok(kept)
     }
 
-    /// Runs the steps that change the tool and checks what they left. From its last line on, the host
-    /// goes on with the new version whenever it ends.
+    /// Runs the steps that change the tool and checks what they left. From its last line on the update
+    /// is pending, whenever the host ends.
     async fn change(
         &self,
-        kept: &Kept,
+        kept: &mut Kept,
         steps: &[&Step],
         setting: &Setting<'_>,
         progress: &ProgressSink,
@@ -321,7 +369,10 @@ impl SystemTool {
                 self.settle(updated.version.clone())?;
             }
             self.clear_work().await?;
-            remove_if_present(&self.kept_path())?;
+            let version = updated.version.clone();
+            let version = version.context("the new program says no version")?;
+            kept.state = KeptState::Pending { version };
+            ownership::write(&self.kept_path(), kept)?;
             Ok(updated)
         };
         updated.await.map_err(Stopped::Failed)
@@ -372,14 +423,26 @@ impl SystemTool {
         })
     }
 
-    /// Puts the version of `kept` back and checks it. When that fails, what is kept stays.
-    async fn go_back(&self, kept: Kept, needs: &[PathBuf], progress: &ProgressSink) -> Result<()> {
-        let ended = self.put_back(&kept, needs, progress).await;
-        let Err(error) = ended else {
-            return self.forget().await;
+    /// Puts the version of `kept` back, checks it and returns it. When that fails, what is kept stays.
+    async fn go_back(
+        &self,
+        kept: Kept,
+        needs: &[PathBuf],
+        progress: &ProgressSink,
+    ) -> Result<String> {
+        let error = match self.restore(&kept, needs, progress).await {
+            Ok(version) => return self.forget().await.map(|()| version),
+            Err(error) => error,
+        };
+        let version = match &kept.state {
+            KeptState::Changing => None,
+            KeptState::Pending { version } | KeptState::GoingBack { version } => {
+                Some(version.clone())
+            }
+            KeptState::Failed { version } => version.clone(),
         };
         let failed = Kept {
-            failed: true,
+            state: KeptState::Failed { version },
             ..kept
         };
         Err(and_then(
@@ -388,12 +451,12 @@ impl SystemTool {
         ))
     }
 
-    async fn put_back(
+    async fn restore(
         &self,
         kept: &Kept,
         needs: &[PathBuf],
         progress: &ProgressSink,
-    ) -> Result<()> {
+    ) -> Result<String> {
         progress.report(&MESSAGES.going_back);
         let before = &kept.program;
         let back = self.steps().steps_of(Change::Back);
@@ -409,7 +472,7 @@ impl SystemTool {
                 self.steps_in(&HOMEBREW.link, &setting, progress).await?;
             }
             KeptBy::Files(places) if back.is_empty() => {
-                let (places, folder) = (places.clone(), self.kept_folder());
+                let (places, folder) = (places.clone(), self.place.kept.clone());
                 blocking("putting a version back", move || {
                     kept::put_back(&places, &folder)
                 })
@@ -423,8 +486,9 @@ impl SystemTool {
         self.verify_restored(kept, needs).await
     }
 
-    /// The version that was kept is the one there again, which then is EVY's if that one was.
-    async fn verify_restored(&self, kept: &Kept, needs: &[PathBuf]) -> Result<()> {
+    /// The version that was kept is the one there again. It then is EVY's if that one was, which only
+    /// the host that installed it can tell.
+    async fn verify_restored(&self, kept: &Kept, needs: &[PathBuf]) -> Result<String> {
         let before = &kept.program;
         let version = match (&self.spec.check.by, &kept.by) {
             (Evidence::Server { url, version }, KeptBy::Files(_)) => {
@@ -441,26 +505,43 @@ impl SystemTool {
         if let (Some(old), Some(now)) = (&before.version, &version) {
             ensure!(now == old, "version {now} is there and not {old}");
         }
-        if before.source == Source::InstalledByEvy {
-            self.settle(version.or_else(|| before.version.clone()))?;
+        let version = version.or_else(|| before.version.clone());
+        if before.source == Source::InstalledByEvy && kept.host == self.place.data {
+            self.settle(version.clone())?;
         }
-        Ok(())
+        version.context("the earlier program says no version")
     }
 
-    /// Ends what a host that ended during an update left: it goes back, unless that failed before and
-    /// there is a copy that works since.
+    /// Ends what a host that ended during an update or the way back from one left: it goes back, unless that
+    /// failed before and there is a copy that works since. A pending update stays, unless another version took the place
+    /// of the one it brought.
     pub(super) async fn recover(&self, needs: &[PathBuf]) -> Result<()> {
         let Some(kept) = ownership::read::<Kept>(&self.kept_path())? else {
             return self.clear_kept().await;
         };
-        if kept.failed && self.search(needs).await?.found.is_some() {
-            return self.forget().await;
+        match &kept.state {
+            KeptState::Changing | KeptState::GoingBack { .. } => {}
+            KeptState::Pending { version } => {
+                let env = self.environment(needs)?;
+                let there = self.version_of(&kept.program.program, &env).await;
+                return match there {
+                    Ok(Some(there)) if there != *version => self.forget().await,
+                    // One that does not run is put back by whoever judges it.
+                    _ => Ok(()),
+                };
+            }
+            KeptState::Failed { version } => {
+                let found = self.search(needs).await?.found;
+                if found.is_some_and(|found| version.is_none() || found.version != *version) {
+                    return self.forget().await;
+                }
+            }
         }
         self.prepare_work().await?;
         let back = self.go_back(kept, needs, &ProgressSink::discard()).await;
         let cleared = self.clear_work().await;
         match back {
-            Ok(()) => cleared,
+            Ok(_) => cleared,
             Err(error) => Err(and_then(error, cleared)),
         }
     }
@@ -471,7 +552,7 @@ impl SystemTool {
     }
 
     async fn clear_kept(&self) -> Result<()> {
-        let folder = self.kept_folder();
+        let folder = self.place.kept.clone();
         // Every look comes here, and there is almost never one.
         if folder
             .symlink_metadata()

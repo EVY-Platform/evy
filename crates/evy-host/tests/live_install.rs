@@ -8,6 +8,7 @@
 
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use evy_contracts::version;
@@ -66,13 +67,31 @@ fn adapter(kind: RuntimeKind, config: &HostConfig) -> Box<dyn RuntimeAdapter> {
     }
 }
 
-/// Prepares `runtime` and returns what the status line said meanwhile.
+/// Prepares `runtime` and returns what the status line said meanwhile. Between two steps it was never
+/// silent for as long as EVY takes for a broken agent.
 async fn prepare(runtime: &dyn RuntimeAdapter) -> Vec<String> {
-    let (progress, mut steps) = ProgressSink::channel();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let progress = ProgressSink::new(move |step| tell.send((Instant::now(), step)).unwrap());
+    let began = Instant::now();
     let prepared = runtime.prepare(&progress).await;
-    let steps = std::iter::from_fn(|| steps.try_recv().ok()).collect();
-    prepared.unwrap_or_else(|e| panic!("preparing {}: {e:#}\nafter {steps:#?}", runtime.kind()));
-    steps
+    let ended = Instant::now();
+    let told: Vec<(Instant, String)> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+    let kind = runtime.kind();
+    prepared.unwrap_or_else(|e| panic!("preparing {kind}: {e:#}\nafter {told:#?}"));
+
+    let silent = Settings::defaults().engine().fixes.silent_timeout;
+    let begins = std::iter::once(began).chain(told.iter().map(|(at, _)| *at));
+    let ends = told.iter().map(|(at, _)| *at).chain([ended]);
+    let steps = std::iter::once("its beginning").chain(told.iter().map(|(_, step)| step.as_str()));
+    for ((begin, end), step) in begins.zip(ends).zip(steps) {
+        let took = end - begin;
+        eprintln!("{kind}: {took:?} after {step:?}");
+        assert!(
+            took < silent,
+            "{kind} was silent for {took:?} after {step:?}"
+        );
+    }
+    told.into_iter().map(|(_, step)| step).collect()
 }
 
 /// The versions found are known, and a latest release has everything the table gives a version.
@@ -168,10 +187,15 @@ async fn the_official_installers_leave_both_runtimes_ready() {
         assert_described(&runtime.describe());
         assert_programs(&*runtime, config.install_home.as_ref().unwrap());
 
+        let begins = Instant::now();
         let started = (runtime
             .start(LogSink::stderr(), route.endpoint().into())
             .await)
             .unwrap_or_else(|e| panic!("starting {kind}: {e:#}"));
+        let took = begins.elapsed();
+        eprintln!("{kind}: started in {took:?}");
+        // Every other live test waits so long for an agent that is installed.
+        assert!(took < TIMING.live(), "{kind} started in {took:?}");
         assert_eq!(started.info.name, ADAPTERS.agents.of(kind));
         let sessions = started.conn.list_sessions().await;
         assert_eq!(

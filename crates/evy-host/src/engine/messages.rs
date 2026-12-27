@@ -5,6 +5,7 @@ use evy_contracts::messages::{EvyMessage, MessageKind};
 
 use super::Core;
 use super::messages_state::Saying;
+use super::standing_state::STANDING_IN;
 use crate::api::{Event, StoreName};
 use crate::config::Component;
 
@@ -50,6 +51,7 @@ impl Core {
             MessageKind::MissedRun => self.answer_missed(message, choice),
             MessageKind::UnsureAction => self.answer_unsure(message, choice),
             MessageKind::Fix => self.answer_fix(&message.subject, choice),
+            MessageKind::Notice if message.subject == STANDING_IN => self.try_mine(),
             MessageKind::Notice => {
                 let line = "nothing acts on an answer to a notice";
                 self.log.error(Component::Engine, line);

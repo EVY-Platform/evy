@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use super::download::Unreached;
 use super::elevate::Refused;
 use super::progress::ProgressSink;
-use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved};
+use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved, WentBack};
 use crate::config::InstallSettings;
 use crate::config::timing::Backoff;
 use crate::disk::{is_locked, try_lock};
@@ -37,7 +37,7 @@ pub(crate) struct Messages {
     /// `{variable}` and the `{program}` it names, which is not the tool.
     pub(super) named: String,
     /// `{tool}`, which is in none of its places.
-    pub(super) missing: String,
+    pub(crate) missing: String,
     /// `{tool}` at `{program}` is of `{version}`, below the `{needed}` its runtime cannot do without.
     pub(crate) too_old: String,
     /// Why the agent is `{unfit}`, and its `{program}`, which EVY did not install.
@@ -64,6 +64,12 @@ pub(crate) struct Messages {
     pub(super) keeping: String,
     pub(super) going_back: String,
     pub(super) not_updated: NotUpdated,
+    /// Why no update begins on a tool whose last one is pending.
+    pub(crate) unjudged: String,
+    /// `{tool}` was put back from the version `{new}` to `{old}`.
+    went_back: String,
+    /// `{tool}` was not, for `{reason}`.
+    pub(super) not_put_back: String,
     /// `{tool}` and the `{step}` of its update, for which the runtime is stopped.
     pub(crate) updating: String,
     /// `{tool}` and the `{reason}`, for each of these.
@@ -83,6 +89,8 @@ pub(crate) struct Messages {
     retried: String,
     /// It waits for me.
     pub(crate) stopped: String,
+    /// The `{failure}` of an installer that told the `{step}` it was at.
+    pub(super) failed_at: String,
     /// The reason of an install that I stopped.
     pub(crate) by_me: String,
 }
@@ -95,6 +103,12 @@ pub(super) struct NotUpdated {
     went_back: String,
     /// `{lost}`: why it did not go back.
     lost: String,
+}
+
+/// Whether `step`, which a runtime reported while it prepared, is one of an install.
+pub(crate) fn is_install_step(step: &str) -> bool {
+    let named = MESSAGES.installing.split_once("{tool}");
+    named.is_some_and(|(installing, _)| step.starts_with(installing))
 }
 
 /// Shows the steps of an install in `shown` with the `label` of its tool, for one that shows among
@@ -120,6 +134,17 @@ impl FailedUpdate {
         fill(
             template,
             &[("tool", label), ("reason", &reason), ("lost", &lost)],
+        )
+    }
+}
+
+impl WentBack {
+    /// What to tell me. `label` is the name messages use for the tool.
+    pub fn message(&self, label: &str) -> String {
+        let WentBack { new, old } = self;
+        fill(
+            &MESSAGES.went_back,
+            &[("tool", label), ("new", new), ("old", old)],
         )
     }
 }

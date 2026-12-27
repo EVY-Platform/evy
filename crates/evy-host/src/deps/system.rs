@@ -23,6 +23,7 @@ use evy_contracts::version;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use super::command::Told;
 use super::elevate::{self, Refused};
 use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
@@ -63,6 +64,9 @@ pub(crate) struct Place {
     pub data: PathBuf,
     /// Holds the downloads. Exists only while the installer runs.
     pub work: PathBuf,
+    /// Holds the version an update replaces, until the new one is judged. Beside it, as `.json`, is
+    /// what that update is.
+    pub kept: PathBuf,
     /// The only program that will do, when I name one.
     pub named: Option<NamedProgram>,
     /// Folders to look in before the spec's own.
@@ -74,13 +78,14 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// Where the host `config` is for has `tool`, which I can name with the variable `named_by`. In a
-    /// folder that stands for this computer, the folders of the real one's `PATH` do not count.
+    /// Where the host `config` is for has `tool`, which I can name with the variable `named_by`, and
+    /// where all of my hosts have the version of it that is `kept`. In a folder that stands for this
+    /// computer, the folders of the real one's `PATH` do not count.
     pub(super) fn for_host(
         config: &HostConfig,
         owner: &HostEnvironment,
-        tool: &str,
-        named_by: Option<&str>,
+        (tool, named_by): (&str, Option<&str>),
+        kept: PathBuf,
         values: Vec<(String, String)>,
     ) -> Result<Place> {
         let programs = config.settings.programs();
@@ -99,6 +104,7 @@ impl Place {
             root: config.install_home.clone(),
             data: std::path::absolute(&config.data_dir)?,
             work: config.layout().system_install_dir(tool),
+            kept,
             named,
             search_path,
             values,
@@ -417,8 +423,19 @@ impl SystemTool {
         progress: &ProgressSink,
     ) -> Result<()> {
         progress.report(step.fill(setting.change, &step.name));
-        let ended = self.perform(step, setting).await;
-        ended.map_err(|error| explained(error, &step.fill(setting.change, &step.failure)))
+        let tells = match &step.action {
+            Action::Run { tells, .. } => tells.as_deref(),
+            Action::Download { .. } | Action::Latest(_) => None,
+        };
+        let mut told = tells.map(|mark| Told::new(mark, progress));
+        let ended = self.perform(step, setting, told.as_mut()).await;
+        ended.map_err(|error| {
+            let mut failure = step.fill(setting.change, &step.failure);
+            if let Some(at) = told.and_then(Told::last) {
+                failure = fill(&MESSAGES.failed_at, &[("failure", &failure), ("step", &at)]);
+            }
+            explained(error, &failure)
+        })
     }
 
     /// The program an installer left, once it passed the spec's check.
@@ -446,7 +463,12 @@ impl SystemTool {
         })
     }
 
-    async fn perform(&self, step: &Step, setting: &Setting<'_>) -> Result<()> {
+    async fn perform(
+        &self,
+        step: &Step,
+        setting: &Setting<'_>,
+        told: Option<&mut Told<'_>>,
+    ) -> Result<()> {
         let Place { settings, work, .. } = &self.place;
         let Setting {
             change,
@@ -500,6 +522,7 @@ impl SystemTool {
                 command,
                 script,
                 admin,
+                ..
             } => {
                 let mut argv = (command.iter())
                     .map(|word| match script {
@@ -523,6 +546,8 @@ impl SystemTool {
                 };
                 if elevated {
                     elevate::run(self.place.os, &self.root(), settings, &argv, work, env).await
+                } else if let Some(told) = told {
+                    command::run_told(settings, &argv, work, env, told).await
                 } else {
                     command::run(settings, &argv, work, env).await
                 }
