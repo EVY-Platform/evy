@@ -6,12 +6,12 @@ use evy_host::runtime::profiles;
 
 use super::*;
 
-fn chosen(layers: &[&str]) -> Settings {
+pub(super) fn chosen(layers: &[&str]) -> Settings {
     let names = layers.iter().map(|layer| format!("EVY_{layer}_MODEL"));
     Settings::resolve(&Environment::from_pairs(names.map(|name| (name, "claude")))).unwrap()
 }
 
-fn signed_out() -> CheckFault {
+pub(super) fn signed_out() -> CheckFault {
     ClaudeFault::Refused("Not logged in".to_owned()).into()
 }
 
@@ -74,7 +74,7 @@ async fn a_claude_that_is_signed_out_blocks_the_work_that_needs_it() {
     let fixture = HostFixture::new();
     let (script, mut asks) = Script::holding(&[Of::Claude]);
     let opts = Opts {
-        settings: Some(chosen(&["REQUESTS"])),
+        settings: Some(chosen(&["PERMISSIONS"])),
         ..checked_by(&script)
     };
     let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
@@ -99,7 +99,7 @@ async fn a_request_claude_could_not_read_has_claude_checked() {
     fixture.fakes.pi.hold_turns().unwrap();
     let (script, _asks) = Script::holding(&[]);
     let opts = Opts {
-        settings: Some(chosen(&["REQUESTS"])),
+        settings: Some(chosen(&["PERMISSIONS"])),
         intent: Arc::new(|_| Box::pin(std::future::ready(None))),
         ..checked_by(&script)
     };
@@ -123,7 +123,7 @@ async fn a_task_waits_for_a_claude_that_is_signed_out_and_goes_on_after_i_sign_i
     fixture.fakes.pi.hold_turns().unwrap();
     let (script, mut asks) = Script::holding(&[]);
     let opts = Opts {
-        settings: Some(chosen(&["REQUESTS"])),
+        settings: Some(chosen(&["PERMISSIONS"])),
         intent: Arc::new(|_| Box::pin(std::future::ready(None))),
         ..checked_by(&script)
     };

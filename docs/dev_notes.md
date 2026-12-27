@@ -100,22 +100,25 @@ A computer that needs longer than this fails the check. Raise the limit there, a
 
 ## Using Claude while you develop
 
-EVY asks the local model everywhere. In a development build on your own computer, you can have Claude Sonnet 5.6 answer instead, one layer at a time. A release build refuses to start with Claude chosen.
+EVY asks the local model everywhere. In a development build on your own computer, you can have Claude Sonnet 5.6 answer instead, for each use by itself. A release build shows no choice, and refuses to start with Claude chosen.
 
-| Layer | Variable | In `models.json` | What Claude gets | How it is reached |
+| Use | Variable | In `models.json` | What Claude gets | How it is reached |
 |---|---|---|---|---|
 | The chat, in Pi and Hermes | `EVY_CHAT_MODEL` | `chat` | The whole chat, with what the agent's tools return | Pi through Claude Code, Hermes by itself |
-| Reading what you asked for (permissions) | `EVY_REQUESTS_MODEL` | `requests` | Your messages | `claude -p` |
-| Naming a website (permissions) | `EVY_PAGES_MODEL` | `pages` | The site's address and title | `claude -p` |
-| Reading a message sent during a task (steering) | `EVY_STEERING_MODEL` | `steering` | The task and the message | `claude -p` |
+| Permissions: reading what you asked for, and naming a website | `EVY_PERMISSIONS_MODEL` | `permissions` | Your messages, and the site's address and title | `claude -p` |
+| Steering: reading a message sent during a task | `EVY_STEERING_MODEL` | `steering` | The task and the message | `claude -p` |
 
-Each is `local` or `claude`. To keep a choice, write `models.json` in the [data directory](../README.md#configuration), with only the keys you want to change:
+**To choose**, open the **Tools** panel and pick **Local model** or **Claude** for each use, under **What answers**. EVY first looks whether Claude answers there (for a chat in Hermes, whether Hermes is signed in). If it does not, the panel says why and nothing changes. If it does, EVY saves the choice in `models.json` in the [data directory](../README.md#configuration) and follows it at once. For the chat it writes the profiles of both agents and starts the running one again. You cannot choose while a task runs.
+
+You can also write `models.json` yourself while EVY is closed, with only the keys you want to change:
 
 ```json
-{ "chat": "claude", "requests": "claude", "pages": "claude", "steering": "claude" }
+{ "chat": "claude", "permissions": "claude", "steering": "claude" }
 ```
 
-A variable wins over the file for one run: `EVY_CHAT_MODEL=local cargo run -p evy-desktop`. `EVY_CLAUDE_MODEL`, or `claude_model` in the file, names another Claude model. EVY reads both when it starts, and so do the live tests and `model_benchmark`. They read the file in the default data directory, or in `EVY_DATA_DIR`.
+A variable wins over the file for one run, and the panel then shows which variable it is: `EVY_CHAT_MODEL=local cargo run -p evy-desktop`. `EVY_CLAUDE_MODEL`, or `claude_model` in the file, names another Claude model. The live tests and `model_benchmark` read the same variables and the file in the default data directory, or in `EVY_DATA_DIR`.
+
+**To add a source**, give it a name in `Source` (`config/claude.rs`), and an implementation of `Provider` and the part that has to work for it in [`engine/intent/provider.rs`](../crates/evy-host/src/engine/intent/provider.rs). For the chat, `runtime/profiles.rs` says what an agent's profile names for it. Permissions and steering do not go through an agent. Measured on 28 December 2026 with six questions: Pi on the local model gave a usable answer to two and ran over 45 s on three, where Ollama answered all six. Pi on Claude answered all six in 1.2 to 4.2 s, but it saves a transcript of each question in your Claude Code folder and cannot be held to the shape of the answer. `claude -p` does neither.
 
 **Sign in.** EVY never reads, copies or stores a login.
 

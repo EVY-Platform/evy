@@ -65,7 +65,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// evy.db                        SQLite
 /// local.json                    what must be readable without the stores: my drafts and my stops
 /// sync.addr                     bound sync socket addresses (written by the engine)
-/// models.json                   which model each layer asks, when I chose one (EVY only reads it)
+/// models.json                   which model each layer asks, when I chose one (the Tools panel writes it)
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
 /// logs/hermes-gateway.log       output of the Hermes gateway

@@ -544,7 +544,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 ├── local.json                 which stores were made, drafts, saved stops and my other computers
 ├── evy.db                     SQLite, WAL, synchronous=FULL
 ├── sync.addr                  the sync socket addresses this host bound
-├── models.json                which layers ask Claude, when I wrote it (development builds)
+├── models.json                what answers the chat, the permissions and the steering, as chosen in the Tools panel (development builds)
 ├── logs/host.log              host log (the debug panel keeps the last 500 lines)
 ├── logs/ollama.log            output of an ollama serve this host started
 ├── logs/hermes-gateway.log    output of the Hermes gateway
@@ -1225,7 +1225,8 @@ sequenceDiagram
 
 <section id="model">
   <h2>Model and Ollama</h2>
-  <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both, and so does a choice in the app: <a href="../crates/evy-host/src/engine/pair.rs"><code>engine/pair.rs</code></a> lists the models at an address, runs the full check on what I choose, writes both profiles, saves the pair as <code>model_pair</code> and moves the model manager, the three clients, the fixes and the agent to it without a restart. A variable wins over the saved pair. A development build can <a href="dev_notes.md#using-claude-while-you-develop">use Claude</a> for the chat and for each of the host's own questions.</p>
+  <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both, and so does a choice in the app: <a href="../crates/evy-host/src/engine/pair.rs"><code>engine/pair.rs</code></a> lists the models at an address, runs the full check on what I choose, writes both profiles, saves the pair as <code>model_pair</code> and moves the model manager, the three clients, the fixes and the agent to it without a restart. A variable wins over the saved pair. </p>
+  <p>A development build can <a href="dev_notes.md#using-claude-while-you-develop">use Claude</a> for the chat, the permissions and the steering, each by itself. The host asks its own questions through one <code>Provider</code>, whatever answers them: <a href="../crates/evy-host/src/engine/intent/provider.rs"><code>engine/intent/provider.rs</code></a> says which one each use has. The chat goes through Pi or Hermes, and their profiles name the model. <a href="../crates/evy-host/src/engine/source_change.rs"><code>engine/source_change.rs</code></a> looks whether the source I choose in the app works, saves it in <code>models.json</code> and moves the clients or the agent to it without a restart of EVY.</p>
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>

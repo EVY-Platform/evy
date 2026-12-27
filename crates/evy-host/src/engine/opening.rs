@@ -709,6 +709,7 @@ fn first_snapshot(
     let mut snap = HostSnapshot::new(host_id_of(key), &config.name, &config.data_dir, in_use);
     snap.model = ModelStatus::for_settings(&config.settings);
     snap.model_use.show(config.settings.model());
+    snap.sources.show(config.settings.model());
     snap.runtime.description = Some(parts.adapters[&in_use].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;

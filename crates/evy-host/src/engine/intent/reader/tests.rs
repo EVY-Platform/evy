@@ -757,7 +757,7 @@ async fn each_layer_asks_the_model_chosen_for_it() {
     let env = Environment::empty()
         .with(name(EnvTarget::OllamaUrl), &endpoint)
         .with(name(EnvTarget::Model), &FX.fake.agent_model)
-        .with(name(EnvTarget::PagesModel), "claude")
+        .with(name(EnvTarget::PermissionsModel), "claude")
         .with(name(EnvTarget::ClaudeBinary), &program);
     let settings = Settings::resolve(&env).unwrap();
     let path = evy_test_support::environment::search_path();

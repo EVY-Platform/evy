@@ -23,6 +23,7 @@ pub mod benchmark;
 pub(crate) mod contract;
 pub(crate) mod coverage;
 pub(crate) mod ollama;
+pub(crate) mod provider;
 pub(crate) mod reader;
 pub(crate) mod steer;
 

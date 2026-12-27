@@ -1,8 +1,9 @@
-//! Which model each layer of EVY asks: the local one, or Claude on the owner's own subscription.
+//! Where each layer of EVY gets its answers: from the local model, or from Claude on the owner's own
+//! subscription.
 //!
 //! Claude is for development on the owner's computer: a release build refuses it. A layer's choice
-//! comes from its environment variable, else from `models.json` in the data folder. A layer chosen in
-//! neither is local.
+//! comes from its environment variable, else from `models.json` in the data folder, which the app
+//! writes. A layer chosen in neither is local.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -10,13 +11,15 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
+use evy_contracts::answers::{Choice, Layer, Source};
+use evy_contracts::embedded;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_contracts::{embedded, wire_enum};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::data_dir::DataLayout;
 use super::defaults::EnvTarget;
 use super::environment::{self, Environment};
+use crate::disk::write_atomic;
 
 const CLAUDE_JSON: &str = include_str!("../../../../config/claude.json");
 
@@ -99,44 +102,19 @@ pub(crate) struct PlainClaude {
     pub schema: serde_json::Value,
 }
 
-wire_enum! {
-    /// A use of a model that has a choice of its own.
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-    pub enum Layer {
-        /// The agent's own model, in Pi and in Hermes.
-        Chat => "chat",
-        /// Reads what I asked for, which decides what a step may do.
-        Requests => "requests",
-        /// Names what a web page is about.
-        Pages => "pages",
-        /// Reads whether a message sent during a task is about it.
-        Steering => "steering",
-    }
-}
-
-wire_enum! {
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Source {
-        Local => "local",
-        Claude => "claude",
-    }
-}
-
-impl Layer {
-    fn variable(self) -> EnvTarget {
-        match self {
-            Layer::Chat => EnvTarget::ChatModel,
-            Layer::Requests => EnvTarget::RequestsModel,
-            Layer::Pages => EnvTarget::PagesModel,
-            Layer::Steering => EnvTarget::SteeringModel,
-        }
+/// The variable that sets `layer`.
+fn variable(layer: Layer) -> EnvTarget {
+    match layer {
+        Layer::Chat => EnvTarget::ChatModel,
+        Layer::Permissions => EnvTarget::PermissionsModel,
+        Layer::Steering => EnvTarget::SteeringModel,
     }
 }
 
 /// `models.json` of a data folder. What it leaves out is not chosen there.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     claude_model: Option<String>,
     /// Every other key, so one that is no layer is an error.
     #[serde(flatten)]
@@ -155,12 +133,21 @@ impl Saved {
     }
 }
 
+/// Saves my choice for `layer` in `models.json`, and leaves what else it says.
+pub(crate) fn save(data_dir: &Path, layer: Layer, source: Source) -> Result<()> {
+    let mut saved = Saved::read(data_dir)?;
+    saved.layers.insert(layer, source);
+    let text = serde_json::to_string_pretty(&saved)?;
+    write_atomic(&DataLayout::new(data_dir).models_file(), text.as_bytes())
+}
+
 /// The choice of every layer, and the Claude model of those that chose Claude.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerModels {
-    /// The layers that ask Claude. The others ask the local model.
-    claude: Vec<Layer>,
+    choices: BTreeMap<Layer, Choice>,
     claude_model: String,
+    /// False in a release build.
+    allows_claude: bool,
 }
 
 impl LayerModels {
@@ -171,45 +158,78 @@ impl LayerModels {
         allowed: bool,
     ) -> Result<LayerModels> {
         let saved = data_dir.map_or_else(|| Ok(Saved::default()), Saved::read)?;
-        let mut claude = Vec::new();
+        let mut choices = BTreeMap::new();
         for layer in Layer::ALL {
+            let named = source(env, variable(layer))?;
             let saved = saved.layers.get(&layer).copied();
-            if source(env, layer.variable())?.or(saved) == Some(Source::Claude) {
-                claude.push(layer);
-            }
-        }
-        if !allowed && !claude.is_empty() {
-            let layers: Vec<&str> = claude.iter().map(|layer| layer.as_str()).collect();
-            bail!(
-                "only a development build of EVY uses Claude, and it is chosen for {} (by an EVY_*_MODEL variable or models.json in the data folder)",
-                layers.join(", ")
-            );
+            let choice = Choice {
+                source: named.or(saved).unwrap_or(Source::Local),
+                set_by: named.map(|_| environment::name(variable(layer))),
+            };
+            choices.insert(layer, choice);
         }
         let claude_model = environment::model(env, EnvTarget::ClaudeModel)?
             .or(saved.claude_model)
             .unwrap_or_else(|| CLAUDE.model.clone());
-        Ok(LayerModels {
-            claude,
+        let models = LayerModels {
+            choices,
             claude_model,
-        })
+            allows_claude: allowed,
+        };
+        let claude: Vec<&str> = (Layer::ALL.into_iter())
+            .filter(|layer| models.is_claude(*layer))
+            .map(Layer::as_str)
+            .collect();
+        if !allowed && !claude.is_empty() {
+            bail!(
+                "only a development build of EVY uses Claude, and it is chosen for {} (by an EVY_*_MODEL variable or models.json in the data folder)",
+                claude.join(", ")
+            );
+        }
+        Ok(models)
+    }
+
+    /// The same choices, with `source` for `layer`.
+    #[must_use]
+    pub(crate) fn with(mut self, layer: Layer, source: Source) -> LayerModels {
+        if let Some(choice) = self.choices.get_mut(&layer) {
+            choice.source = source;
+        }
+        self
     }
 
     /// Every layer asks the local model.
-    pub(crate) fn all_local(&self) -> LayerModels {
-        LayerModels {
-            claude: Vec::new(),
-            claude_model: self.claude_model.clone(),
-        }
+    #[must_use]
+    pub(crate) fn all_local(self) -> LayerModels {
+        Layer::ALL
+            .into_iter()
+            .fold(self, |models, layer| models.with(layer, Source::Local))
+    }
+
+    pub(crate) fn choices(&self) -> &BTreeMap<Layer, Choice> {
+        &self.choices
+    }
+
+    pub(crate) fn allows_claude(&self) -> bool {
+        self.allows_claude
+    }
+
+    pub(crate) fn source(&self, layer: Layer) -> Source {
+        self.choices
+            .get(&layer)
+            .map_or(Source::Local, |choice| choice.source)
     }
 
     pub fn is_claude(&self, layer: Layer) -> bool {
-        self.claude.contains(&layer)
+        self.source(layer) == Source::Claude
     }
 
     /// Whether Claude Code answers one of the host's own questions, or the chat of `agent`: Hermes
     /// reaches Claude by itself.
     pub(crate) fn use_claude_code(&self, agent: RuntimeKind) -> bool {
-        (self.claude.iter()).any(|layer| *layer != Layer::Chat || agent == RuntimeKind::Pi)
+        (Layer::ALL.into_iter())
+            .filter(|layer| self.is_claude(*layer))
+            .any(|layer| layer != Layer::Chat || agent == RuntimeKind::Pi)
     }
 
     /// The choice for the chat in one word, which changes with it.
@@ -261,31 +281,55 @@ mod tests {
         LayerModels::resolve(&env, Some(folder.path()), allowed).map_err(|e| format!("{e:#}"))
     }
 
+    fn claude_of(models: &LayerModels) -> Vec<Layer> {
+        let claude = |layer: &Layer| models.is_claude(*layer);
+        Layer::ALL.into_iter().filter(claude).collect()
+    }
+
+    #[test]
+    fn a_choice_is_saved_beside_the_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = || {
+            let env = Environment::from_pairs(std::iter::empty::<(&str, &str)>());
+            LayerModels::resolve(&env, Some(folder.path()), true).unwrap()
+        };
+        save(folder.path(), Layer::Steering, Source::Claude).unwrap();
+        assert_eq!(claude_of(&read()), [Layer::Steering]);
+        let path = DataLayout::new(folder.path()).models_file();
+        std::fs::write(&path, r#"{ "chat": "claude", "claude_model": "mine" }"#).unwrap();
+        save(folder.path(), Layer::Permissions, Source::Claude).unwrap();
+        save(folder.path(), Layer::Chat, Source::Local).unwrap();
+        assert_eq!(claude_of(&read()), [Layer::Permissions]);
+        assert_eq!(read().claude_model(), "mine");
+    }
+
     #[test]
     fn every_layer_is_local_until_one_is_chosen() {
         for allowed in [true, false] {
             let models = resolve(&[], None, allowed).unwrap();
-            assert_eq!(models.claude, []);
+            assert_eq!(claude_of(&models), []);
             assert!(!models.use_claude_code(RuntimeKind::Pi));
         }
     }
 
     #[test]
     fn a_variable_wins_over_the_saved_choice() {
-        let saved = r#"{ "chat": "claude", "pages": "claude", "claude_model": "claude-saved" }"#;
+        let saved =
+            r#"{ "chat": "claude", "permissions": "claude", "claude_model": "claude-saved" }"#;
         let models = resolve(&[], Some(saved), true).unwrap();
-        assert_eq!(models.claude, [Layer::Chat, Layer::Pages]);
+        assert_eq!(claude_of(&models), [Layer::Chat, Layer::Permissions]);
         assert_eq!(models.claude_model(), "claude-saved");
 
         let env = [
             ("EVY_CHAT_MODEL", "local"),
-            ("EVY_REQUESTS_MODEL", "claude"),
             ("EVY_STEERING_MODEL", "claude"),
             ("EVY_CLAUDE_MODEL", "claude-set"),
         ];
         let models = resolve(&env, Some(saved), true).unwrap();
-        let expected = [Layer::Requests, Layer::Pages, Layer::Steering];
-        assert_eq!(models.claude, expected);
+        assert_eq!(claude_of(&models), [Layer::Permissions, Layer::Steering]);
+        let set_by = Layer::ALL.map(|layer| models.choices()[&layer].set_by);
+        let variables = [Some("EVY_CHAT_MODEL"), None, Some("EVY_STEERING_MODEL")];
+        assert_eq!(set_by, variables);
         assert_eq!(models.claude_model(), "claude-set");
         assert!(models.use_claude_code(RuntimeKind::Hermes));
 
@@ -298,8 +342,8 @@ mod tests {
 
     #[test]
     fn a_choice_that_cannot_be_read_is_an_error_that_names_it() {
-        let wrong = resolve(&[("EVY_PAGES_MODEL", "sonnet")], None, true).unwrap_err();
-        assert!(wrong.contains("EVY_PAGES_MODEL"), "{wrong}");
+        let wrong = resolve(&[("EVY_PERMISSIONS_MODEL", "sonnet")], None, true).unwrap_err();
+        assert!(wrong.contains("EVY_PERMISSIONS_MODEL"), "{wrong}");
         for saved in [r#"{ "chats": "claude" }"#, r#"{ "chat": "qwen" }"#, "{"] {
             let wrong = resolve(&[], Some(saved), true).unwrap_err();
             assert!(wrong.contains("models.json"), "{wrong}");

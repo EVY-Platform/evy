@@ -241,6 +241,28 @@
         "confirm": "Change",
         "cancel": "Cancel"
       }
+    },
+    "answers": {
+      "title": "What answers",
+      "about": "Claude is {model}, on my own subscription. What it is asked is sent to Anthropic.",
+      "uses": {
+        "chat": {
+          "name": "Chat",
+          "gets": "Pi and Hermes. Claude gets the whole chat, with what their tools return."
+        },
+        "permissions": {
+          "name": "Permissions",
+          "gets": "Reads what I allow, and names websites. Claude gets my messages, and the addresses and titles of the websites."
+        },
+        "steering": {
+          "name": "Steering",
+          "gets": "Reads whether a message I send during a task is about it. Claude gets the task and the message."
+        }
+      },
+      "sources": { "local": "Local model", "claude": "Claude" },
+      "set_by": "Set by {variable}, change it there",
+      "checking": "Checking whether {source} works",
+      "failed": "EVY does not use {source}: {reason}"
     }
   },
   "formatting": {

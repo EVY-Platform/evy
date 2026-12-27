@@ -1,6 +1,7 @@
 //! The scenes of EVY checking its parts, and of a task that waits for one.
 
 use anyhow::Result;
+use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX};
 use evy_contracts::parts::{
@@ -8,7 +9,7 @@ use evy_contracts::parts::{
 };
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::settings::desktop;
-use evy_host::api::model::{Found, ListedModels};
+use evy_host::api::model::{Found, ListedModels, SourceChange};
 use evy_host::api::{Event, RuntimeState, TurnStage};
 use evy_host::config::Settings;
 use evy_host::fresh::now_ms;
@@ -190,6 +191,30 @@ pub(super) fn scene_model(scene: &mut Scene) -> Result<()> {
             (kind, named)
         };
         s.model_use.others = RuntimeKind::ALL.map(named).into();
+    });
+    scene.cx.run_until_parked();
+    scene.click("toggle-tools")
+}
+
+/// Claude answers the chat, was not used for the permissions, and a variable sets the steering.
+pub(super) fn scene_answers(scene: &mut Scene) -> Result<()> {
+    scene.set_snapshot(|s| {
+        let choice = |layer| {
+            let source = if layer == Layer::Chat {
+                Source::Claude
+            } else {
+                Source::Local
+            };
+            let set_by = (layer == Layer::Steering).then_some("EVY_STEERING_MODEL");
+            (layer, Choice { source, set_by })
+        };
+        s.sources.choices = Layer::ALL.map(choice).into();
+        s.sources.claude_model = "claude-sonnet-5-6".into();
+        s.sources.change = Some(SourceChange {
+            layer: Layer::Permissions,
+            source: Source::Claude,
+            failed: Some("it did not answer in time".into()),
+        });
     });
     scene.cx.run_until_parked();
     scene.click("toggle-tools")

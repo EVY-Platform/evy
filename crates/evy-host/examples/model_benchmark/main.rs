@@ -1,7 +1,7 @@
 //! Measures the agent's local model at the three questions the host asks it, through the host's own
 //! code. It needs Ollama with that model for this platform (`model.ids` in `config/model.json`,
 //! or `EVY_MODEL`), or Claude Code for a question whose layer is set to Claude
-//! (`EVY_REQUESTS_MODEL`, `EVY_PAGES_MODEL`, `EVY_STEERING_MODEL`). No test: nothing in CI runs it.
+//! (`EVY_PERMISSIONS_MODEL`, `EVY_STEERING_MODEL`). No test: nothing in CI runs it.
 //!
 //! - `cargo run -p evy-host --example model_benchmark -- intent`: the owner's request, extracted
 //!   from every fictional case and matched by the host against each proposed operation. Prints
@@ -13,6 +13,7 @@
 //! - `cargo run -p evy-host --example model_benchmark -- steer`: whether a message sent during a
 //!   task is about that task.
 
+use evy_contracts::answers::Layer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::time::Duration;
@@ -78,7 +79,7 @@ struct Asked<'a> {
     digest: String,
 }
 
-async fn asked(settings: &Settings, layer: bench::Layer) -> Result<Asked<'_>> {
+async fn asked(settings: &Settings, layer: Layer) -> Result<Asked<'_>> {
     let model = settings.model();
     let Some(probe) = bench::probe(settings, layer).await else {
         return Ok(Asked {
@@ -98,7 +99,7 @@ async fn asked(settings: &Settings, layer: bench::Layer) -> Result<Asked<'_>> {
 }
 
 /// Unloads the agent's model from Ollama, so the next call measures a cold start. Claude has none.
-async fn unload_model(settings: &Settings, layer: bench::Layer) -> Result<()> {
+async fn unload_model(settings: &Settings, layer: Layer) -> Result<()> {
     let model = settings.model();
     if model.layers().is_claude(layer) {
         return Ok(());
@@ -191,7 +192,7 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         model,
         ollama_version,
         digest,
-    } = asked(settings, bench::Layer::Requests).await?;
+    } = asked(settings, Layer::Permissions).await?;
     let (prompt_version, schema_version) = bench::versions();
     let system = sysinfo::System::new_all().ok();
     let cpus = system.as_ref().map(sysinfo::System::cpus);
@@ -237,7 +238,7 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         )
     };
     // Cold: unload the model, then time one call. Warm: every scored call after it.
-    unload_model(settings, bench::Layer::Requests).await?;
+    unload_model(settings, Layer::Permissions).await?;
     let cold = bench::extract(settings, &INTENT.live.warm_up).await;
     if let Err(failure) = &cold.candidates {
         ensure!(!unavailable(failure), "the cold call failed: {failure}");
@@ -343,7 +344,7 @@ async fn pages(settings: &Settings, split: Option<&str>) -> Result<()> {
     let sites: Vec<&Site> = (PAGES.sites.iter())
         .filter(|s| split.is_none_or(|wanted| s.split == wanted))
         .collect();
-    let asked = asked(settings, bench::Layer::Pages).await?;
+    let asked = asked(settings, Layer::Permissions).await?;
     let (prompt, schema) = bench::page_versions();
     println!(
         "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
@@ -352,7 +353,7 @@ async fn pages(settings: &Settings, split: Option<&str>) -> Result<()> {
         split.unwrap_or("all")
     );
 
-    unload_model(settings, bench::Layer::Pages).await?;
+    unload_model(settings, Layer::Permissions).await?;
     let warm_up = &PAGES.warm_up;
     let cold = bench::name_page(settings, &warm_up.address, warm_up.title.as_deref()).await?;
     let cold_answer = match &cold.subject {
@@ -419,7 +420,7 @@ async fn steer(settings: &Settings, split: Option<&str>) -> Result<()> {
     let pairs: Vec<&Pair> = (STEERS.pairs.iter())
         .filter(|p| split.is_none_or(|wanted| p.split == wanted))
         .collect();
-    let asked = asked(settings, bench::Layer::Steering).await?;
+    let asked = asked(settings, Layer::Steering).await?;
     let (prompt, schema) = bench::steer_versions();
     println!(
         "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
@@ -428,7 +429,7 @@ async fn steer(settings: &Settings, split: Option<&str>) -> Result<()> {
         split.unwrap_or("all")
     );
 
-    unload_model(settings, bench::Layer::Steering).await?;
+    unload_model(settings, Layer::Steering).await?;
     let warm_up = &STEERS.warm_up;
     let cold = bench::read_steer(settings, &warm_up.task, &warm_up.message).await;
 

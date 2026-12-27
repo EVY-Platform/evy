@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use evy_contracts::answers::Layer;
 use evy_contracts::wire_name;
 use serde::Serialize;
 use serde_json::Value;
@@ -19,7 +20,6 @@ use super::reader::ModelReader;
 use super::steer::{STEER, SteerQuestion, SteerReader as _};
 use super::{Candidates, PageQuestion};
 use crate::config::Settings;
-pub use crate::config::claude::Layer;
 use crate::deps::environment::HostEnvironment;
 use crate::engine::facts;
 pub use crate::engine::intent::Failure;

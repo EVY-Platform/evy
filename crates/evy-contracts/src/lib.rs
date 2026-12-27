@@ -11,6 +11,7 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod answers;
 pub mod installs;
 pub mod messages;
 pub mod model_failure;

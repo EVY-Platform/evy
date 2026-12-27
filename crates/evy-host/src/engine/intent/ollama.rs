@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use async_trait::async_trait;
 use evy_contracts::OLLAMA;
 use reqwest::StatusCode;
 #[cfg(feature = "test-support")]
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Failure;
 use super::contract::Chat;
+use super::provider::{MaxBytes, Provider};
 use crate::config::{ModelTiming, Settings};
 #[cfg(feature = "test-support")]
 use crate::model::answers::TagsResponse;
@@ -31,13 +33,6 @@ pub struct Probe {
     pub version: Option<String>,
     /// The installed weights' digest, when they are installed.
     pub digest: Option<String>,
-}
-
-/// What a question and its answer may be at most.
-#[derive(Clone, Copy)]
-pub(super) struct MaxBytes {
-    pub request: usize,
-    pub response: usize,
 }
 
 pub(crate) struct OllamaAnswers {
@@ -222,23 +217,6 @@ impl OllamaAnswers {
             .await?)
     }
 
-    /// The model's reply to `user` under `chat`, as JSON text. A request or a reply over its size of
-    /// `max_bytes` is a failure; neither is ever shortened.
-    pub(super) async fn answer(
-        &self,
-        chat: &Chat<'_>,
-        user: String,
-        max_bytes: MaxBytes,
-        timeout: Duration,
-    ) -> Result<String, Failure> {
-        let request = self.request(chat, user, max_bytes.request)?;
-        let reply = self.chat(&request, timeout, max_bytes.response).await?;
-        if reply.used() >= self.context {
-            return Err(Failure::Truncated);
-        }
-        Ok(reply.message.content)
-    }
-
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
     /// when it is over `max_bytes` or, with room for the reply, the model's context (a token is never
     /// shorter than a byte): nothing is sent.
@@ -327,6 +305,24 @@ impl OllamaAnswers {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+}
+
+#[async_trait]
+impl Provider for OllamaAnswers {
+    async fn answer(
+        &self,
+        chat: &Chat<'_>,
+        user: String,
+        max_bytes: MaxBytes,
+        timeout: Duration,
+    ) -> Result<String, Failure> {
+        let request = self.request(chat, user, max_bytes.request)?;
+        let reply = self.chat(&request, timeout, max_bytes.response).await?;
+        if reply.used() >= self.context {
+            return Err(Failure::Truncated);
+        }
+        Ok(reply.message.content)
     }
 }
 

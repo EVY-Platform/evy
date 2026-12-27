@@ -159,6 +159,8 @@ struct Knobs {
     release: Option<String>,
     fail_condemn: usize,
     fail_write: usize,
+    /// Why it cannot chat with the model I choose.
+    unreachable: Option<String>,
     fail_prepare: usize,
     close_prompt: usize,
     fail_start: usize,
@@ -283,6 +285,11 @@ impl FakeAdapter {
     /// The next change of the model in its profile fails.
     pub fn fail_next_write(&self) {
         self.knobs().fail_write += 1;
+    }
+
+    /// It cannot chat with the model I choose from now on, for `why`.
+    pub fn reaches_no_model(&self, why: Option<&str>) {
+        self.knobs().unreachable = why.map(str::to_owned);
     }
 
     /// How often the model in its profile was changed.
@@ -709,6 +716,11 @@ impl RuntimeAdapter for FakeAdapter {
             *(named.lock()).unwrap_or_else(PoisonError::into_inner) = was;
             Ok(())
         }))
+    }
+
+    async fn check_reach(&self, _model: &ModelSettings) -> Result<()> {
+        let unreachable = self.knobs().unreachable.clone();
+        unreachable.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
     }
 
     fn install_holds(&self) -> InstallHolds {

@@ -10,7 +10,6 @@ use super::unchecked::{CLASSIFIER, Cause, Unmade};
 use super::{Approvals, Classified, Naming, OpState, Score, Services};
 use crate::channel;
 use crate::config::Component;
-use crate::config::claude::Layer;
 use crate::engine::classifier::program::Unready;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
@@ -21,6 +20,7 @@ use crate::engine::recover_state::step_words;
 use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{Core, Projected, TaskMsg, classifier, hook_set};
+use evy_contracts::answers::Layer;
 use evy_contracts::fill;
 use tokio::time::Instant;
 
@@ -200,7 +200,7 @@ impl Core {
             format!("could not read what was asked in this turn ({failure})"),
         );
         if failure.is_of_the_model() {
-            self.request_full_check(self.part_of(Layer::Requests), Asker::Health);
+            self.request_full_check(self.part_of(Layer::Permissions), Asker::Health);
         }
         // With no step left waiting, the next one has the message read.
         let Some(deadline) = held_until else {
@@ -208,7 +208,7 @@ impl Core {
         };
         let unsent = failure == Failure::OversizedRequest;
         if attempt > 1 || unsent || retry_ends > deadline {
-            let cause = Cause::of(failure, self.part_of(Layer::Requests));
+            let cause = Cause::of(failure, self.part_of(Layer::Permissions));
             return self.refuse_unchecked(Unmade::Request, cause);
         }
         self.start_reading(text, attempt + 1);
@@ -253,7 +253,7 @@ impl Core {
                     ..
                 }) => {
                     if self.clock.now() + timeout > deadline {
-                        let cause = Cause::of(*failure, self.part_of(Layer::Pages));
+                        let cause = Cause::of(*failure, self.part_of(Layer::Permissions));
                         return self.refuse_unchecked(Unmade::PageInTime, cause);
                     }
                     attempt + 1
@@ -353,7 +353,7 @@ impl Core {
             return;
         }
         if attempt > 1 {
-            let cause = Cause::of(failure, self.part_of(Layer::Pages));
+            let cause = Cause::of(failure, self.part_of(Layer::Permissions));
             return self.refuse_unchecked(Unmade::Page, cause);
         }
         let failed = Naming {

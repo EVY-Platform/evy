@@ -392,7 +392,9 @@ async fn a_hermes_that_is_not_signed_in_to_claude_does_not_start() {
     let programs = a.programs.in_use().await.unwrap();
     let claude = profiles::binding(RuntimeKind::Hermes, &a.model());
     let mine = hosted(tmp.path(), crate::config::Settings::defaults());
-    mine.check_signed_in(&programs, &claude).await.unwrap();
+    mine.check_signed_in(&programs, &mine.model(), &claude)
+        .await
+        .unwrap();
 
     put("logged in");
     let (result, group, _) = started(&a).await;

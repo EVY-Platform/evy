@@ -22,9 +22,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use claude::{LayerModels, Source};
+use claude::LayerModels;
 use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
 use endpoints::{OllamaManagement, OllamaOrigin};
+use evy_contracts::answers::{Layer, Source};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_contracts::wire_name;
@@ -343,7 +344,21 @@ impl ModelSettings {
         self.use_proxy
     }
 
-    /// Which layers ask Claude in place of this model.
+    /// The same settings, in which `layer` gets its answers from `source`.
+    #[must_use]
+    pub(crate) fn with_source(mut self, layer: Layer, source: Source) -> ModelSettings {
+        self.layers = self.layers.with(layer, source);
+        self
+    }
+
+    /// The same settings, in which every layer gets its answers from this model.
+    #[must_use]
+    pub(crate) fn all_local(mut self) -> ModelSettings {
+        self.layers = self.layers.all_local();
+        self
+    }
+
+    /// Where each layer gets its answers.
     pub fn layers(&self) -> &LayerModels {
         &self.layers
     }
@@ -561,10 +576,9 @@ impl Settings {
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
             EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
-            EnvTarget::ChatModel
-            | EnvTarget::RequestsModel
-            | EnvTarget::PagesModel
-            | EnvTarget::SteeringModel => Some(Source::Local.as_str().to_owned()),
+            EnvTarget::ChatModel | EnvTarget::PermissionsModel | EnvTarget::SteeringModel => {
+                Some(Source::Local.as_str().to_owned())
+            }
             EnvTarget::ClaudeModel => Some(self.model.layers.claude_model().to_owned()),
             EnvTarget::DataDir
             | EnvTarget::DataHome

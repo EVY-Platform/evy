@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,39 @@ pub struct PairChange {
     pub pair: ModelPair,
     /// Why it is not used.
     pub failed: Option<String>,
+}
+
+/// Where each use of a model gets its answers, and whether I can change that now.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+pub struct Sources {
+    /// Empty when there is no choice: a release build has only the local model.
+    pub choices: BTreeMap<Layer, Choice>,
+    /// What answers where I chose Claude.
+    pub claude_model: String,
+    /// The change I asked for, until it is made.
+    pub change: Option<SourceChange>,
+    /// Why [`Command::ChooseSource`](super::Command::ChooseSource) is refused now, in the words I read.
+    pub no_change: Option<String>,
+}
+
+/// A change of one use to `source`. EVY checks it while `failed` is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SourceChange {
+    pub layer: Layer,
+    pub source: Source,
+    /// Why it was not made.
+    pub failed: Option<String>,
+}
+
+impl Sources {
+    /// EVY uses the choices of `model` from now on.
+    pub(crate) fn show(&mut self, model: &ModelSettings) {
+        let layers = model.layers();
+        if layers.allows_claude() {
+            self.choices.clone_from(layers.choices());
+            layers.claude_model().clone_into(&mut self.claude_model);
+        }
+    }
 }
 
 impl ModelPair {

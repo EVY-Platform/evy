@@ -17,11 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
+use evy_contracts::answers::Layer;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
-use crate::config::claude::{CLAUDE, Layer};
+use crate::config::claude::CLAUDE;
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::digest::sha256_hex;

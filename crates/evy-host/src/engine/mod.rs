@@ -55,6 +55,7 @@ mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;
 mod shutdown;
+mod source_change;
 mod sources;
 mod standing_in;
 mod standing_state;
@@ -582,6 +583,7 @@ impl Core {
             Command::UseEvysModel => self.use_evys_model(),
             Command::ListModels { address } => self.list_models(&address),
             Command::ChangeModel(pair) => self.change_pair(pair),
+            Command::ChooseSource { layer, source } => self.choose_source(layer, source),
             Command::StopInstall => self.stop_install(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
@@ -796,6 +798,7 @@ impl Core {
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.snap.model_use.no_change = self.no_model_change();
         self.snap.model_use.no_pair_change = self.no_pair_change();
+        self.snap.sources.no_change = self.no_source_change();
         self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;

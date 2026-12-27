@@ -516,6 +516,11 @@ impl RuntimeAdapter for PiAdapter {
         set.undoable(|| settle(model, &set).map(drop))
     }
 
+    /// It reaches Claude on the login of Claude Code, which has a check of its own.
+    async fn check_reach(&self, _model: &ModelSettings) -> Result<()> {
+        Ok(())
+    }
+
     fn install_holds(&self) -> InstallHolds {
         self.programs.holds().clone()
     }

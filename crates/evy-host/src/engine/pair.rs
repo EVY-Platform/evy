@@ -10,7 +10,7 @@ use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use super::checks::{CheckFault, Checked};
 use super::fixes_state::{Mend, Target};
 use super::health::target_of;
-use super::pair_state::{Change, PairMsg, Stage};
+use super::pair_state::{Change, ChangeOf, PairMsg, Stage};
 use super::tools_state::Tools;
 use super::turn_state::AbortOnDrop;
 use super::{Core, Exit, Runtime, TaskMsg, model_fixes};
@@ -102,12 +102,16 @@ impl Core {
             let values = [("address", address), ("model", model)];
             return Some(fill(&texts.set_by, &values));
         }
-        let fixing = [PartId::Ollama, PartId::LocalModel]
+        (self.agents_are_busy())
+            .or_else(|| self.fixes_the_model().then(|| texts.getting_ready.clone()))
+    }
+
+    /// A fix of the model or of its server goes on.
+    pub(super) fn fixes_the_model(&self) -> bool {
+        [PartId::Ollama, PartId::LocalModel]
             .map(Target::Part)
             .iter()
-            .any(|part| self.fixes.mend(part).is_some_and(Mend::goes_on));
-        self.agents_are_busy()
-            .or_else(|| fixing.then(|| texts.getting_ready.clone()))
+            .any(|part| self.fixes.mend(part).is_some_and(Mend::goes_on))
     }
 
     /// I choose `wanted`: its full check begins, and it is used when it passes.
@@ -151,7 +155,8 @@ impl Core {
         let stage = Stage::Checking {
             _check: AbortOnDrop(task),
         };
-        self.choosing.change = Some(Change { op, stage });
+        let of = ChangeOf::Pair;
+        self.choosing.change = Some(Change { op, of, stage });
     }
 
     fn show_change(&mut self, pair: ModelPair, failed: Option<String>) {
@@ -191,22 +196,30 @@ impl Core {
                 match result {
                     Ok(model) => change.stage = Stage::Checked { model },
                     Err(why) => {
+                        let of = change.of;
                         self.choosing.change = None;
-                        self.change_failed(why);
+                        match of {
+                            ChangeOf::Pair => self.change_failed(why),
+                            ChangeOf::Source(..) => self.source_failed(why),
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Uses the pair whose check passed, once nothing it would cut off runs. Called after every input.
+    /// Uses what I chose and whose check passed, once nothing it would cut off runs. Called after every input.
     pub(super) fn use_checked_pair(&mut self) {
         let starting = matches!(self.runtime, Runtime::Starting { .. });
         if self.closing.is_some() || starting || self.tools.changes_one() {
             return;
         }
-        if let Some(model) = self.choosing.take_checked() {
-            self.use_pair(*model);
+        match self.choosing.take_checked() {
+            Some((ChangeOf::Pair, model)) => self.use_pair(*model),
+            Some((ChangeOf::Source(layer, source), model)) => {
+                self.use_source(layer, source, *model);
+            }
+            None => {}
         }
     }
 

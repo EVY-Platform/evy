@@ -194,7 +194,7 @@ async fn forward_signals(signals: mpsc::UnboundedSender<&'static str>) {
 mod tests {
     use std::sync::LazyLock;
 
-    use evy_host::config::claude::Layer;
+    use evy_contracts::answers::Layer;
 
     use super::*;
 
@@ -264,14 +264,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(
             folder.path().join("models.json"),
-            r#"{ "pages": "claude" }"#,
+            r#"{ "permissions": "claude" }"#,
         )
         .unwrap();
         let dir = folder.path().to_str().unwrap();
         let env = Environment::from_pairs([("EVY_DATA_DIR", "/elsewhere")]);
         let config = Cli::parse_from(["evy", "--data-dir", dir]).resolve(env);
         let settings = config.unwrap().settings;
-        assert!(settings.model().layers().is_claude(Layer::Pages));
+        assert!(settings.model().layers().is_claude(Layer::Permissions));
     }
 
     #[test]

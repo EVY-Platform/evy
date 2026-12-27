@@ -253,12 +253,17 @@ impl HermesAdapter {
             .await
     }
 
-    /// Fails with what I have to run when I chose Claude, `model` is Claude and Hermes has no login of
-    /// its own for it, in its folder. EVY never reads a login. A Claude I set in the profile myself, with
+    /// Fails with what I have to run when `chosen` has the chat with Claude, the profile names Claude
+    /// (`named`) and Hermes has no login of its own for it, in its folder. EVY never reads a login. A Claude I set in the profile myself, with
     /// a key or a login I gave it there, is mine to sign in.
-    async fn check_signed_in(&self, programs: &Programs, model: &ModelBinding) -> Result<()> {
+    async fn check_signed_in(
+        &self,
+        programs: &Programs,
+        chosen: &ModelSettings,
+        named: &ModelBinding,
+    ) -> Result<()> {
         let claude = &CLAUDE.hermes;
-        if !profiles::chats_with_claude(&self.model()) || model.provider != claude.provider {
+        if !profiles::chats_with_claude(chosen) || named.provider != claude.provider {
             return Ok(());
         }
         let data = self.layout.hermes_data();
@@ -690,6 +695,11 @@ impl RuntimeAdapter for HermesAdapter {
         set.undoable(|| self.settle(&set, || Ok(())).map(drop))
     }
 
+    async fn check_reach(&self, model: &ModelSettings) -> Result<()> {
+        let named = profiles::binding(RuntimeKind::Hermes, model);
+        (self.check_signed_in(&self.programs.found(), model, &named)).await
+    }
+
     fn install_holds(&self) -> InstallHolds {
         self.programs.holds().clone()
     }
@@ -715,7 +725,7 @@ impl RuntimeAdapter for HermesAdapter {
         // saved of EVY's values (such as a command exception) and restores EVY's copy of the
         // plugin.
         let launch = self.launch_from(&programs, &endpoints, &groups)?;
-        self.check_signed_in(&programs, &launch.model).await?;
+        (self.check_signed_in(&programs, &self.model(), &launch.model)).await?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;

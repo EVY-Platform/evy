@@ -1,5 +1,7 @@
-//! The address and the model I am choosing: the list I asked for and the change that is on its way.
-//! [`super::pair`] does both.
+//! The model I am choosing: the list I asked for and the change that is on its way, to another address
+//! and model ([`super::pair`]) or of where one use gets its answers ([`super::source_change`]).
+
+use evy_contracts::answers::{Layer, Source};
 
 use super::turn_state::AbortOnDrop;
 use crate::config::ModelSettings;
@@ -13,10 +15,18 @@ pub(super) struct Choosing {
     pub(super) change: Option<Change>,
 }
 
-/// A pair I want used.
 pub(super) struct Change {
     pub(super) op: u64,
+    pub(super) of: ChangeOf,
     pub(super) stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangeOf {
+    /// The address and the model.
+    Pair,
+    /// Where this use gets its answers.
+    Source(Layer, Source),
 }
 
 pub(super) enum Stage {
@@ -50,10 +60,11 @@ impl Choosing {
     }
 
     /// The model that works, for whoever uses it now: the change is over with that.
-    pub(super) fn take_checked(&mut self) -> Option<Box<ModelSettings>> {
+    pub(super) fn take_checked(&mut self) -> Option<(ChangeOf, Box<ModelSettings>)> {
         let checked = |change: &mut Change| matches!(change.stage, Stage::Checked { .. });
-        match self.change.take_if(checked)?.stage {
-            Stage::Checked { model } => Some(model),
+        let change = self.change.take_if(checked)?;
+        match change.stage {
+            Stage::Checked { model } => Some((change.of, model)),
             Stage::Checking { .. } => None,
         }
     }

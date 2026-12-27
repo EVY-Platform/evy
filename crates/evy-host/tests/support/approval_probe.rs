@@ -167,6 +167,10 @@ impl RuntimeAdapter for Hooked {
         self.inner.prepare(progress).await
     }
 
+    async fn check_reach(&self, model: &ModelSettings) -> Result<()> {
+        self.inner.check_reach(model).await
+    }
+
     fn use_model(&self, model: &ModelSettings) {
         self.inner.use_model(model);
     }

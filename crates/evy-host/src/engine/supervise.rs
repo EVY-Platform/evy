@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use evy_contracts::answers::Source;
 use evy_contracts::fill;
 use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
@@ -29,7 +30,7 @@ use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::{RuntimeState, StoreName};
 use crate::channel;
-use crate::config::{Component, EngineSettings, ModelSettings, claude};
+use crate::config::{Component, EngineSettings, ModelSettings};
 use crate::deps::progress::ProgressSink;
 use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
@@ -780,7 +781,7 @@ fn settle_chat_model(
     let key = settings_keys::chat_model(target.kind());
     let saved = store.get_setting(&key)?;
     let chosen = model.layers().chat_choice();
-    if saved.as_deref().unwrap_or(claude::Source::Local.as_str()) == chosen {
+    if saved.as_deref().unwrap_or(Source::Local.as_str()) == chosen {
         return Ok(());
     }
     let put_back = (target.write_model(model)).context("setting the model it chats with")?;

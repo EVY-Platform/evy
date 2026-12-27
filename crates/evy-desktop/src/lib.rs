@@ -12,6 +12,7 @@
 //! ```
 
 pub mod actions;
+mod answers_section;
 pub mod app_view;
 pub mod chat_view;
 mod chrome;

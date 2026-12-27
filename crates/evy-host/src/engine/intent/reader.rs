@@ -3,9 +3,7 @@
 //!
 //! Every question is a new conversation with a versioned prompt and reply schema
 //! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
-//! `config/contracts/steer.json`). The local model answers it on this computer. In a development
-//! build whose owner chose Claude for the layer, the question goes to Anthropic instead. One model
-//! never stands in for the other.
+//! `config/contracts/steer.json`), and goes to the provider I chose for its layer ([`super::provider`]).
 
 use std::time::Duration;
 
@@ -13,22 +11,20 @@ use async_trait::async_trait;
 use evy_contracts::fill;
 use serde::de::DeserializeOwned;
 
-use super::contract::{Chat, INTENT, PAGE_SUBJECT, PageSubjectReply};
-use super::ollama::{MaxBytes, OllamaAnswers};
+use super::contract::{INTENT, PAGE_SUBJECT, PageSubjectReply};
+use super::ollama::OllamaAnswers;
+use super::provider::{MaxBytes, Providers};
 use super::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use super::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
-use crate::config::claude::{Layer, LayerModels};
 use crate::config::{IntentSettings, PageSubjectSettings, Settings, SteerSettings};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::model::check::ModelTarget;
-use crate::model::claude::{Claude, ClaudeFault, Question};
+use crate::model::claude::Claude;
 use crate::text::head;
 
-/// Asks each question of the model chosen for its layer.
+/// Asks each question of the provider chosen for its layer.
 pub(crate) struct ModelReader {
-    local: OllamaAnswers,
-    claude: Claude,
-    layers: LayerModels,
+    providers: Providers,
     intent: IntentSettings,
     page: PageSubjectSettings,
     steer: SteerSettings,
@@ -42,9 +38,7 @@ impl ModelReader {
     pub(super) fn with(local: OllamaAnswers, settings: &Settings, claude: Claude) -> ModelReader {
         let engine = settings.engine();
         ModelReader {
-            local,
-            claude,
-            layers: settings.model().layers().clone(),
+            providers: Providers::chosen(settings.model().layers(), local, claude),
             intent: engine.intent.clone(),
             page: engine.page_subject.clone(),
             steer: engine.steer.clone(),
@@ -59,8 +53,9 @@ impl ModelReader {
         ceiling: Duration,
     ) -> ModelReader {
         let local = OllamaAnswers::of_target(settings, target);
-        let mut reader = ModelReader::with(local, settings, claude.clone());
-        reader.layers = reader.layers.all_local();
+        let model = settings.model().clone().all_local();
+        let settings = settings.clone().with_model(model);
+        let mut reader = ModelReader::with(local, &settings, claude.clone());
         reader.intent.timeout = ceiling;
         reader
     }
@@ -74,14 +69,8 @@ impl ModelReader {
             request: limits.max_request_bytes,
             response: limits.max_response_bytes,
         };
-        let reply = self
-            .answer(
-                Layer::Requests,
-                &INTENT.chat(),
-                user_turn(message),
-                max_bytes,
-                *timeout,
-            )
+        let reply = (self.providers.permissions)
+            .answer(&INTENT.chat(), user_turn(message), max_bytes, *timeout)
             .await?;
         let candidates = Candidates::parse(&reply).map_err(|_invalid| Failure::InvalidReply)?;
         candidates
@@ -99,72 +88,14 @@ impl ModelReader {
             request: limits.max_request_bytes,
             response: limits.max_response_bytes,
         };
-        let reply = self
-            .answer(
-                Layer::Pages,
-                &PAGE_SUBJECT.chat(),
-                user,
-                max_bytes,
-                self.page.timeout,
-            )
+        let reply = (self.providers.permissions)
+            .answer(&PAGE_SUBJECT.chat(), user, max_bytes, self.page.timeout)
             .await?;
         let named: PageSubjectReply = parsed(&reply)?;
         if !PERMISSIONS.vocabulary.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)
-    }
-
-    /// The model's reply to `user` under `chat`, as JSON text.
-    async fn answer(
-        &self,
-        layer: Layer,
-        chat: &Chat<'_>,
-        user: String,
-        max_bytes: MaxBytes,
-        timeout: Duration,
-    ) -> Result<String, Failure> {
-        if self.layers.is_claude(layer) {
-            ask_claude(&self.claude, chat, &user, max_bytes, timeout).await
-        } else {
-            self.local.answer(chat, user, max_bytes, timeout).await
-        }
-    }
-}
-
-/// As [`OllamaAnswers::answer`]: a question or an answer over its size is a failure.
-async fn ask_claude(
-    claude: &Claude,
-    chat: &Chat<'_>,
-    user: &str,
-    max_bytes: MaxBytes,
-    timeout: Duration,
-) -> Result<String, Failure> {
-    let system = chat.system.join("\n");
-    if system.len() + user.len() > max_bytes.request {
-        return Err(Failure::OversizedRequest);
-    }
-    let question = Question {
-        system: &system,
-        user,
-        schema: chat.schema,
-    };
-    let answer = claude.ask(question, timeout).await?.to_string();
-    if answer.len() > max_bytes.response {
-        return Err(Failure::OversizedReply);
-    }
-    Ok(answer)
-}
-
-impl From<ClaudeFault> for Failure {
-    fn from(fault: ClaudeFault) -> Failure {
-        match fault {
-            ClaudeFault::NoProgram { .. } => Failure::MissingWeights,
-            ClaudeFault::Refused(_) => Failure::Unreachable,
-            ClaudeFault::Late => Failure::Timeout,
-            ClaudeFault::TooLong => Failure::OversizedReply,
-            ClaudeFault::WrongAnswer => Failure::InvalidReply,
-        }
     }
 }
 
@@ -195,17 +126,12 @@ impl SteerReader for ModelReader {
             response: limits.max_response_bytes,
         };
         let user = STEER.user_turn(&question);
-        self.answer(
-            Layer::Steering,
-            &STEER.chat(),
-            user,
-            max_bytes,
-            self.steer.timeout,
-        )
-        .await
-        .and_then(|reply| parsed::<SteerReply>(&reply))
-        .map(|read| read.about)
-        .into()
+        (self.providers.steering)
+            .answer(&STEER.chat(), user, max_bytes, self.steer.timeout)
+            .await
+            .and_then(|reply| parsed::<SteerReply>(&reply))
+            .map(|read| read.about)
+            .into()
     }
 }
 

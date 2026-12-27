@@ -470,6 +470,12 @@ impl Core {
     }
 
     /// How long the full check of a model takes at most, whoever names the model.
+    pub(super) fn check_limit(&self, id: PartId) -> Duration {
+        (parts::packaged().iter())
+            .find(|part| part.id == id)
+            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+    }
+
     pub(super) fn model_check_limit(&self) -> Duration {
         (parts::packaged().iter())
             .find(|part| part.full.check == Check::Model)

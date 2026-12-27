@@ -195,6 +195,10 @@ pub trait RuntimeAdapter: Send + Sync {
     /// for the runtime's next `prepare`. When it fails, the profile is as it was.
     fn write_model(&self, model: &ModelSettings) -> Result<PutBack>;
 
+    /// Whether the runtime, as it is installed now, could chat with `model`. The error says what I have
+    /// to do. Changes nothing.
+    async fn check_reach(&self, model: &ModelSettings) -> Result<()>;
+
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.
     fn programs(&self) -> Vec<Resolved>;

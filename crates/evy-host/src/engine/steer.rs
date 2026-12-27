@@ -9,6 +9,7 @@
 //! Only a message that arrives from me during the turn is ever read. One that a restart put back in
 //! line ([`super::waiting_state::WaitingLine::open`]) is not, and so never steers.
 
+use evy_contracts::answers::Layer;
 use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::Feature;
 
@@ -20,7 +21,6 @@ use super::{Core, TaskMsg};
 use crate::acp::Steered;
 use crate::api::{Event, WaitingPrompt};
 use crate::config::Component;
-use crate::config::claude::Layer;
 
 impl Core {
     /// A message joined the line. During a pause it is read once the task carries on. What else blocks the
