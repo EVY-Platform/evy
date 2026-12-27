@@ -6,7 +6,7 @@ See [Completion criteria](roadmap.md#phase-2-reusable-skills-and-apps) in the ro
 
 ## Repair security
 
-Harden the [Phase 1 repair exception](phase_1_specs.md#approved-repairs). Investigate how to limit an agent’s access to what the broken part needs, preserve high-risk confirmations when permission checks are unavailable, and independently verify changes to EVY’s own tool gate. Test that a repair cannot extend its approval or leave ordinary tasks with weaker protections.
+In Phase 1 no agent repairs EVY. Before one does, as in the [design that is not built](phase_1_specs.md#approved-repairs), investigate how to limit an agent’s access to what the broken part needs, preserve high-risk confirmations when permission checks are unavailable, and independently verify changes to EVY’s own tool gate. Test that a repair cannot extend its approval or leave ordinary tasks with weaker protections.
 
 ## Research remaining
 
@@ -19,7 +19,7 @@ Harden the [Phase 1 repair exception](phase_1_specs.md#approved-repairs). Invest
 - Count the prompt tokens each option's UI Catalogue needs. Render screens natively on iOS with each option and record the adapter code and missing features. Rerun a saved screen offline with no model call.
 - Search the skill and app catalogues with local text and vector search across 100,000 synthetic entries in total. Compare skill metadata and structured records for lookup accuracy, latency, download size, disk, RAM and model input tokens. Add an entry without retraining anything. Fetch it on demand and rerun the pinned copy offline.
 - How does each runtime get dedicated, secure shell access? Phase 1 runs commands natively as me, without isolation, beside the runtime's profile and credentials. Compare a separate container that sees only the workspace with lighter isolates. Measure start time, memory and what a command can still reach.
-- How should the browser be secured? Phase 1 uses my own browser with my sign-ins and allows scripts. EVY asks about banking and passwords at the tool call and sees nothing inside the browser, such as a redirect, a pop-up or a script. Decide what a runtime may reach there and how EVY checks it.
+- How should the browser be secured? Phase 1 uses my own browser with my sign-ins, and the agent cannot run scripts of its own in it. EVY asks about banking and passwords at the tool call and sees nothing inside the browser, such as a redirect, a pop-up or a page's script. Decide what a runtime may reach there and how EVY checks it.
 - How do we keep secrets and EVY's own credentials out of reach of the runtimes' file tools, commands and scripts? Phase 1 leaves both within reach.
 - How do skills and apps run code? Explore a sandbox that sees only the skill's own files.
 

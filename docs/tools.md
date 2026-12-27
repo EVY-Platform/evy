@@ -163,7 +163,7 @@ flowchart LR
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
-| [EVY server-driven UI](../evy/sdui.md) | Compare | EVY's flows, pages and 21 JSON Schema row types, bound to synced records with ordered on-device actions in SwiftUI. Lacks accessibility fields and a model output format so far. | Small-model generation of the same screens as the other formats. |
+| [EVY server-driven UI](https://github.com/EVY-Platform/evy/blob/archive/sdui-app-builder-marketplace/docs/evy/sdui.md) | Compare | EVY's flows, pages and 21 JSON Schema row types, bound to synced records with ordered on-device actions in SwiftUI. Lacks accessibility fields and a model output format so far. | Small-model generation of the same screens as the other formats. |
 | [A2UI](https://a2ui.org/) | Compare | Apache-2.0 protocol (1.0 on 11 Nov 2026) with flat components, JSON Pointer bindings, client-registered UI Catalogues and accessibility attributes. React, Lit, Angular, Flutter and SwiftUI renderers are still 0.x; Compose is alpha. | Render EVY rows as an A2UI UI Catalogue in SwiftUI. |
 | [OpenUI](https://www.openui.com/) | Compare | MIT line-based UI language (OpenUI Lang 1.0) from Thesys, with a streaming parser and React, Vue, Svelte and Angular renderers. No native iOS or Android renderer. | Token count and validity with a small local model, plus the cost of writing a native renderer. |
 | [json-render](https://json-render.dev/) | Compare | Apache-2.0 Vercel Labs format with a root, flat elements, custom UI Catalogue, state bindings, visibility rules and streamed patches. Supports web, React Native and partial SwiftUI. | Same two screens and the effort to map EVY rows. |
@@ -308,7 +308,7 @@ flowchart LR
   API -.->|"ODCS: feed owner, refresh rate, quality rules"| Gateway
 ```
 
-Run a two-provider trial using the canonical fields in the [marketplace item schema](../../services/marketplace/src/schema/item.schema.json):
+Run a two-provider trial using the canonical fields in the [marketplace item schema](https://github.com/EVY-Platform/evy/blob/archive/sdui-app-builder-marketplace/services/marketplace/src/schema/item.schema.json):
 
 - Declare a refresh interval and require unique listing IDs for each feed.
 - Validate both contracts against Bitol's published JSON Schema, then run their checks on sample feeds.

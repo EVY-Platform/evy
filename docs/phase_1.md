@@ -18,8 +18,6 @@ Either way, I can use EVY without creating an account or pairing another device.
 
 ### When EVY asks me
 
-These rules apply to ordinary tasks. [Repairs I approve](#when-evy-needs-a-repair) are the Phase 1 exception.
-
 If I ask EVY to reserve a restaurant with my credit card, it shows me the payment details. I tap **Pay** and confirm with my fingerprint, face, passkey or device password. That covers one payment.
 
 I can explain the project I'm working on and then ask EVY to buy a Figma subscription. EVY [checks what I asked for](phase_1_specs.md#intent-extraction). If I already chose a plan and billing period, it shows me that choice before asking me to confirm the payment. If I left the choice open, it asks which subscription I want.
@@ -32,17 +30,15 @@ EVY asks before it reads my banking or uses my passwords, whichever way it gets 
 
 ### When EVY needs a repair
 
-If a required part breaks, EVY pauses my task. If it needs an agent to fix the problem, it explains what went wrong and asks me once. Choosing **Fix it** gives the agent full access under my account for that repair. It can read sensitive information, take high-risk actions and change EVY’s own tool checks without another prompt or device verification.
+If a required part breaks, EVY pauses my task and fixes the part by itself. A message says what it is doing, and I can stop it. My task carries on once the part works, under its usual [permission rules](phase_1_specs.md#permissions). If my agent can't be fixed, EVY uses the other one until mine works again. If nothing helps, EVY tells me what is wrong, what it tried and what I can do.
 
-I can stop the repair at any time. Approval ends when the part passes its check, the repair ends or I quit EVY. EVY asks again if I reopen it during a repair or the part breaks again. My original task keeps its usual [permission rules](phase_1_specs.md#permissions).
+If my saved chats or permissions won't open, I can try again or start with new ones. EVY keeps the old file. It never brings back access I withdrew.
 
-If several things break together, EVY can download independent parts at the same time. It runs one agent repair at a time and asks separately for each part. If it cannot make progress, it tells me what is blocking it. If my saved chats won’t open, EVY uses a temporary chat to ask about repairing them. It preserves my permission history, including access I withdrew.
-
-While EVY is starting or fixing something, my messages wait in order. During an ordinary task, EVY returns a message it cannot accept. If I’ve started another draft, it keeps both.
+While EVY starts, fixes something or works on a task, my messages wait in order. One about the running task can correct it. EVY returns a message it cannot accept. If I've started another draft, it keeps both.
 
 ### Picking up interrupted work
 
-If EVY stopped while sending an email, it checks whether the message went out before trying again. It skips a confirmed send. If it can’t tell, it explains that I might send a duplicate and lets me choose **Repeat action** or **Skip**. This works even after I reopen EVY or it has to rebuild the chat.
+If EVY stopped while sending an email and knows it went out, it does not send the same one again. If it can't tell, it lets me choose **Repeat it** or **Skip it**, for as long as I need. A scheduled task skips it and tells me. This works even after I reopen EVY or it has to rebuild the chat.
 
 ### Pair another device
 
@@ -62,7 +58,7 @@ Once paired, on Wi-Fi or over the internet:
 
 ### Running the model on another computer
 
-I can run the model on my home server while using EVY on my laptop. My requests and relevant context go to the server. Pi or Hermes still runs on my laptop, where EVY checks each proposed action and asks for the same permissions as when the model runs on my laptop. If I ask EVY to pay for something, I still have to confirm the payment. If the server is unavailable, I can retry or change its address in Settings while the task is paused.
+I can run the model on my home server while using EVY on my laptop. My requests and relevant context go to the server. Pi or Hermes still runs on my laptop, where EVY checks each proposed action and asks for the same permissions as when the model runs on my laptop. If I ask EVY to pay for something, I still have to confirm the payment. If the server is unavailable, the task pauses, and I can retry or choose another address and model.
 
 ### Using another device as host
 
@@ -96,7 +92,7 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 | "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
 | "Research the best e-bikes under $2,000." | It searches, reads several sources and replies with a comparison and links. |
 
-EVY works in Chrome or Edge, signed in as me. EVY downloads browser support when it first starts, and shows me the one step my browser needs the first time a task uses it. If neither browser is installed, EVY installs Chrome on my Mac. On Linux it asks me to install one before it can start.
+EVY works in Chrome or Edge, signed in as me. The first time a task uses the browser, EVY shows me the one step it needs, and the browser asks me to allow each connection. If neither browser is installed, EVY installs Chrome on my Mac at that point. On Linux it asks me to install one. The rest of EVY works without a browser.
 
 ### Schedule recurring tasks
 
@@ -117,11 +113,9 @@ On a new device or phone, EVY opens the service's sign-in first. I sign in once,
 
 ### Installing and updating programs
 
-EVY uses the copies of Ollama, Pi and Hermes I already have. When it needs a missing program, it installs the latest official release. If an update breaks compatibility, EVY tells me which version it replaced and tries the last version that worked on my computer, then the version tested with EVY.
+EVY uses the copies of Ollama, Pi and Hermes I already have. When it needs a missing program, it installs the latest official release. If an update does not work, EVY goes back once to the version it replaced, also when I installed that one, and names both.
 
-EVY reinstalls a broken program automatically only if it installed that copy. It can roll back an incompatible version I installed myself. If adjusting Ollama’s context requires a restart, EVY asks first. If I decline or a restart wouldn’t help, it creates a separate model copy.
-
-EVY can replace a model it installed. If I installed or changed the model, EVY tries a separate replacement first and asks before deleting or overwriting mine.
+EVY reinstalls a broken program automatically only if it installed that copy. It uses its own copy of the model, and never replaces, changes or removes a model of mine.
 
 ### Keeping my settings
 
