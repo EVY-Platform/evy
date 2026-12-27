@@ -553,7 +553,6 @@ impl Worker {
             Ok(version) => {
                 let line = format!("Ollama {version} is running at {}", self.config.endpoint());
                 self.log.info(Component::Model, line);
-                *lock(&self.program) = Program::Found;
                 version
             }
             // Never start or reconfigure a service EVY does not manage.
@@ -570,6 +569,7 @@ impl Worker {
             }
             Err(_) => return Err(ModelFailure::silent(&self.config.endpoint())),
         };
+        *lock(&self.program) = Program::Found;
         let managed = self.owns_ollama();
         self.update(|s| {
             s.version = Some(version);

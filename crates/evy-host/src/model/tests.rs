@@ -726,6 +726,7 @@ async fn a_started_serve_stays_managed_across_a_failed_download_until_it_exits()
     let (log, mut log_rx) = LogSink::channel();
     let m = without_the_model(config, tmp.path(), log).await;
     assert!(m.status().borrow().managed);
+    assert_eq!(m.program(), Program::Found);
     m.download(&ProgressSink::discard()).await.unwrap_err();
     assert!(m.status().borrow().managed, "{:?}", m.status().borrow());
 
