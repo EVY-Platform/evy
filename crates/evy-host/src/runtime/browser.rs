@@ -86,6 +86,8 @@ struct Entry {
     user_data_dir: HashMap<Os, String>,
     /// What the owner does once so the server can attach.
     first_step: String,
+    /// What the owner does each time the server attaches.
+    waiting_step: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +128,8 @@ struct ServerRules {
     env: BTreeMap<String, String>,
     /// Texts of the server's replies that mean it could not attach to the browser.
     unreachable: Vec<String>,
+    /// Those that mean the browser asked the owner to let it attach, and got no answer.
+    waiting: Vec<String>,
 }
 
 /// `config/runtimes/browser/launch.json`: how each server runs. Its strings name `{chrome_server}` and
@@ -187,10 +191,12 @@ impl Catalog {
                     os.as_str()
                 );
             }
-            ensure!(
-                !entry.first_step.trim().is_empty(),
-                "{browser:?} has no first step"
-            );
+            for (step, what) in [
+                (&entry.first_step, "first step"),
+                (&entry.waiting_step, "step for its own prompt"),
+            ] {
+                ensure!(!step.trim().is_empty(), "{browser:?} has no {what}");
+            }
         }
         let mut listed = self.preference.clone();
         listed.sort();
@@ -236,8 +242,8 @@ impl Catalog {
                 placeholder(&self.placeholders.user_data_dir)
             );
             ensure!(
-                !rules.unreachable.is_empty(),
-                "{name} names no unreachable text"
+                !rules.unreachable.is_empty() && !rules.waiting.is_empty(),
+                "{name} names no text for a browser that it cannot reach, or that waits for me"
             );
         }
         native_tools::check_browser_tools(|tool| self.is_server_tool(tool))
@@ -494,28 +500,47 @@ pub(crate) struct BrowserServer {
     pub first_step: FirstStep,
 }
 
-/// What the owner does once when the browser server cannot attach, and the texts of the
-/// server's replies that mean it could not. The engine shows the step once in a turn, when a browser
-/// step's reported failure carries one of those texts.
+/// What the owner does when the browser server cannot attach, and the texts of the server's replies that
+/// mean it could not. The engine shows each step once in a turn, when a browser step's reported failure
+/// carries one of its texts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FirstStep {
-    pub text: String,
-    pub unreachable: Vec<String>,
+    /// Once, so that it can at all.
+    text: String,
+    unreachable: Vec<String>,
+    /// Each time it attaches: the browser asks.
+    waiting_text: String,
+    waiting: Vec<String>,
+}
+
+/// The step that a reply of the server calls for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hint<'a> {
+    First(&'a str),
+    /// The browser waits for the owner's answer to its own prompt.
+    Waiting(&'a str),
 }
 
 impl FirstStep {
-    /// `browser`'s step, through the server that drives it.
+    /// `browser`'s steps, through the server that drives it.
     fn of(browser: Browser) -> FirstStep {
         let entry = &CATALOG.browsers[&browser];
+        let rules = &CATALOG.servers[&entry.server];
         FirstStep {
             text: entry.first_step.clone(),
-            unreachable: CATALOG.servers[&entry.server].unreachable.clone(),
+            unreachable: rules.unreachable.clone(),
+            waiting_text: entry.waiting_step.clone(),
+            waiting: rules.waiting.clone(),
         }
     }
 
-    /// Whether `reply` says the server could not attach.
-    pub(crate) fn needed_for(&self, reply: &str) -> bool {
-        self.unreachable.iter().any(|marker| reply.contains(marker))
+    /// What `reply` calls for. `None`: it does not say that the server could not attach.
+    pub(crate) fn needed_for(&self, reply: &str) -> Option<Hint<'_>> {
+        let says = |markers: &[String]| markers.iter().any(|marker| reply.contains(marker));
+        if says(&self.waiting) {
+            return Some(Hint::Waiting(&self.waiting_text));
+        }
+        says(&self.unreachable).then_some(Hint::First(&self.text))
     }
 }
 

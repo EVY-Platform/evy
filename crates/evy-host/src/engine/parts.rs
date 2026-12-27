@@ -352,3 +352,26 @@ impl std::fmt::Debug for HookWatch {
         f.debug_struct("HookWatch").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::browser::idle_target;
+
+    /// Only where the owner's own browsers are meant does EVY look for one, or install it.
+    #[test]
+    fn the_browsers_of_the_owner_are_looked_for_only_when_they_are_meant() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = HostEnvironment::from_vars([("HOME".into(), home.path().into())]);
+        for (target, looks) in [
+            (BrowserTarget::Owners, true),
+            (idle_target(home.path()), false),
+        ] {
+            let config = HostConfig::new("browsers", home.path(), target);
+            let settings = &config.settings.engine().store;
+            let store = Arc::new(Store::open(&config.layout().db(), settings).unwrap());
+            let parts = EngineParts::for_owner(&config, &store, &owner).unwrap();
+            assert_eq!(parts.browsers.is_some(), looks);
+        }
+    }
+}

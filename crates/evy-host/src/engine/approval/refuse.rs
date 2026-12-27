@@ -172,7 +172,12 @@ impl Core {
 
     /// Ends the turn with `error` in its chat, scheduled turns included. Every waiting check is denied
     /// for `reason` before the runtime is told to stop, and none is allowed afterwards.
-    fn stop_turn(&mut self, error: &str, reason: Denial, audited: impl Into<AuditReason>) {
+    pub(in crate::engine) fn stop_turn(
+        &mut self,
+        error: &str,
+        reason: Denial,
+        audited: impl Into<AuditReason>,
+    ) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
             turn.approvals

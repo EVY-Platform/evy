@@ -462,3 +462,89 @@ async fn hooks_a_browser_call_without_the_server_is_refused_with_its_reason() {
         host.shutdown().await;
     }
 }
+
+/// What the server of a browser that waits for my Allow says after its 60 seconds.
+const TIMED_OUT: &str = "Error: timed out waiting for the browser connection to be established";
+
+/// Chrome's own prompt is no broken part: EVY tells me what to click, and repairs nothing.
+#[tokio::test]
+async fn hooks_chromes_allow_prompt_is_waiting_for_me() {
+    let [first, waiting] = FirstStep::each();
+    let failed = Outcome::Failed;
+    for kind in RuntimeKind::ALL {
+        let bare = Bare::new(Shelf::default());
+        bare.i_install_one();
+        let mut host = bare.ready_on(kind).await;
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        for id in ["first", "again"] {
+            waiting.report(&hook, kind, id, failed, TIMED_OUT).await;
+        }
+        // The two steps are told apart, and each is shown.
+        let unreachable = format!("Error: {}", first.marker);
+        first
+            .report(&hook, kind, "unreachable", failed, &unreachable)
+            .await;
+        let snap = host.snap();
+        assert_eq!((snap.blocked.clone(), fixes_in(&snap)), (None, vec![]));
+        bare.release_turns();
+        let ended = host.finish(&chat).await;
+        assert!(ended.error.is_none(), "{ended:?}");
+        assert_eq!((waiting.shown(&host), first.shown(&host)), (1, 1));
+        assert_eq!((bare.installs(), bare.agent(kind).starts()), (0, 1));
+        host.shutdown().await;
+    }
+}
+
+/// Nobody is there to click.
+#[tokio::test]
+async fn hooks_a_scheduled_turn_ends_when_chrome_waits_for_me() {
+    let [first, waiting] = FirstStep::each();
+    let kind = RuntimeKind::Pi;
+    let bare = Bare::new(Shelf::default());
+    bare.i_install_one();
+    let mut host = bare.ready_on(kind).await;
+    let chat = scheduled_turn(&mut host).await.conversation_id;
+    let hook = host.hook_for(&chat).await;
+    let unreachable = format!("Error: {}", first.marker);
+    first
+        .report(&hook, kind, "unreachable", Outcome::Failed, &unreachable)
+        .await;
+    // That one leaves the task to go on.
+    waiting
+        .report(&hook, kind, "waits", Outcome::Failed, TIMED_OUT)
+        .await;
+    bare.release_turns();
+    let failed = |e: &Event| matches!(e, Event::TurnFailed { .. } | Event::TurnFinished { .. });
+    let Event::TurnFailed { error, .. } = host.wait_event(failed).await else {
+        panic!("it goes on");
+    };
+    assert_eq!(error, waiting.text);
+    host.shutdown().await;
+}
+
+/// A step of a turn I stopped may tell its end late: the next task has nothing to do with it.
+#[tokio::test]
+async fn hooks_a_late_word_of_chromes_prompt_leaves_the_next_task_alone() {
+    let [_, waiting] = FirstStep::each();
+    let kind = RuntimeKind::Pi;
+    let bare = Bare::new(Shelf::default());
+    bare.i_install_one();
+    let mut host = bare.ready_on(kind).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let late = hook.check("late", call("list_pages")).await;
+    assert!(allowed(&late), "{late}");
+    assert!(host.stop(&chat).await.cancelled);
+
+    let next = scheduled_turn(&mut host).await.conversation_id;
+    host.hook_for(&next).await;
+    let failed = Outcome::Failed;
+    let result = FirstStep::result(kind, failed, TIMED_OUT);
+    let told = (hook.report_with(&late, &json!(failed), Some(&result))).await;
+    assert!(told.is_some());
+    bare.release_turns();
+    let ended = |e: &Event| matches!(e, Event::TurnFailed { .. } | Event::TurnFinished { .. });
+    let end = host.wait_event(ended).await;
+    assert!(matches!(end, Event::TurnFinished { .. }), "{end:?}");
+    assert_eq!(waiting.shown(&host), 0);
+    host.shutdown().await;
+}

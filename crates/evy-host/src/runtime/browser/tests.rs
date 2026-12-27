@@ -278,13 +278,18 @@ fn server_flags_render_per_browser_and_os() {
         );
         assert!(server.env.remove("PATH").is_some());
         assert_eq!(server.env, f.server.env);
-        assert_eq!(
-            server.first_step.text,
-            CATALOG.browsers[&case.browser].first_step
+        let (entry, rules) = (
+            &CATALOG.browsers[&case.browser],
+            &CATALOG.servers[&server.name],
         );
-        let marker = &CATALOG.servers[&server.name].unreachable[0];
-        assert!(server.first_step.needed_for(&format!("Error: {marker}.")));
-        assert!(!server.first_step.needed_for(&server.first_step.text));
+        for (marker, hint) in [
+            (&rules.unreachable[0], Hint::First(&entry.first_step)),
+            (&rules.waiting[0], Hint::Waiting(&entry.waiting_step)),
+        ] {
+            let reply = format!("Error: {marker}.");
+            assert_eq!(server.first_step.needed_for(&reply), Some(hint));
+        }
+        assert_eq!(server.first_step.needed_for(&entry.first_step), None);
     }
 }
 

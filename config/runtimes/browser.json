@@ -26,7 +26,8 @@
         "macos": "{home}/Library/Application Support/Google/Chrome",
         "linux": "{home}/.config/google-chrome"
       },
-      "first_step": "EVY cannot reach your Chrome yet. In Chrome, open chrome://inspect/#remote-debugging and turn on remote debugging. You only need to do this once. Then ask EVY again."
+      "first_step": "EVY cannot reach your Chrome yet. In Chrome, open chrome://inspect/#remote-debugging and turn on remote debugging. Then ask EVY again.",
+      "waiting_step": "Chrome is waiting for you to allow it. Click Allow in Chrome's \"Allow remote debugging?\" window. Chrome asks each time EVY connects."
     },
     "edge": {
       "label": "Edge",
@@ -50,7 +51,8 @@
         "macos": "{home}/Library/Application Support/Microsoft Edge",
         "linux": "{home}/.config/microsoft-edge"
       },
-      "first_step": "EVY cannot reach your Edge yet. In Edge, open edge://inspect/#remote-debugging and turn on remote debugging. You only need to do this once. Then ask EVY again."
+      "first_step": "EVY cannot reach your Edge yet. In Edge, open edge://inspect/#remote-debugging and turn on remote debugging. Then ask EVY again.",
+      "waiting_step": "Edge is waiting for you to allow it. Click Allow in Edge's \"Allow remote debugging?\" window. Edge asks each time EVY connects."
     }
   },
   "preference": ["chrome", "edge"],
@@ -137,7 +139,8 @@
         "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
         "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
       },
-      "unreachable": ["Could not connect to Chrome"]
+      "unreachable": ["Could not connect to Chrome"],
+      "waiting": ["waiting for the browser connection to be established"]
     }
   }
 }
