@@ -41,19 +41,31 @@ impl Host {
         .await
     }
 
-    /// Sends `message`, which joins the end of the line because something holds it back: what that is.
-    pub(super) async fn held(&mut self, message: &WaitingPrompt) -> Blocked {
+    /// Sends `message`, which joins the end of the line: what holds the work back then, if not only a task.
+    async fn joins(&mut self, message: &WaitingPrompt) -> Option<Blocked> {
         self.send_message(message);
         let snap = self
             .wait_snap("the message waits", |s| s.waiting.last() == Some(message))
             .await;
-        snap.blocked.expect("something holds the message back")
+        snap.blocked
+    }
+
+    /// Sends `message`, which joins the end of the line because something holds it back: what that is.
+    pub(super) async fn held(&mut self, message: &WaitingPrompt) -> Blocked {
+        let blocked = self.joins(message).await;
+        blocked.expect("something holds the message back")
     }
 
     /// [`Self::held`], for a message I then take back.
     pub(super) async fn held_then_withdrawn(&mut self) -> Blocked {
+        let blocked = self.joins_then_withdrawn().await;
+        blocked.expect("something holds the message back")
+    }
+
+    /// [`Self::joins`], for a message I then take back.
+    pub(super) async fn joins_then_withdrawn(&mut self) -> Option<Blocked> {
         let message = message(&new_id(), &FX.prompts.greeting);
-        let blocked = self.held(&message).await;
+        let blocked = self.joins(&message).await;
         self.send(Command::WithdrawWaiting {
             message_id: message.message_id.clone(),
         });
