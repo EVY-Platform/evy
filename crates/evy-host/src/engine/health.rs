@@ -419,9 +419,9 @@ impl Core {
             }
     }
 
-    /// Something else than a check of [`Health`] asks a model: the agent, or the check of the pair I chose.
+    /// Something else than a check of [`Health`] asks the model: the agent, or the check of the pair I chose.
     fn model_is_in_use(&self) -> bool {
-        self.agent_answers() || self.choosing.change.is_some()
+        self.agent_answers() || self.choosing.changes_pair()
     }
 
     /// A turn has the agent. A paused one has none.
@@ -469,17 +469,16 @@ impl Core {
             .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
-    /// How long the full check of a model takes at most, whoever names the model.
+    /// How long the full check of the part `id` takes at most.
     pub(super) fn check_limit(&self, id: PartId) -> Duration {
         (parts::packaged().iter())
             .find(|part| part.id == id)
             .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
     }
 
+    /// How long the full check of a model takes at most, whoever names the model.
     pub(super) fn model_check_limit(&self) -> Duration {
-        (parts::packaged().iter())
-            .find(|part| part.full.check == Check::Model)
-            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+        self.check_limit(PartId::LocalModel)
     }
 
     fn start_check(&mut self, part: &Part, subject: &Subject) {

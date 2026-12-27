@@ -241,8 +241,13 @@ impl PiAdapter {
 
     /// What Pi chats with Claude through, when I chose Claude for the chat.
     fn bridge(&self) -> Option<Bridge> {
+        self.bridge_for(&self.model())
+    }
+
+    /// What Pi chats with `model` through.
+    fn bridge_for(&self, model: &ModelSettings) -> Option<Bridge> {
         let folder = self.layout.runtime_dir(RuntimeKind::Pi);
-        profiles::chats_with_claude(&self.model()).then(|| Bridge::in_folder(&folder))
+        profiles::chats_with_claude(model).then(|| Bridge::in_folder(&folder))
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -516,9 +521,13 @@ impl RuntimeAdapter for PiAdapter {
         set.undoable(|| settle(model, &set).map(drop))
     }
 
-    /// It reaches Claude on the login of Claude Code, which has a check of its own.
-    async fn check_reach(&self, _model: &ModelSettings) -> Result<()> {
-        Ok(())
+    /// It reaches Claude through the bridge, on the login of Claude Code, which has a check of its own.
+    async fn ensure_reach(&self, model: &ModelSettings, progress: &ProgressSink) -> Result<()> {
+        let Some(bridge) = self.bridge_for(model) else {
+            return Ok(());
+        };
+        let programs = self.programs.ensure(progress).await?;
+        (bridge.ensure(programs.folder(NODE)?, &self.programs, progress)).await
     }
 
     fn install_holds(&self) -> InstallHolds {

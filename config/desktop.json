@@ -219,6 +219,8 @@
       "own_copy": "EVY uses its own copy, {model}, which always has the room EVY needs.",
       "own_model": "EVY uses {model}.",
       "use_evys": "Use EVY’s model in Pi and Hermes",
+      "chosen": "I chose {model} for the chat.",
+      "use_chosen": "Use {model} in Pi and Hermes",
       "choose": {
         "open": "Change the model",
         "close": "Close",
@@ -235,6 +237,7 @@
         "checking": "Checking {model} at {address}",
         "failed": "EVY does not use {model} at {address}: {reason}",
         "replaces": "This also changes the model Pi and Hermes use.",
+        "keeps": "Pi and Hermes keep what they use, as I chose {model} for the chat.",
         "uses_at": "{agent} currently uses {model} at {address}.",
         "uses_of": "{agent} currently uses {model} of {provider}.",
         "uses_the_same": "{agent} currently uses the same.",
@@ -262,6 +265,7 @@
       "sources": { "local": "Local model", "claude": "Claude" },
       "set_by": "Set by {variable}, change it there",
       "checking": "Checking whether {source} works",
+      "step": "Checking whether {source} works: {step}",
       "failed": "EVY does not use {source}: {reason}"
     }
   },

@@ -512,6 +512,24 @@ async fn a_bridge_that_was_not_installed_to_the_end_fails_the_prepare() {
     }
 }
 
+/// Before I choose Claude for a chat on the local model.
+#[tokio::test]
+async fn what_only_claude_needs_is_installed_before_pi_uses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = with_npm(tmp.path(), "#!/bin/sh\necho 'no network' >&2\nexit 1\n");
+    let a = PiAdapter::for_owner(&config_in(tmp.path()), owner());
+    let progress = ProgressSink::discard();
+    a.ensure_reach(&a.model(), &progress).await.unwrap();
+    let failed = a.ensure_reach(&claude.model(), &progress).await;
+    let failed = format!("{:#}", failed.unwrap_err());
+    assert!(failed.contains("no network"), "{failed}");
+
+    fake_home::put(a.programs.home(), &HOME.npm, INSTALLS);
+    a.ensure_reach(&claude.model(), &progress).await.unwrap();
+    assert!(claude.bridge().unwrap().is_installed().unwrap());
+    assert!(a.bridge().is_none(), "the chat stays on the local model");
+}
+
 /// What leads Claude Code to its login reaches Pi only when it chats with Claude.
 #[test]
 fn the_place_of_my_claude_login_is_passed_on_only_to_a_pi_that_uses_it() {

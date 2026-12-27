@@ -45,6 +45,8 @@ pub struct AnswersTexts {
     pub set_by: String,
     /// `{source}`.
     pub checking: String,
+    /// `{source}`, and the `{step}` of a check that takes long.
+    pub step: String,
     /// `{source}` and the `{reason}`, which has no full stop.
     pub failed: String,
 }
@@ -102,6 +104,10 @@ pub struct ModelTexts {
     pub own_model: String,
     /// The button that puts EVY's in both profiles.
     pub use_evys: String,
+    /// `{model}`: in place of EVY's, when I chose it for the chat.
+    pub chosen: String,
+    /// `{model}`: the button that puts it in both profiles.
+    pub use_chosen: String,
     pub choose: ChooseTexts,
 }
 
@@ -137,6 +143,8 @@ pub struct ChooseTexts {
     pub failed: String,
     /// Before what each profile names now.
     pub replaces: String,
+    /// In its place when I chose `{model}` for the chat.
+    pub keeps: String,
     /// `{agent}`, `{model}` and `{address}`.
     pub uses_at: String,
     /// `{agent}`, `{model}` and `{provider}`: its profile names no address.

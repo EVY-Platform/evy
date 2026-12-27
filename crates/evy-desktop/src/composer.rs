@@ -2,7 +2,6 @@
 //! the window looks the same before and after EVY has started, except that only an EVY that has
 //! started says where its model is.
 
-use evy_contracts::answers::{Layer, Source};
 use evy_host::api::HostSnapshot;
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -127,10 +126,12 @@ pub(crate) fn empty_chat(
     settings: &DesktopSettings,
     host: Option<&HostSnapshot>,
 ) -> impl IntoElement + use<> {
-    let replies = host.map(|HostSnapshot { model, sources, .. }| {
-        let chat = sources.choices.get(&Layer::Chat);
-        if chat.is_some_and(|chat| chat.source == Source::Claude) {
-            format!("Replies come from {} at Anthropic.", sources.claude_model)
+    let replies = host.map(|host| {
+        let model = &host.model;
+        if let Some(other) = &host.runtime.other_model {
+            format!("Replies come from {}.", other.agents.model)
+        } else if let Some(claude) = &host.model_use.chat {
+            format!("Replies come from {claude} at Anthropic.")
         } else if model.local {
             "Replies come from a model running on this computer.".to_owned()
         } else {

@@ -695,7 +695,7 @@ impl RuntimeAdapter for HermesAdapter {
         set.undoable(|| self.settle(&set, || Ok(())).map(drop))
     }
 
-    async fn check_reach(&self, model: &ModelSettings) -> Result<()> {
+    async fn ensure_reach(&self, model: &ModelSettings, _progress: &ProgressSink) -> Result<()> {
         let named = profiles::binding(RuntimeKind::Hermes, model);
         (self.check_signed_in(&self.programs.found(), model, &named)).await
     }

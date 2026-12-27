@@ -3,10 +3,12 @@
 use evy_contracts::answers::{Layer, Source};
 use evy_host::config::Environment;
 use evy_host::engine::scripts::ModelScripts;
+use evy_host::runtime::fake::REACHING;
 use evy_host::runtime::profiles;
 
 use super::claude::{chosen, signed_out};
 use super::*;
+use crate::agents::standing_in_with_tools;
 use crate::steer::reader;
 
 /// What a host that starts in the folder of `fixture` now would ask Claude.
@@ -136,7 +138,9 @@ async fn a_source_that_does_not_work_is_not_used() {
     choose(&host, Layer::Chat, Source::Claude);
     host.wait_snap("the agent's reason", |s| {
         let change = s.sources.change.as_ref();
-        change.and_then(|c| c.failed.as_deref()) == Some("sign in first")
+        change.is_some_and(|c| {
+            c.failed.as_deref() == Some("sign in first") && c.step.as_deref() == Some(REACHING)
+        })
     })
     .await;
 
@@ -171,5 +175,23 @@ async fn what_a_variable_sets_only_the_variable_changes() {
     assert_eq!(steering.source, Source::Claude);
     assert_eq!(steering.set_by, Some("EVY_STEERING_MODEL"));
     assert_eq!(saved(&fixture), [Layer::Permissions]);
+    host.shutdown().await;
+}
+
+/// Why my agent did not work was of the source before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_did_not_work_is_tried_on_the_new_source() {
+    let computer = Computer::new();
+    let mut host = standing_in_with_tools(&computer, 1).await;
+    choose(&host, Layer::Chat, Source::Claude);
+    let snap = host
+        .wait_snap("Pi again", |s| {
+            s.standing_in.is_none()
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let named = profiles::binding(RuntimeKind::Pi, chosen(&["CHAT"]).model());
+    assert_eq!(snap.runtime.model, Some(named));
     host.shutdown().await;
 }

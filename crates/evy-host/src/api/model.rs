@@ -100,10 +100,12 @@ pub struct ModelUse {
     /// What EVY uses.
     pub pair: ModelPair,
     pub set_by: SetBy,
+    /// The model I chose for the chat, when that is not the one of `pair`.
+    pub chat: Option<String>,
     /// What the profile of each agent names, as last read, with the address of its server. An agent
     /// without a profile is not here.
     pub profiles: BTreeMap<RuntimeKind, ModelBinding>,
-    /// The agents whose profile names another model than EVY's, each with what it names.
+    /// The agents whose profile names another model than EVY's, or than `chat`, each with what it names.
     pub others: BTreeMap<RuntimeKind, ModelBinding>,
     /// Why [`Command::UseEvysModel`](super::Command::UseEvysModel) is refused now, in the words I
     /// read. `None`: it is not.
@@ -171,6 +173,8 @@ pub struct Sources {
 pub struct SourceChange {
     pub layer: Layer,
     pub source: Source,
+    /// What the check does now, when that takes long.
+    pub step: Option<String>,
     /// Why it was not made.
     pub failed: Option<String>,
 }
@@ -200,5 +204,8 @@ impl ModelUse {
     pub(crate) fn show(&mut self, model: &ModelSettings) {
         self.pair = ModelPair::of(model);
         self.set_by = model.set_by();
+        let layers = model.layers();
+        let claude = layers.is_claude(Layer::Chat);
+        self.chat = claude.then(|| layers.claude_model().to_owned());
     }
 }

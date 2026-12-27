@@ -210,9 +210,11 @@ pub(super) fn scene_answers(scene: &mut Scene) -> Result<()> {
         };
         s.sources.choices = Layer::ALL.map(choice).into();
         s.sources.claude_model = "claude-sonnet-5-6".into();
+        s.model_use.chat = Some("claude-sonnet-5-6".into());
         s.sources.change = Some(SourceChange {
             layer: Layer::Permissions,
             source: Source::Claude,
+            step: None,
             failed: Some("it did not answer in time".into()),
         });
     });

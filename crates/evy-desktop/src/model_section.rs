@@ -112,12 +112,12 @@ impl ModelSection {
             };
             others.iter().map(one).collect()
         };
-        let evys = if self.status.local {
-            &texts.own_copy
-        } else {
-            &texts.own_model
+        let (its, model) = match &self.agents.chat {
+            Some(chosen) => (&texts.chosen, chosen),
+            None if self.status.local => (&texts.own_copy, &self.status.model),
+            None => (&texts.own_model, &self.status.model),
         };
-        said.push(fill(evys, &[("model", &self.status.model)]));
+        said.push(fill(its, &[("model", model)]));
         Some(said.join(" "))
     }
 }
@@ -149,9 +149,13 @@ impl Render for ModelSection {
             )
             .child(line("model-evys", &fill(&texts.evys, &names), muted))
             .when_some(others, |el, others| {
+                let use_it = match &self.agents.chat {
+                    Some(chosen) => fill(&texts.use_chosen, &[("model", chosen)]),
+                    None => texts.use_evys.clone(),
+                };
                 let button = Button::new("use-evys-model")
                     .small()
-                    .label(texts.use_evys.as_str())
+                    .label(use_it)
                     .disabled(self.agents.no_change.is_some())
                     .on_click(
                         cx.listener(|this, _, _, _| this.commands.tell(Command::UseEvysModel)),

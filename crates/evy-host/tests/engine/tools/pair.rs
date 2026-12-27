@@ -947,3 +947,25 @@ async fn the_tools_and_the_fixes_follow_the_pair() {
     assert!(told.messages[0].text.contains(&why), "{:?}", told.messages);
     host.shutdown().await;
 }
+
+/// Its own questions go to the pair, and the chat stays where I chose it.
+#[tokio::test]
+async fn agents_that_chat_with_claude_are_left_as_they_are() {
+    let choice = Choice::new();
+    let env = Environment::from_pairs([("EVY_CHAT_MODEL", "claude")]);
+    let opts = Opts {
+        settings: Some(Settings::resolve(&env).unwrap()),
+        ..choice.opts()
+    };
+    let mut host = Box::pin(choice.computer.start_with(opts)).await;
+    let snap = host.snap();
+    let claude = snap.runtime.model.as_ref().map(|named| &named.model);
+    assert_eq!(snap.model_use.chat.as_ref(), claude);
+    let pi = &choice.fakes().pi;
+    let before = (choice.profiles(), pi.starts());
+    host.choose(&elsewhere());
+    host.uses(&elsewhere()).await;
+    assert_eq!(host.saved_pair(), Some(elsewhere()));
+    assert_eq!((choice.profiles(), pi.starts()), before);
+    choice.end(host).await;
+}

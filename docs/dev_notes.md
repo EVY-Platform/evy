@@ -108,7 +108,7 @@ EVY asks the local model everywhere. In a development build on your own computer
 | Permissions: reading what you asked for, and naming a website | `EVY_PERMISSIONS_MODEL` | `permissions` | Your messages, and the site's address and title | `claude -p` |
 | Steering: reading a message sent during a task | `EVY_STEERING_MODEL` | `steering` | The task and the message | `claude -p` |
 
-**To choose**, open the **Tools** panel and pick **Local model** or **Claude** for each use, under **What answers**. EVY first looks whether Claude answers there (for a chat in Hermes, whether Hermes is signed in). If it does not, the panel says why and nothing changes. If it does, EVY saves the choice in `models.json` in the [data directory](../README.md#configuration) and follows it at once. For the chat it writes the profiles of both agents and starts the running one again. You cannot choose while a task runs.
+**To choose**, open the **Tools** panel and pick **Local model** or **Claude** for each use, under **What answers**. EVY first makes sure that Claude answers there: for a chat in Pi it installs the extension Pi needs, and for one in Hermes it looks whether Hermes is signed in. If it does not, the panel says why and nothing changes. If it does, EVY saves the choice in `models.json` in the [data directory](../README.md#configuration) and follows it at once. For the chat it writes the profiles of both agents and starts the running one again. You cannot choose while a task runs.
 
 You can also write `models.json` yourself while EVY is closed, with only the keys you want to change:
 
@@ -118,7 +118,7 @@ You can also write `models.json` yourself while EVY is closed, with only the key
 
 A variable wins over the file for one run, and the panel then shows which variable it is: `EVY_CHAT_MODEL=local cargo run -p evy-desktop`. `EVY_CLAUDE_MODEL`, or `claude_model` in the file, names another Claude model. The live tests and `model_benchmark` read the same variables and the file in the default data directory, or in `EVY_DATA_DIR`.
 
-**To add a source**, give it a name in `Source` (`config/claude.rs`), and an implementation of `Provider` and the part that has to work for it in [`engine/intent/provider.rs`](../crates/evy-host/src/engine/intent/provider.rs). For the chat, `runtime/profiles.rs` says what an agent's profile names for it. Permissions and steering do not go through an agent. Measured on 28 December 2026 with six questions: Pi on the local model gave a usable answer to two and ran over 45 s on three, where Ollama answered all six. Pi on Claude answered all six in 1.2 to 4.2 s, but it saves a transcript of each question in your Claude Code folder and cannot be held to the shape of the answer. `claude -p` does neither.
+**To add a source**, give it a name in `Source` ([`answers.rs`](../crates/evy-contracts/src/answers.rs)), and an implementation of `Provider` and the part that has to work for it in [`engine/intent/provider.rs`](../crates/evy-host/src/engine/intent/provider.rs). For the chat, `runtime/profiles.rs` says what an agent's profile names for it. Permissions and steering do not go through an agent. Measured on 28 December 2026 with six questions: Pi on the local model gave a usable answer to two and ran over 45 s on three, where Ollama answered all six. Pi on Claude answered all six in 1.2 to 4.2 s, but it saves a transcript of each question in your Claude Code folder and cannot be held to the shape of the answer. `claude -p` does neither.
 
 **Sign in.** EVY never reads, copies or stores a login.
 

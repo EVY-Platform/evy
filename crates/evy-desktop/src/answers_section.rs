@@ -96,11 +96,13 @@ impl AnswersSection {
         }
         let source = ("source", texts.sources[&change.source].as_str());
         let shown = match &change.failed {
-            None => line(
-                "answers-checking",
-                &fill(&texts.checking, &[source]),
-                palette.yellow,
-            ),
+            None => {
+                let said = match &change.step {
+                    Some(step) => fill(&texts.step, &[source, ("step", step)]),
+                    None => fill(&texts.checking, &[source]),
+                };
+                line("answers-checking", &said, palette.yellow)
+            }
             Some(reason) => {
                 let said = fill(&texts.failed, &[source, ("reason", reason)]);
                 line("answers-failed", &said, palette.red)

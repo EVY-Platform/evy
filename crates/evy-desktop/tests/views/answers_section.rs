@@ -47,14 +47,6 @@ fn each_use_is_chosen_by_itself(cx: &mut TestAppContext) {
         let source = Source::Claude;
         assert_eq!(fx.commands(), vec![Command::ChooseSource { layer, source }]);
     }
-    let replies = |cx: &mut VisualTestContext| label(cx, "empty-replies").unwrap();
-    let here = "Replies come from a model running on this computer.";
-    assert_eq!(replies(cx), here);
-    fx.set_snapshot(|s| {
-        s.sources.choices.get_mut(&Layer::Chat).unwrap().source = Source::Claude;
-    });
-    cx.run_until_parked();
-    assert_eq!(replies(cx), "Replies come from claude-test at Anthropic.");
     let set_by = label(cx, "answers-steering-set-by").unwrap();
     assert!(set_by.contains("EVY_STEERING_MODEL"), "{set_by}");
     click(cx, "answers-steering-claude");
@@ -67,13 +59,16 @@ fn a_change_is_followed_until_it_is_made_or_not(cx: &mut TestAppContext) {
     let mut change = SourceChange {
         layer: Layer::Permissions,
         source: Source::Claude,
+        step: Some("installing its part".into()),
         failed: None,
     };
     snapshot.sources.change = Some(change.clone());
     snapshot.sources.no_change = Some("busy".into());
     let (_app, cx, mut fx) = open_app(cx, snapshot);
     toggle(cx);
-    assert!(has(cx, "answers-checking") && !has(cx, "answers-no-change"));
+    let checking = label(cx, "answers-checking").unwrap();
+    assert!(checking.contains("installing its part"), "{checking}");
+    assert!(!has(cx, "answers-no-change"));
     click(cx, "answers-chat-claude");
     assert_eq!(fx.commands(), vec![]);
 

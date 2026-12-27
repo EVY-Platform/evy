@@ -149,6 +149,9 @@ impl ModelForm {
     /// What the change replaces, as the profiles name it.
     fn replaces(&self) -> String {
         let texts = self.texts();
+        if let Some(chosen) = &self.agents.chat {
+            return fill(&texts.keeps, &[("model", chosen)]);
+        }
         let mut said = vec![texts.replaces.clone()];
         let mut before: Option<&ModelBinding> = None;
         for (kind, named) in &self.agents.profiles {

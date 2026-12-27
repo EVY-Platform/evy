@@ -214,6 +214,9 @@ pub struct FakeAdapter {
     acp: AcpSettings,
 }
 
+/// The step the fake tells while it makes sure that it reaches a model.
+pub const REACHING: &str = "reaching the model";
+
 impl FakeAdapter {
     /// `agent_bin` is the `evy-fake-agent` binary; integration tests pass
     /// `env!("CARGO_BIN_EXE_evy-fake-agent")` (that variable only exists in integration tests,
@@ -718,7 +721,8 @@ impl RuntimeAdapter for FakeAdapter {
         }))
     }
 
-    async fn check_reach(&self, _model: &ModelSettings) -> Result<()> {
+    async fn ensure_reach(&self, _model: &ModelSettings, progress: &ProgressSink) -> Result<()> {
+        progress.report(REACHING);
         let unreachable = self.knobs().unreachable.clone();
         unreachable.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
     }
