@@ -10,12 +10,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::env::consts::ARCH;
-use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use async_trait::async_trait;
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{
     Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
@@ -396,33 +394,15 @@ fn none_installed(os: Os, arch: &str) -> &'static str {
 /// What Rust calls the processor of `none_installed_arm64`.
 const ARM64: &str = "aarch64";
 
-/// The name of the browser that EVY installs, or names first where it has none to install.
-pub(crate) fn expected_label() -> Result<&'static str> {
-    let expected = expected(Os::current()?, "");
-    Ok(&CATALOG.browsers[&expected.browser].label)
-}
-
 /// Whether any browser the tools can drive is installed for the owner whose home is `home`. Only looks
 /// at paths.
 fn installed(os: Os, home: &str) -> bool {
     choose(os, home, None, Path::exists).is_some()
 }
 
-/// The browsers the tools can drive, and the install of the one EVY brings where there is none.
-#[async_trait]
-pub trait Browsers: Debug + Send + Sync {
-    /// Whether there is one. Only looks at paths, which can block.
-    fn any(&self) -> bool;
-
-    /// What I do myself where EVY has none to install, in sentences without the last full stop.
-    fn by_hand(&self) -> Option<String>;
-
-    /// Installs the one EVY brings, unless there is one. The error says why there is still none.
-    async fn install(&self, progress: &ProgressSink) -> Result<()>;
-}
-
-/// Those of the owner.
-#[derive(Debug)]
+/// The browsers of the owner that the tools can drive, and the install of the one EVY brings where there
+/// is none.
+#[derive(Clone, Debug)]
 pub(crate) struct OwnersBrowsers {
     os: Os,
     home: String,
@@ -441,30 +421,32 @@ impl OwnersBrowsers {
             ),
         })
     }
-}
 
-#[async_trait]
-impl Browsers for OwnersBrowsers {
-    fn any(&self) -> bool {
+    /// Whether there is one. Only looks at paths, which can block.
+    pub(crate) fn any(&self) -> bool {
         installed(self.os, &self.home)
     }
 
-    fn by_hand(&self) -> Option<String> {
-        let evys = CATALOG.app_install.contains_key(&self.os);
-        (!evys).then(|| none_installed(self.os, ARCH).to_owned())
+    /// The name of the one that EVY installs, or names first where it has none to install.
+    pub(crate) fn expected_label(&self) -> &'static str {
+        &CATALOG.browsers[&expected(self.os, &self.home).browser].label
     }
 
-    async fn install(&self, progress: &ProgressSink) -> Result<()> {
+    /// What I do myself where EVY has none to install, in sentences without the last full stop.
+    pub(crate) fn by_hand(&self) -> Option<&'static str> {
+        let evys = CATALOG.app_install.contains_key(&self.os);
+        (!evys).then(|| none_installed(self.os, ARCH))
+    }
+
+    /// Installs the one EVY brings, unless there is one. The error says why there is still none.
+    pub(crate) async fn install(&self, progress: &ProgressSink) -> Result<()> {
         let install = CATALOG.app_install.get(&self.os).map(async |install| {
             let home = [(CATALOG.placeholders.home.as_str(), self.home.as_str())];
             let destination = evy_contracts::fill(&install.app.destination, &home);
-            let destination = Path::new(&destination);
-            self.apps.clear_app(&install.app, destination).await?;
             let label = &CATALOG.browsers[&install.browser].label;
-            (self
-                .apps
-                .install_app(&install.app, label, destination, progress))
-            .await
+            (self.apps)
+                .install_app(&install.app, label, Path::new(&destination), progress)
+                .await
         });
         install_browser(self.os, || self.any(), install).await
     }

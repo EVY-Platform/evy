@@ -8,29 +8,23 @@
 
 use evy_contracts::Denial;
 use evy_contracts::fill;
-use evy_contracts::parts::{REPAIR_TEXT, SubCheck};
+use evy_contracts::parts::{FixKind, PartId, REPAIR_TEXT, SubCheck};
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::oneshot;
 
 use super::approval::deny;
-use super::browser_state::{BROWSER, BrowserCall};
+use super::browser_state::{BROWSER, BrowserCall, browser_target, server_target};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::fixes::Wanted;
-use super::fixes_state::{State, Target};
+use super::fixes_state::{Applies, State};
 use super::health_state::Subject;
 use super::messages_state::Saying;
-use super::turn::Turn;
-use super::turn_state::{FixRequest, PauseCause};
+use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
 use crate::config::Component;
 use crate::deps;
 use crate::runtime::browser::{BrowserTools, Off, server_tool};
 use crate::tools::permissions::CheckReply;
-
-/// The browser server, for the fixes.
-pub(super) fn server_target() -> Target {
-    Target::Tool(server_tool().to_owned())
-}
 
 fn is_browser_tool(kind: RuntimeKind, tool: &str) -> bool {
     matches!(TOOL_FACTS.rule(kind, tool), Some(ToolRule::Browser { .. }))
@@ -58,8 +52,7 @@ impl Core {
         );
         launched.browser = Some(browser);
         if found {
-            self.browser.set_there(true);
-            self.works_after_all(&Target::Tool(BROWSER.to_owned()));
+            self.works_after_all(&browser_target());
         }
         let Some(off) = off else {
             self.browser.told_off = None;
@@ -94,7 +87,7 @@ impl Core {
         })
     }
 
-    /// Tells the fixes how the browser server is by now.
+    /// Tells the fixes how the browser server is by now. Called whenever something was found of the tools.
     pub(super) fn note_browser_server(&self) {
         let Some(tool) = self.browser_server() else {
             return;
@@ -104,7 +97,7 @@ impl Core {
             let not_there = &REPAIR_TEXT.fix.record.not_installed;
             failure.unwrap_or(not_there).to_owned()
         });
-        self.browser.set_server_trouble(trouble);
+        self.browser.server_trouble.send_replace(trouble);
     }
 
     /// Its place among the tools.
@@ -116,7 +109,6 @@ impl Core {
     /// Has a server that is gone from under a running agent installed again, and starts an agent again
     /// that went without one which is there by now. Both only while nothing else goes on.
     pub(super) fn tend_browser_server(&mut self) {
-        self.note_browser_server();
         let Some(tool) = self.browser_server() else {
             return;
         };
@@ -188,29 +180,32 @@ impl Core {
         reply: oneshot::Sender<CheckReply>,
     ) -> Option<oneshot::Sender<CheckReply>> {
         let needs_one = self.found_no_browser() && is_browser_tool(self.kind, tool);
-        let (true, Some(browsers), Some(turn)) =
-            (needs_one, self.browser.browsers.clone(), &self.turn)
-        else {
+        let need = self.fixes.handlers.need(BROWSER).filter(|_| needs_one);
+        let (Some(need), Some(turn)) = (need, &self.turn) else {
             return Some(reply);
         };
+        let need = need.need.clone();
         self.browser.asking.push(BrowserCall {
             generation: turn.generation,
             session: session.to_owned(),
             tool: tool.to_owned(),
             reply,
         });
-        let looked = |there| TaskMsg::BrowserLooked { there };
-        self.spawn_read(move || browsers.any(), looked);
+        let wait = self.config.settings.tools().observe_wait;
+        let look = async move {
+            let looked = tokio::time::timeout(wait, need.check()).await;
+            let there = looked.ok().map(|found| found.is_ok());
+            TaskMsg::BrowserLooked { there }
+        };
+        self.spawn_task(look, |_| TaskMsg::BrowserLooked { there: None });
         None
     }
 
-    /// Whether there is a browser by now. The task of each call that waited for this pauses, until the
+    /// Whether there is a browser by now. The task of the calls that waited for this pauses, until the
     /// agent runs with one, or ends where EVY has none to install.
     pub(super) fn on_browser_looked(&mut self, there: Option<bool>) {
-        if let Some(there) = there {
-            self.browser.set_there(there);
-        }
-        for call in std::mem::take(&mut self.browser.asking) {
+        // A pause for the first answers the others.
+        while let Some(call) = self.browser.asking.pop() {
             self.answer_browser_call(call, there);
         }
     }
@@ -222,19 +217,15 @@ impl Core {
             tool,
             reply,
         } = call;
-        let paused = |turn: &&mut Turn| turn.paused() && turn.generation == generation;
-        if let Some(turn) = self.turn.as_mut().filter(paused) {
-            turn.life.not_started.push(tool);
-            return deny(reply, Denial::Paused);
-        }
         if let Some(reason) = self.not_live(generation, &session) {
             return deny(reply, reason);
         }
         let Some(there) = there else {
             return deny(reply, Denial::Unavailable);
         };
-        let by_hand = (self.browser.browsers.as_ref()).and_then(|browsers| browsers.by_hand());
-        if let Some(text) = by_hand.filter(|_| !there) {
+        let install = (self.fixes.handlers).of(&browser_target(), FixKind::Install);
+        if !there && let Some(Applies::TellMe(text)) = install.map(|install| self.applies(&install))
+        {
             return self.refuse_and_stop(reply, &format!("{text}."), Denial::NoBrowser);
         }
         let cause = match self.request_fix(BROWSER) {
@@ -253,14 +244,29 @@ impl Core {
         self.refuse_and_pause(reply, &tool, cause);
     }
 
-    /// The agent of the paused task found no browser, and the fix that the task waited for brought one:
-    /// the agent starts again to find it, once. Whether it does.
+    /// The task is paused: a call of it that waits for a look counts as not started.
+    pub(super) fn drop_browser_calls(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let its = |call: &mut BrowserCall| call.generation == turn.generation;
+        for call in self.browser.asking.extract_if(.., its) {
+            turn.life.not_started.push(call.tool);
+            deny(call.reply, Denial::Paused);
+        }
+    }
+
+    /// There is a browser by now, for which the task was paused, and its agent found none: that starts
+    /// again, and the task waits only for the agent from then on. Whether it does.
     pub(super) fn starts_for_browser(&mut self) -> bool {
-        let generation = self.turn.as_ref().map(|turn| turn.generation);
-        if !self.found_no_browser() || self.browser.started_for == generation {
+        if !self.found_no_browser() {
             return false;
         }
-        self.browser.started_for = generation;
+        if let Some(turn) = self.turn.as_mut()
+            && let TurnPhase::Paused { cause, .. } = &mut turn.phase
+        {
+            *cause = PauseCause::Part(PartId::agent(self.kind));
+        }
         self.start_again_paused();
         true
     }

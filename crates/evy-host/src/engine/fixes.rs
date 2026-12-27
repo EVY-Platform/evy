@@ -306,7 +306,7 @@ impl Core {
     }
 
     /// Whether `handler` can help now.
-    fn applies(&self, handler: &FixHandler) -> Applies {
+    pub(super) fn applies(&self, handler: &FixHandler) -> Applies {
         let or_not = |may: Result<(), String>| may.map_or_else(Applies::Skip, |()| Applies::Yes);
         match handler {
             FixHandler::TellMe => Applies::Yes,
@@ -692,8 +692,6 @@ impl Core {
     }
 
     fn check_need(&mut self, tool: &str) -> Option<u64> {
-        // The fix that ended may have brought it, and the check can end before the next look at the tools.
-        self.note_browser_server();
         let need = self.fixes.handlers.need(tool)?.need.clone();
         let op = self.next_op();
         let mut clock = self.clock.clone();

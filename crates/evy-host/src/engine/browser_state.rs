@@ -8,31 +8,34 @@ use evy_contracts::fill;
 use evy_contracts::parts::{FixKind, REPAIR_TEXT};
 use tokio::sync::{oneshot, watch};
 
-use super::fixes_state::{Applies, FixFailed, FixHandler, FixWork, Need, ToolNeed};
+use super::fixes_state::{Applies, FixFailed, FixHandler, FixWork, Need, Target, ToolNeed};
 use crate::deps;
 use crate::deps::installs::held_by;
 use crate::deps::progress::ProgressSink;
 use crate::disk::blocking;
-use crate::runtime::browser::{Browsers, expected_label, server_tool};
+use crate::runtime::browser::{OwnersBrowsers, server_tool};
 use crate::tools::permissions::CheckReply;
 
 /// What the browser tools need besides their server. No tool of `config/dependencies.json` has this name.
 pub(super) const BROWSER: &str = "browser";
 
+/// The browser, for the fixes.
+pub(super) fn browser_target() -> Target {
+    Target::Tool(BROWSER.to_owned())
+}
+
+/// The browser server, for the fixes.
+pub(super) fn server_target() -> Target {
+    Target::Tool(server_tool().to_owned())
+}
+
 pub(super) struct BrowserState {
-    /// Why the browser server cannot run, as the last look at the tools found it, until one finds it
-    /// there (`None`).
-    server_trouble: watch::Sender<Option<String>>,
+    /// Why the browser server cannot run, as the last look at the tools found it. `None`: it is there.
+    pub(super) server_trouble: watch::Sender<Option<String>>,
     /// Why there were no browser tools, when I was told so last.
     pub(super) told_off: Option<String>,
-    /// `None`: nothing looks for one.
-    pub(super) browsers: Option<Arc<dyn Browsers>>,
-    /// The last look found one.
-    there: Arc<AtomicBool>,
     /// The calls that wait for a look. The first that ends answers them all.
     pub(super) asking: Vec<BrowserCall>,
-    /// The generation of the paused turn whose agent was started again to find the browser.
-    pub(super) started_for: Option<u64>,
 }
 
 /// A call of a browser tool on a launch that found no browser.
@@ -44,39 +47,13 @@ pub(super) struct BrowserCall {
 }
 
 impl BrowserState {
-    pub(super) fn new(browsers: Option<Arc<dyn Browsers>>) -> BrowserState {
+    pub(super) fn new() -> BrowserState {
         let not_there = REPAIR_TEXT.fix.record.not_installed.clone();
         BrowserState {
             server_trouble: watch::Sender::new(Some(not_there)),
             told_off: None,
-            browsers,
-            there: Arc::default(),
             asking: Vec::new(),
-            started_for: None,
         }
-    }
-
-    pub(super) fn set_server_trouble(&self, trouble: Option<String>) {
-        self.server_trouble.send_replace(trouble);
-    }
-
-    pub(super) fn set_there(&self, there: bool) {
-        self.there.store(there, Ordering::SeqCst);
-    }
-
-    /// The browser, which EVY installs at the first call that needs it.
-    pub(super) fn browser_need(&self) -> Option<Need> {
-        let browsers = self.browsers.clone()?;
-        Some(Need {
-            tool: BROWSER.to_owned(),
-            name: expected_label().unwrap_or(BROWSER).to_owned(),
-            kind: FixKind::Install,
-            handler: FixHandler::Work(Arc::new(Install(browsers.clone()))),
-            need: Arc::new(AnyBrowser {
-                browsers,
-                there: self.there.clone(),
-            }),
-        })
     }
 
     /// The browser server. It is no part of EVY, and only the browser tools wait for its fix.
@@ -116,10 +93,27 @@ impl ToolNeed for Server {
     }
 }
 
+/// Any browser that the tools can drive, of which EVY installs one at the first call that needs it.
+pub(super) fn browser_need(browsers: OwnersBrowsers) -> Need {
+    let name = browsers.expected_label().to_owned();
+    let browser = Arc::new(AnyBrowser {
+        browsers,
+        there: AtomicBool::new(false),
+    });
+    Need {
+        tool: BROWSER.to_owned(),
+        name,
+        kind: FixKind::Install,
+        handler: FixHandler::Work(browser.clone()),
+        need: browser,
+    }
+}
+
 #[derive(Debug)]
 struct AnyBrowser {
-    browsers: Arc<dyn Browsers>,
-    there: Arc<AtomicBool>,
+    browsers: OwnersBrowsers,
+    /// The last look found one.
+    there: AtomicBool,
 }
 
 #[async_trait]
@@ -133,23 +127,21 @@ impl ToolNeed for AnyBrowser {
         let browsers = self.browsers.clone();
         let look = blocking("looking for a browser", move || Ok(browsers.any()));
         let there = look.await.map_err(|error| format!("{error:#}"))?;
+        self.there.store(there, Ordering::SeqCst);
         let not_there = &REPAIR_TEXT.fix.record.not_installed;
         there.then_some(()).ok_or_else(|| not_there.clone())
     }
 }
 
-/// Installs the browser that EVY brings.
-#[derive(Debug)]
-struct Install(Arc<dyn Browsers>);
-
 #[async_trait]
-impl FixWork for Install {
+impl FixWork for AnyBrowser {
     fn applies(&self) -> Applies {
-        self.0.by_hand().map_or(Applies::Yes, Applies::TellMe)
+        let by_hand = self.browsers.by_hand();
+        by_hand.map_or(Applies::Yes, |text| Applies::TellMe(text.to_owned()))
     }
 
     async fn run(&self, progress: ProgressSink) -> Result<(), FixFailed> {
-        let installed = self.0.install(&progress).await;
+        let installed = self.browsers.install(&progress).await;
         installed.map_err(|error| FixFailed {
             reason: format!("{error:#}"),
             held: held_by(&error),

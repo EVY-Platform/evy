@@ -341,17 +341,6 @@ impl AppInstaller {
             .await
             .with_context(|| format!("installing {label}"))
     }
-
-    pub(crate) async fn clear_app(
-        &self,
-        recipe: &'static AppRecipe,
-        destination: &Path,
-    ) -> Result<()> {
-        let this = self.absolute()?;
-        cleared(&this, &this.folder, recipe, destination)
-            .await
-            .map(drop)
-    }
 }
 
 const CLEARING: &str = "clearing the install's folders";

@@ -2,14 +2,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-use anyhow::bail;
 use async_trait::async_trait;
 use evy_contracts::messages::EvyMessage;
 use evy_contracts::parts::{FixKind, REPAIR_TEXT};
 use evy_host::deps::progress::ProgressSink;
-use evy_host::runtime::browser::Browsers;
+use evy_host::engine::{Applies, FixFailed, FixHandler, FixWork, Need, ToolNeed};
 use evy_host::runtime::fake::FakeAdapter;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 use super::*;
 use crate::fixes::{STOP, choices, fixed, fixes_in};
@@ -30,34 +29,53 @@ struct Shelf {
     /// Each install waits for this.
     gate: Notify,
     looks: AtomicUsize,
-    /// Each look waits until the other end is dropped.
-    held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Looks wait until this closes, when it is there.
+    held: Option<Semaphore>,
     installs: AtomicUsize,
 }
 
 #[async_trait]
-impl Browsers for Shelf {
-    fn any(&self) -> bool {
+impl ToolNeed for Shelf {
+    fn missing(&self) -> Option<String> {
+        let there = self.there.load(Ordering::SeqCst);
+        (!there).then(|| REPAIR_TEXT.browser.missing.clone())
+    }
+
+    async fn check(&self) -> Result<(), String> {
         self.looks.fetch_add(1, Ordering::SeqCst);
-        if let Some(held) = &*self.held.lock().unwrap() {
-            assert!(held.recv().is_err(), "it is only dropped");
+        if let Some(held) = &self.held {
+            held.acquire().await.unwrap_err();
         }
-        self.there.load(Ordering::SeqCst)
+        self.missing().map_or(Ok(()), Err)
+    }
+}
+
+#[async_trait]
+impl FixWork for Shelf {
+    fn applies(&self) -> Applies {
+        (self.by_hand).map_or(Applies::Yes, |text| Applies::TellMe(text.to_owned()))
     }
 
-    fn by_hand(&self) -> Option<String> {
-        self.by_hand.map(str::to_owned)
-    }
-
-    async fn install(&self, progress: &ProgressSink) -> anyhow::Result<()> {
+    async fn run(&self, progress: ProgressSink) -> Result<(), FixFailed> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         progress.report("downloading it");
         self.gate.notified().await;
         if let Some(why) = self.fails.lock().unwrap().take() {
-            bail!("{why}");
+            let reason = why.to_owned();
+            return Err(FixFailed { reason, held: None });
         }
         self.there.store(true, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+impl Shelf {
+    /// Looks wait for [`Bare::looks_end`].
+    fn looking_long() -> Shelf {
+        Shelf {
+            held: Some(Semaphore::new(0)),
+            ..Shelf::default()
+        }
     }
 }
 
@@ -102,7 +120,13 @@ impl Bare {
     }
 
     async fn ready_with(&self, mut opts: Opts) -> Host {
-        opts.hooks.browsers = Some(self.shelf.clone());
+        opts.hooks.needs = vec![Need {
+            tool: "browser".to_owned(),
+            name: "Chrome".to_owned(),
+            kind: FixKind::Install,
+            handler: FixHandler::Work(self.shelf.clone()),
+            need: self.shelf.clone(),
+        }];
         Box::pin(Host::ready(&self.fixture.dir, &self.fixture.fakes, opts)).await
     }
 
@@ -112,6 +136,11 @@ impl Bare {
 
     fn looks(&self) -> usize {
         self.shelf.looks.load(Ordering::SeqCst)
+    }
+
+    /// The looks that wait end, and none waits any more.
+    fn looks_end(&self) {
+        self.shelf.held.as_ref().unwrap().close();
     }
 
     /// I install one myself, or the install of EVY ends.
@@ -212,15 +241,13 @@ async fn hooks_a_scheduled_browser_call_gets_the_same_install() {
 
 #[tokio::test]
 async fn hooks_two_browser_calls_at_once_both_count_as_not_started() {
-    let bare = Bare::new(Shelf::default());
+    let bare = Bare::new(Shelf::looking_long());
     let mut host = bare.ready_on(RuntimeKind::Pi).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let (looks_end, held) = std::sync::mpsc::channel();
-    *bare.shelf.held.lock().unwrap() = Some(held);
     let calls = [("one", "list_pages"), ("two", "public_page")];
     let asked = calls.map(|(id, tool)| hook.ask(id, call(tool)));
     wait_until("both calls wait", || bare.looks() == 2).await;
-    drop(looks_end);
+    bare.looks_end();
     for reply in asked {
         let reply = reply.await.unwrap().unwrap();
         assert!(denied(&reply, reason("paused")), "{reply}");
@@ -262,15 +289,13 @@ async fn hooks_an_agent_that_never_finds_the_browser_is_not_started_for_ever() {
 
 #[tokio::test]
 async fn hooks_a_task_i_stop_while_evy_looks_for_a_browser_installs_none() {
-    let bare = Bare::new(Shelf::default());
-    let (looks_end, held) = std::sync::mpsc::channel();
-    *bare.shelf.held.lock().unwrap() = Some(held);
+    let bare = Bare::new(Shelf::looking_long());
     let mut host = bare.ready_on(RuntimeKind::Pi).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let asked = hook.ask("page", call("list_pages"));
     wait_until("the look", || bare.looks() == 1).await;
     assert!(host.stop(&chat).await.cancelled);
-    drop(looks_end);
+    bare.looks_end();
     let reply = asked.await.unwrap().unwrap();
     assert!(denied(&reply, reason("no_active_turn")), "{reply}");
     bare.release_turns();
@@ -281,14 +306,11 @@ async fn hooks_a_task_i_stop_while_evy_looks_for_a_browser_installs_none() {
 
 #[tokio::test]
 async fn hooks_a_look_for_a_browser_that_never_ends_refuses_only_its_call() {
-    let bare = Bare::new(Shelf::default());
-    let (looks_end, held) = std::sync::mpsc::channel();
-    *bare.shelf.held.lock().unwrap() = Some(held);
+    let bare = Bare::new(Shelf::looking_long());
     let opts = Opts::tuned(|o| o.timing.tools.observe_wait = TIMING.poll());
     let mut host = bare.ready_with(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     refused(&hook, "unavailable").await;
-    drop(looks_end);
     bare.release_turns();
     let ended = host.finish(&chat).await;
     assert!(ended.error.is_none(), "{ended:?}");

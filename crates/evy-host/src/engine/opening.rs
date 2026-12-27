@@ -595,9 +595,11 @@ fn open<T>(
     let (model_failure, mut own) = model_fixes::open(&parts.model, config.settings.model());
     own.extend(checker.fixes());
     let mut fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
-    let browser = BrowserState::new(parts.hooks.browsers.clone().or(parts.browsers.clone()));
-    let needs = [Some(browser.server_need()), browser.browser_need()];
-    for need in needs.into_iter().flatten() {
+    let browser = BrowserState::new();
+    for need in [browser.server_need()]
+        .into_iter()
+        .chain(parts.browser.clone())
+    {
         fixes.handlers.register_need(need);
     }
     let known_updates = store.tool_updates().map_err(&chats)?;
