@@ -809,5 +809,6 @@ fn a_reply_that_came_too_late_is_no_error_but_a_wrong_one_is() {
     assert!(!ResolveError::Unknown.is_over() && !ResolveError::NotOffered.is_over());
 }
 
+mod elicitation;
 mod steering;
 mod text;
