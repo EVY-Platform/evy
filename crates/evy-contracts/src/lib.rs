@@ -215,6 +215,7 @@ pub struct AcpMethods {
     /// An extension, not in ACP v1.
     pub session_steering: &'static str,
     pub request_permission: &'static str,
+    pub elicitation_create: &'static str,
     pub session_update: &'static str,
 }
 
@@ -231,6 +232,7 @@ pub static ACP: AcpContract = AcpContract {
         session_cancel: "session/cancel",
         session_steering: "_session/steering",
         request_permission: "session/request_permission",
+        elicitation_create: "elicitation/create",
         session_update: "session/update",
     },
     first_connection_id: 1,
@@ -444,6 +446,8 @@ wire_enum! {
         Protected => "protected",
         /// An argument no checked path binds.
         Unbound => "unbound",
+        /// An id in an account that no answer of Google's named on this launch.
+        NotListed => "not_listed",
         /// A path that is not absolute, on a runtime whose folder for it EVY does not know.
         RelativePath => "relative_path",
         /// A path the runtime and the file system resolve to different files.

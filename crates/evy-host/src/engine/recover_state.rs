@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::facts::Shown;
 use super::operations::State;
+use super::texts::TEXT;
 use crate::digest::sha256_hex;
 use crate::store::operations::TaskStep;
 
@@ -30,6 +31,7 @@ pub(super) fn step_words(tool: &str, shown: &Shown) -> String {
         Shown::File { path } => format!("{tool} {path}"),
         Shown::Page { url, .. } => format!("{tool} {url}"),
         Shown::Note { text } => format!("{tool} {text}"),
+        Shown::Account(step) => TEXT.account_steps.words(step),
         Shown::Tool | Shown::Unknown => tool.to_owned(),
     }
 }

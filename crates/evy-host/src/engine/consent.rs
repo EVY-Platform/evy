@@ -1,0 +1,216 @@
+//! Whether my message of this turn asks for one step in my Google account. A step that reaches somebody
+//! needs a request that asks for its effect and names everybody it reaches; one that deletes, a request
+//! that names the thing. What Google's answers say, an email's text among them, only tells who and what
+//! a name of mine can mean: the names themselves come from my own words.
+//!
+//! The local model says which words of mine are a request and which forbid something. Everything else is
+//! decided here, and whatever stays unclear is asked.
+
+use std::collections::BTreeSet;
+
+use super::facts::accounts::Step;
+use super::facts::contract::TOOL_FACTS;
+use super::facts::listed::{Item, Person};
+use super::intent::contract::{INTENT, Term, spoken};
+use super::intent::{Candidate, Candidates, Exclusion, own_words};
+use super::policy::table::{EffectKind, Kind, PERMISSIONS};
+use super::policy::{Coverage, Operation, TaskSource};
+
+mod people;
+use people::{Name, all_words, named, words};
+
+/// What of `op`, which is `step`, the `candidates` read from my `message` cover. Those whose index is in
+/// `spent` were used for another step.
+pub(super) fn covers(
+    candidates: &Candidates,
+    message: &str,
+    op: &Operation,
+    step: &Step,
+    spent: &BTreeSet<usize>,
+) -> Coverage {
+    let mut coverage = Coverage::none(op);
+    if op.source() != TaskSource::Interactive || candidates.validate(message).is_err() {
+        return coverage;
+    }
+    for exclusion in &candidates.exclusions {
+        match forbids(exclusion, step, &candidates.requests) {
+            Forbids::This => {
+                coverage.prohibited = true;
+                return coverage;
+            }
+            // Nothing is covered.
+            Forbids::Perhaps => coverage.mismatch = true,
+            Forbids::Another => {}
+        }
+    }
+    // A condition on a request is one EVY cannot check.
+    coverage.mismatch |= candidates.constraints.iter().any(|c| c.term == Term::Other);
+    if coverage.mismatch || !candidates.unresolved.is_empty() {
+        return coverage;
+    }
+    let asks = |(at, request): &(usize, &Candidate)| {
+        !spent.contains(at)
+            && !candidates.takes_back(&request.evidence)
+            && request.kind == Kind::Action
+            && means(&step.rule.asked_by, &request.operation)
+            && asks_for(request, message, step)
+    };
+    if let Some((at, _)) = candidates.requests.iter().enumerate().find(asks) {
+        coverage.kinds.insert(Kind::Action);
+        coverage.requests.push((Kind::Action, at));
+    }
+    coverage
+}
+
+fn means(verbs: &[String], verb: &str) -> bool {
+    verbs
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(verb.trim()))
+}
+
+fn asks_for(request: &Candidate, message: &str, step: &Step) -> bool {
+    let effect = step.rule.effect;
+    // Nothing says that I mean every one of an event that repeats.
+    if step.whole_series && (effect == EffectKind::Delete || !step.people.is_empty()) {
+        return false;
+    }
+    let said = own_words(message, request.evidence.trim());
+    if step.answer.is_some_and(|answer| !gives(&said, answer)) {
+        return false;
+    }
+    if effect == EffectKind::Delete && !names_the_item(request, &said, message, step) {
+        return false;
+    }
+    let names = people_in(request, &said, message, step);
+    step.people.iter().all(|person| {
+        let others = step.people.iter().chain(&step.known);
+        names.iter().any(|name| name.means(person, others.clone()))
+    })
+}
+
+/// Whether what I `said` has one of the words that ask for this `answer`.
+fn gives(said: &str, answer: &[String]) -> bool {
+    let said = format!(" {} ", spoken(said));
+    answer
+        .iter()
+        .any(|word| said.contains(&format!(" {word} ")))
+}
+
+/// The people that `request` names: in what I `said`, and in its target as far as I used those words.
+fn people_in(request: &Candidate, said: &str, message: &str, step: &Step) -> Vec<Name> {
+    let verb = request.operation.trim().to_lowercase();
+    let nature = &step.rule.nature;
+    let mut names = named(said, nature, &verb, false);
+    let mine = words(&own_words(message, message));
+    let target = named(&request.target, nature, &verb, false);
+    names.extend(target.into_iter().filter(|name| name.is_in(&mine)));
+    names
+}
+
+/// Whether every word of `request` that tells one thing from another is one of the item, and of no other
+/// item that Google named.
+fn names_the_item(request: &Candidate, said: &str, message: &str, step: &Step) -> bool {
+    let Some(item) = &step.item else {
+        return false;
+    };
+    let mine = words(&own_words(message, message));
+    let mut telling = telling_words(&request.target, step);
+    if !telling.is_subset(&mine) {
+        return false;
+    }
+    telling.extend(telling_words(said, step));
+    let named = |item: &Item| telling.is_subset(&item_words(item));
+    !telling.is_empty() && named(item) && !step.other_items.iter().any(named)
+}
+
+/// The words of `text` that may tell one thing from another: neither the kind of thing, nor what is done
+/// with it, nor words that only join others. A day stays: an item has none that EVY can compare, so a
+/// request with one is unclear.
+fn telling_words(text: &str, step: &Step) -> BTreeSet<String> {
+    let kinds = &TOOL_FACTS.accounts.kinds[&step.rule.nature];
+    let people = &TOOL_FACTS.people;
+    let common = |word: &String| {
+        kinds.contains(word)
+            || INTENT.matching.undistinguishing_words.contains(word)
+            || people.determiners.contains(word)
+            || people.end.contains(word)
+            || people.join.contains(word)
+            || people.anybody.contains(word)
+            || people.introduce[&step.rule.nature].contains(word)
+            || PERMISSIONS.intent.operations.contains_key(word)
+            || means(&step.rule.forbidden_by, word)
+    };
+    words(text)
+        .into_iter()
+        .filter(|word| !common(word))
+        .collect()
+}
+
+fn item_words(item: &Item) -> BTreeSet<String> {
+    let of = |text: &str, people: &[&Person]| {
+        let mut words = words(text);
+        words.extend(people.iter().flat_map(|person| all_words(person)));
+        words
+    };
+    match item {
+        Item::Email { subject, sender } => of(subject, &[sender]),
+        Item::Event(event) => {
+            let people: Vec<&Person> = event.guests.iter().chain(&event.organizer).collect();
+            of(&event.title, &people)
+        }
+    }
+}
+
+enum Forbids {
+    This,
+    /// It may be about this step.
+    Perhaps,
+    Another,
+}
+
+fn forbids(exclusion: &Exclusion, step: &Step, requests: &[Candidate]) -> Forbids {
+    let verb = exclusion.operation.trim().to_lowercase();
+    if !means(&step.rule.asked_by, &verb) && !means(&step.rule.forbidden_by, &verb) {
+        // The model may use any word here. A known one that is not about this step means another.
+        let known = PERMISSIONS.intent.operations.contains_key(&verb);
+        return if known {
+            Forbids::Another
+        } else {
+            Forbids::Perhaps
+        };
+    }
+    let telling = telling_words(&exclusion.target, step);
+    let this = if telling.is_empty() {
+        // "Don't send it": the one at hand, unless I ask for another just like it.
+        let same = |request: &Candidate| means(&step.rule.asked_by, &request.operation);
+        !requests.iter().any(same)
+    } else {
+        let mut words: BTreeSet<String> = step.people.iter().flat_map(all_words).collect();
+        words.extend(step.item.iter().flat_map(item_words));
+        !telling.is_disjoint(&words)
+    };
+    // "Decline Ana's invitation" forbids nothing when that is the answer.
+    let answer = step.answer.unwrap_or_default();
+    if this && exclusion.forbids_beside(answer) {
+        return Forbids::This;
+    }
+    if !this && names_only_others(exclusion, &telling, step) {
+        return Forbids::Another;
+    }
+    Forbids::Perhaps
+}
+
+/// Whether what I forbid is about people, and about none that `step` reaches.
+fn names_only_others(exclusion: &Exclusion, telling: &BTreeSet<String>, step: &Step) -> bool {
+    let nature = &step.rule.nature;
+    let names = named(&exclusion.evidence, nature, &exclusion.operation, true);
+    let near = |name: &Name| step.people.iter().any(|person| name.is_near(person));
+    let of_people = |word: &String| names.iter().any(|name| name.has(word));
+    !names.is_empty()
+        && names.iter().all(|name| name.sure && !near(name))
+        && !telling.is_empty()
+        && telling.iter().all(of_people)
+}
+
+#[cfg(test)]
+mod tests;

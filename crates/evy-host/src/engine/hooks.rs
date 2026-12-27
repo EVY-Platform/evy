@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 
 use super::audit::Code;
 use super::facts;
-use super::facts::contract::ToolRule;
+use super::facts::contract::{ToolRule, google_tools};
 use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening};
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
@@ -60,12 +60,15 @@ impl Core {
         let groups = self.config.settings.native_tools(kind);
         // A system EVY does not know has no Notes app either.
         let notes = Os::current().map(native_tools::notes_tools);
+        let account = (self.accounts.given.clone())
+            .map(|address| facts::listed::Account::new(address, limits.max_listed));
         self.launched = Some(Launched {
             number,
             stream: adapter.stream(),
             paths: Arc::new(paths),
             enabled: (native_tools::tools(kind, groups).into_iter())
                 .chain(notes.into_iter().flatten())
+                .chain(account.iter().flat_map(|_| google_tools().cloned()))
                 .collect(),
             sessions: Vec::new(),
             opening: None,
@@ -75,6 +78,7 @@ impl Core {
             browser: None,
             lacked_server: false,
             model: None,
+            account,
         });
         self.tool_server.issue_launch(number)
     }
@@ -240,6 +244,12 @@ impl Core {
             return;
         }
         self.save_staged(&allowed.staged);
+        let whole = (request.result.as_deref()).filter(|_| completed && !request.truncated);
+        if let (Some(launched), Some(result), Some(detail)) =
+            (self.launched.as_mut(), whole, allowed.detail.as_ref())
+        {
+            launched.learn_listed(allowed.rule, &detail.arguments, result);
+        }
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
             let max = self.config.settings.tools().limits.max_result_bytes;
             let result = request.result.as_deref().filter(|r| r.len() <= max);

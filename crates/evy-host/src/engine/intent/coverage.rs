@@ -190,13 +190,8 @@ pub(crate) fn match_intent(
         return coverage;
     }
     // A request in words the extractor itself says the owner took back covers nothing.
-    let withdrawn = |evidence: &str| {
-        let evidence = evidence.trim();
-        (candidates.withdrawn.iter().map(|w| w.trim()))
-            .any(|w| !w.is_empty() && (w.contains(evidence) || evidence.contains(w)))
-    };
     let remaining = (candidates.requests.iter().enumerate())
-        .filter(|(at, request)| !spent.contains(at) && !withdrawn(&request.evidence));
+        .filter(|(at, request)| !spent.contains(at) && !candidates.takes_back(&request.evidence));
     for (at, request) in remaining {
         let Some(effects) = means(&request.operation) else {
             continue;

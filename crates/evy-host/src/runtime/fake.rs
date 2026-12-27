@@ -107,6 +107,12 @@ pub fn steer_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.steer_hold_file)
 }
 
+/// The request a held turn makes next, and what became of the last one ([`FakeAdapter::put_question`]).
+pub fn question_paths(state_dir: &std::path::Path) -> [PathBuf; 2] {
+    let files = &FAKE.session_files;
+    [&files.question_file, &files.answer_file].map(|file| state_dir.join(file))
+}
+
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.opens_file)
 }
@@ -524,6 +530,22 @@ impl FakeAdapter {
         std::fs::create_dir_all(&self.state_dir)?;
         std::fs::write(turn_hold_path(&self.state_dir), [])?;
         Ok(())
+    }
+
+    /// The turn held by [`Self::hold_turns`] asks EVY `method` with `params`, to which it adds its
+    /// session.
+    pub fn put_question(&self, method: &str, params: &serde_json::Value) -> Result<()> {
+        let [question, _] = question_paths(&self.state_dir);
+        let request = serde_json::json!({"method": method, "params": params});
+        crate::disk::write_atomic(&question, request.to_string().as_bytes())
+    }
+
+    /// The result of the last question, once.
+    pub fn take_answer(&self) -> Option<serde_json::Value> {
+        let [_, answer] = question_paths(&self.state_dir);
+        let result = serde_json::from_slice(&std::fs::read(&answer).ok()?).ok()?;
+        std::fs::remove_file(answer).ok()?;
+        Some(result)
     }
 
     /// Lets every held prompt end normally, and later prompts run to their end.

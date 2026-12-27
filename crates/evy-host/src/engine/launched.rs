@@ -42,6 +42,8 @@ pub(super) struct Launched {
     pub lacked_server: bool,
     /// The model its agent runs; `None` until the launch is up.
     pub model: Option<String>,
+    /// My Google account, when its agent has one.
+    pub account: Option<facts::listed::Account>,
 }
 
 impl Launched {
@@ -128,6 +130,36 @@ impl Launched {
         }
     }
 
+    /// What the report of a call with `rule` and `arguments` says of my Google account. `result` is the
+    /// whole answer, as the hook wrapped it.
+    pub(super) fn learn_listed(
+        &mut self,
+        rule: Option<&ToolRule>,
+        arguments: &Value,
+        result: &str,
+    ) {
+        let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) else {
+            return;
+        };
+        let max = self.limits.max_listing_bytes;
+        if let Some(lists) = tool.lists.filter(|_| result.len() <= max) {
+            let calendar = facts::accounts::calendar(tool, account, arguments).map(str::to_owned);
+            let envelope = self.stream.result_envelope.as_ref();
+            account.learn(lists, calendar.as_deref(), result, envelope);
+        }
+    }
+
+    /// How many bytes of the result of a call with `rule` EVY reads. A browser step's may list the open
+    /// pages or say that the server cannot reach the browser yet; an answer of Google's may say what its
+    /// ids stand for.
+    pub(super) fn wanted_bytes(&self, rule: Option<&ToolRule>) -> usize {
+        match rule {
+            Some(ToolRule::Browser { .. }) => self.limits.max_result_bytes,
+            Some(ToolRule::Account(tool)) if tool.lists.is_some() => self.limits.max_listing_bytes,
+            _ => 0,
+        }
+    }
+
     /// The pages `session`'s browser has open, from the report of the listing `key`: believed
     /// only from the session's latest listing. A listing that is missing, cut or not a whole
     /// list leaves no page known.
@@ -203,6 +235,10 @@ pub(super) struct Detail {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CallState {
     Running,
+    /// A Google server's question about it is under way: EVY agreed to answer.
+    Opened,
+    /// EVY chose to allow it once, and has not sent that yet.
+    Chosen,
     /// A runtime question used its allow.
     Questioned,
     /// The stream showed it end.

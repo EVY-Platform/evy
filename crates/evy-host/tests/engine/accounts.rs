@@ -8,12 +8,12 @@ use evy_host::engine::scripts::ScriptedGoogle;
 
 use super::*;
 
-const ME: &str = "me@example.com";
+pub(super) const ME: &str = "me@example.com";
 const MAIL: &str = "google-mail";
 
 /// What Google refuses.
 #[derive(Clone, Default)]
-struct Refused(Arc<Mutex<Vec<&'static str>>>);
+pub(super) struct Refused(Arc<Mutex<Vec<&'static str>>>);
 
 impl Refused {
     fn also(&self, path: &'static str) {
@@ -47,13 +47,13 @@ async fn answer(State(refused): State<Refused>, method: Method, uri: Uri) -> (St
 }
 
 /// Google with `account` connected, and what it is told to refuse.
-async fn google(account: Option<&str>) -> (ScriptedGoogle, Refused) {
+pub(super) async fn google(account: Option<&str>) -> (ScriptedGoogle, Refused) {
     let refused = Refused::default();
     let server = Router::new().fallback(answer).with_state(refused.clone());
     (ScriptedGoogle::serve(server, account).await, refused)
 }
 
-fn with(google: &ScriptedGoogle) -> Opts {
+pub(super) fn with(google: &ScriptedGoogle) -> Opts {
     Opts {
         hooks: EngineHooks {
             google: Some(google.clone()),

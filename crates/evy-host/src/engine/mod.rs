@@ -23,6 +23,7 @@ mod check_session;
 mod checks;
 mod classifier;
 mod clock;
+mod consent;
 mod data_folder;
 pub(crate) mod facts;
 mod fixes;

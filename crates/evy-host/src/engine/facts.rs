@@ -9,7 +9,9 @@
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
 
+pub(crate) mod accounts;
 pub(crate) mod contract;
+pub(crate) mod listed;
 mod observe;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,7 +23,9 @@ use evy_contracts::{Denial, MCP};
 use serde::Deserialize;
 use serde_json::Value;
 
+use self::accounts::Step;
 use self::contract::{BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
+use self::listed::Account;
 use super::intent::PageQuestion;
 use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
 use crate::engine::policy::table::{Audience, EffectKind};
@@ -54,6 +58,8 @@ pub(crate) enum Shown {
     Note {
         text: String,
     },
+    /// A step in my Google account.
+    Account(Box<Step>),
     /// A tool EVY does not know.
     Tool,
     Unknown,
@@ -102,15 +108,28 @@ impl fmt::Debug for Derived {
     }
 }
 
-/// `observed` is what [`observe`] found for this call.
+/// What EVY itself knows of the things a call names.
+pub(crate) struct Known<'a> {
+    /// What [`observe`] found for this call.
+    pub observed: &'a Observation,
+    pub pages: &'a Pages,
+    pub subjects: &'a Subjects,
+    pub account: Option<&'a Account>,
+}
+
 pub(crate) fn derive(
     paths: &PathContext,
-    rule: Option<&ToolRule>,
+    tool: &str,
+    rule: Option<&'static ToolRule>,
     arguments: &Value,
-    observed: &Observation,
-    pages: &Pages,
-    subjects: &Subjects,
+    known: &Known<'_>,
 ) -> Derived {
+    let Known {
+        observed,
+        pages,
+        subjects,
+        account,
+    } = *known;
     let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
         Some(ToolRule::File {
@@ -147,6 +166,7 @@ pub(crate) fn derive(
             page_facts(*effect, target, subjects)
         }
         Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
+        Some(ToolRule::Account(rule)) => accounts::step(tool, rule, arguments, account),
         None => unresolved(Route::Api, Shown::Tool),
     }
 }
@@ -673,14 +693,14 @@ pub(crate) mod fixture {
         let call = FixtureCall::new(request);
         let paths = fixture_paths(runtime);
         let observed = call.observed(&paths);
-        super::derive(
-            &paths,
-            super::TOOL_FACTS.rule(runtime, &call.tool),
-            &call.arguments,
-            &observed,
+        let rule = super::TOOL_FACTS.rule(runtime, &call.tool);
+        let known = super::Known {
+            observed: &observed,
             pages,
             subjects,
-        )
+            account: None,
+        };
+        super::derive(&paths, &call.tool, rule, &call.arguments, &known)
     }
 }
 

@@ -12,6 +12,13 @@ use serde::Deserialize;
 
 use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 
+mod accounts;
+use accounts::AccountRules;
+pub(crate) use accounts::{
+    AccountTool, Argument, Choice, IdOf, Line, Listing, PeopleWords, ServerQuestions, Tells,
+    google_server, google_servers, google_tools,
+};
+
 const TOOL_FACTS_JSON: &str = include_str!("../../../../../config/contracts/tool-facts.json");
 
 pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
@@ -34,7 +41,10 @@ pub(crate) struct ToolFacts {
     pub shell: ShellRules,
     pub browser: BrowserRules,
     pub notes: NotesRules,
+    pub accounts: AccountRules,
+    pub people: PeopleWords,
     pub native_questions: NativeQuestions,
+    pub server_questions: ServerQuestions,
 }
 
 /// The raw input fields of a runtime's own question that EVY compares with a call it allowed.
@@ -82,6 +92,7 @@ pub(crate) enum ToolRule {
         /// The argument I recognise a change by, when I am asked whether to repeat it.
         shows: Option<String>,
     },
+    Account(Box<AccountTool>),
 }
 
 /// What a browser tool does: opens an address, reads or acts on a page, or only lists or closes
@@ -172,6 +183,7 @@ impl ToolFacts {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
             .or_else(|| self.notes.tools.get(tool))
+            .or_else(|| self.accounts.tools.get(tool))
     }
 
     /// Every nature the facts give a call is one the decision table rules on, and each page
@@ -223,6 +235,7 @@ impl ToolFacts {
             self.notes.tools.len() == NOTES.tools.len(),
             "notes.tools must name exactly the tools of the Notes app"
         );
+        self.accounts.validate(&self.people)?;
         for runtime in RuntimeKind::ALL {
             ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
         }
@@ -232,7 +245,7 @@ impl ToolFacts {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -268,5 +281,23 @@ mod tests {
             });
             assert!(wrong.is_err(), "{what}");
         }
+        let send = "mcp__google_mail__send_message";
+        let account = |change: &dyn Fn(&mut Value)| {
+            with(&|facts| change(&mut facts["accounts"]["tools"])).is_err()
+        };
+        assert!(account(&|tools| {
+            tools.as_object_mut().unwrap().remove(send);
+        }));
+        assert!(account(
+            &|tools| tools["mcp__google_mail__other"] = tools[send].clone()
+        ));
+        assert!(account(
+            &|tools| tools[send] = json!({"route": "notes", "effect": "read"})
+        ));
+        assert!(account(&|tools| tools[send]["nature"] = "nothing".into()));
+        assert!(account(&|tools| tools[send]["nature"] = "checklist".into()));
+        assert!(account(&|tools| tools[send]["asked_by"] = json!(["shout"])));
+        assert!(account(&|tools| tools[send]["effect"] = "read".into()));
+        assert!(account(&|tools| tools[send]["lists"] = "threads".into()));
     }
 }

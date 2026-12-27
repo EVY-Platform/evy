@@ -76,7 +76,15 @@ impl Exclusion {
     /// Whether the evidence has any word that forbids. The extractor can list a request as an
     /// exclusion, and such an entry must not refuse what the owner asked for.
     fn forbids(&self) -> bool {
-        let said = format!(" {} ", spoken(&self.evidence));
+        self.forbids_beside(&[])
+    }
+
+    /// The same, when `words` forbid nothing: my answer to an invitation may be "decline".
+    pub(crate) fn forbids_beside(&self, words: &[String]) -> bool {
+        let mut said = format!(" {} ", spoken(&self.evidence));
+        for word in words {
+            said = said.replace(&format!(" {word} "), " ");
+        }
         (INTENT.matching.forbidding_phrases.iter())
             .any(|phrase| said.contains(&format!(" {phrase} ")))
     }
@@ -85,6 +93,13 @@ impl Exclusion {
 impl Candidates {
     pub(crate) fn parse(json: &str) -> Result<Candidates> {
         serde_json::from_str(json).context("the intent candidates are not in the agreed shape")
+    }
+
+    /// Whether the extractor lists the words `evidence` as taken back.
+    pub(crate) fn takes_back(&self, evidence: &str) -> bool {
+        let evidence = evidence.trim();
+        (self.withdrawn.iter().map(|w| w.trim()))
+            .any(|w| !w.is_empty() && (w.contains(evidence) || evidence.contains(w)))
     }
 
     /// Every piece of evidence must be the owner's own words: present in `message`, the
@@ -110,6 +125,28 @@ impl Candidates {
         );
         Ok(())
     }
+}
+
+/// `part` of `message` without what the owner only quotes in it: a stop is in its place.
+pub(crate) fn own_words(message: &str, part: &str) -> String {
+    let quoted = quoted_spans(message);
+    let outside = |from: usize| {
+        let mut own = String::new();
+        for (index, c) in part.char_indices() {
+            let at = from + index;
+            let quoted = (quoted.iter()).any(|&(open, close)| (open..close).contains(&at));
+            if !quoted {
+                own.push(c);
+            } else if !own.ends_with(';') {
+                own.push(';');
+            }
+        }
+        own
+    };
+    (message.match_indices(part))
+        .map(|(from, _)| outside(from))
+        .find(|own| own.contains(char::is_alphanumeric))
+        .unwrap_or_default()
 }
 
 /// Whether `quote` occurs in `text` outside every quoted span. Every occurrence counts, so a

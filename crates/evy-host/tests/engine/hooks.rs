@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "hooks/browser.rs"]
 mod browser;
+#[path = "hooks/google.rs"]
+mod google;
 #[path = "hooks/notes.rs"]
 mod notes;
 

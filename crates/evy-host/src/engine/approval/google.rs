@@ -1,0 +1,157 @@
+//! EVY's answer to what Google asks before it does something for somebody else's program: may EVY do this
+//! once? EVY decided on the call already, so it says yes for a call that it allowed, once, and no to
+//! every other question of these servers.
+//!
+//! Neither runtime says which call a question is about. When two of a server's calls run, a question
+//! takes the first that has had none. That can take the one for the other, and still no step runs that
+//! EVY did not allow: only calls it allowed reach Google, Google ties an answer to the arguments of the
+//! call it asked about, and there are never more answers than calls.
+//!
+//! How each runtime words the question is in `config/contracts/tool-facts.json`.
+
+use evy_contracts::fill;
+
+use super::native::refusal;
+use crate::acp::{PermissionReply, PermissionRequest};
+use crate::engine::Core;
+use crate::engine::facts::contract::{Choice, TOOL_FACTS, google_server, google_servers};
+use crate::engine::launched::CallState;
+use crate::runtime::profiles::pi_server_name;
+
+/// What becomes of a question of a Google server.
+pub(super) enum Google {
+    Answer(PermissionReply),
+    /// About a call that EVY allowed, but with no answer known to allow it only once: mine to see.
+    Unknown,
+}
+
+/// A question of a Google server, as a runtime words it.
+enum Heard {
+    /// Pi: `server` has something to ask.
+    Opens(&'static str),
+    /// Pi: one of the things asked, by whichever server.
+    Field,
+    /// Pi: the answer for `server`, to send or not. `once` says it is the one EVY chose.
+    Review { server: &'static str, once: bool },
+    /// Hermes: all of it.
+    Whole(&'static str),
+}
+
+impl Heard {
+    fn of(request: &PermissionRequest) -> Option<Heard> {
+        let words = &TOOL_FACTS.server_questions;
+        let raw = request.raw_input.as_ref()?;
+        let starts = |text: &str, template: &str, name: fn(&str) -> String| {
+            google_servers()
+                .find(|server| text.starts_with(&fill(template, &[("server", &name(server))])))
+        };
+        let steps = &words.in_steps;
+        if raw[&steps.method.field] == steps.method.is {
+            let title = raw[&steps.title].as_str()?;
+            if let Some(server) = starts(title, &steps.opens, pi_server_name) {
+                return Some(Heard::Opens(server));
+            }
+            let Some(server) = starts(title, &steps.review, pi_server_name) else {
+                return Some(Heard::Field);
+            };
+            let chosen = fill(&steps.reviewed, &[("value", &words.allow_once.value)]);
+            let once = title.ends_with(&chosen);
+            return Some(Heard::Review { server, once });
+        }
+        let question = raw[&words.at_once.question].as_str()?;
+        starts(question, &words.at_once.opens, str::to_owned).map(Heard::Whole)
+    }
+}
+
+/// The option of `request` that is `choice`, by its value or its label, or with both.
+fn offered(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply> {
+    let template = &TOOL_FACTS.server_questions.in_steps.choice;
+    let valued = fill(template, &[("label", ""), ("value", &choice.value)]);
+    let is = |name: &str| name == choice.value || name == choice.label || name.ends_with(&valued);
+    let option = request.options.iter().find(|option| is(&option.name))?;
+    Some(PermissionReply::Selected(option.id.clone()))
+}
+
+/// The value of `choice`, when `request` wants it written and names it. Google's own message comes before
+/// the choices and may hold anything, so only the last list counts.
+fn written(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply> {
+    let words = &TOOL_FACTS.server_questions.at_once;
+    let question = (request.raw_input.as_ref()?)[&words.question].as_str()?;
+    let (_, list) = question.rsplit_once(&words.choices.from)?;
+    let (list, _) = list.split_once(&words.choices.to)?;
+    let named = (list.split(&words.choices.between))
+        .any(|name| name == choice.label || name == choice.value);
+    (request.takes_text() && named).then(|| PermissionReply::Text(choice.value.clone()))
+}
+
+fn known(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply> {
+    offered(request, choice).or_else(|| written(request, choice))
+}
+
+fn named(request: &PermissionRequest, name: &str) -> PermissionReply {
+    (request.options.iter().find(|option| option.name == name)).map_or_else(
+        || refusal(request),
+        |o| PermissionReply::Selected(o.id.clone()),
+    )
+}
+
+impl Core {
+    /// What becomes of `request` if a Google server asks it; `None` for any other question.
+    pub(super) fn google_question(&mut self, request: &PermissionRequest) -> Option<Google> {
+        let words = &TOOL_FACTS.server_questions;
+        let steps = &words.in_steps;
+        let once = known(request, &words.allow_once);
+        let refused = || known(request, &words.refuse).unwrap_or_else(|| refusal(request));
+        let answer = match Heard::of(request)? {
+            Heard::Opens(server) => {
+                let ours = self.asked_about(Some(server), CallState::Running, CallState::Opened);
+                named(request, if ours { &steps.go_on } else { &steps.decline })
+            }
+            Heard::Field => {
+                let (opened, chosen) = (CallState::Opened, CallState::Chosen);
+                match once {
+                    Some(once) if self.asked_about(None, opened, chosen) => once,
+                    Some(_) => refused(),
+                    // Whatever else is asked there, EVY cannot answer it.
+                    None => {
+                        let ours = self.asked_about(None, opened, CallState::Questioned)
+                            || self.asked_about(None, chosen, CallState::Questioned);
+                        return ours.then_some(Google::Unknown);
+                    }
+                }
+            }
+            Heard::Review { server, once } => {
+                let ours = self.asked_about(Some(server), CallState::Chosen, CallState::Questioned);
+                let submits = ours && once;
+                named(
+                    request,
+                    if submits {
+                        &steps.submit
+                    } else {
+                        &steps.decline
+                    },
+                )
+            }
+            Heard::Whole(server) => {
+                if !self.asked_about(Some(server), CallState::Running, CallState::Questioned) {
+                    refused()
+                } else if let Some(once) = once {
+                    once
+                } else {
+                    return Some(Google::Unknown);
+                }
+            }
+        };
+        Some(Google::Answer(answer))
+    }
+
+    /// Whether a call that EVY allowed in this turn, of `server` if that is known, runs and is at `from`.
+    /// It is then at `to`.
+    fn asked_about(&mut self, server: Option<&str>, from: CallState, to: CallState) -> bool {
+        let found = self.turn_calls().find(|(_, state, _, detail)| {
+            let of = google_server(&detail.tool);
+            **state == from && of.is_some() && (server.is_none() || of == server)
+        });
+        found.map(|(_, state, ..)| *state = to).is_some()
+    }
+}

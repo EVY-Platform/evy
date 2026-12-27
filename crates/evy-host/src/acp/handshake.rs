@@ -44,7 +44,9 @@ impl AgentInfo {
 
 pub(super) fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
-        .client_capabilities(ClientCapabilities::default())
+        .client_capabilities(
+            ClientCapabilities::default().elicitation(super::elicitation::capabilities()),
+        )
         .client_info(Implementation::new(ACP.client_name, APP_VERSION))
 }
 

@@ -95,6 +95,7 @@ impl Reason {
                 | Denial::NoBrowserTools
                 | Denial::NoBrowser
                 | Denial::Unbound
+                | Denial::NotListed
                 | Denial::RelativePath
                 | Denial::AmbiguousPath,
             )

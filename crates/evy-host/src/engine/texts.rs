@@ -4,11 +4,13 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use anyhow::{Result, ensure};
-use evy_contracts::load;
+use anyhow::{Result, bail, ensure};
+use evy_contracts::{fill, load};
 use serde::Deserialize;
 
-use crate::engine::policy::table::PERMISSIONS;
+use crate::engine::facts::accounts::Step;
+use crate::engine::facts::contract::{Argument, IdOf, Line, TOOL_FACTS, ToolRule, google_tools};
+use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +22,7 @@ pub(super) struct ApprovalText {
     pub clipped_explanation: String,
     pub labels: FactLabels,
     pub accounts: AccountTexts,
+    pub account_steps: AccountSteps,
     /// The first line of a question's details: which runtime asked with which tool.
     pub details: String,
     /// What each category is about, as the owner would say it.
@@ -60,6 +63,80 @@ pub(super) struct Questions {
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
+    /// A step in my Google account, with its `{step}`.
+    pub account: QuestionText,
+}
+
+/// A step in my Google account, in my words.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountSteps {
+    pub labels: BTreeMap<Line, String>,
+    /// By tool.
+    pub steps: BTreeMap<String, AccountStep>,
+    /// What Google calls something, and what I would.
+    pub values: BTreeMap<Line, BTreeMap<String, String>>,
+    /// In the place of a value that is empty, as when a step clears a field.
+    pub empty: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountStep {
+    pub alone: String,
+    /// When it reaches others, with `{people}`: their addresses, as their names are what others say.
+    pub reaching: Option<String>,
+}
+
+impl AccountSteps {
+    /// What `step` does.
+    pub(super) fn words(&self, step: &Step) -> String {
+        let texts = &self.steps[&step.tool];
+        let people: Vec<&str> = step.people.iter().map(|p| p.address.as_str()).collect();
+        match &texts.reaching {
+            Some(reaching) if !people.is_empty() => {
+                fill(reaching, &[("people", &people.join(", "))])
+            }
+            _ => texts.alone.clone(),
+        }
+    }
+
+    /// The label and the value of each line of `step`.
+    pub(super) fn lines<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = (&'a str, &'a str)> {
+        step.lines.iter().map(|(line, value)| {
+            let known = self.values.get(line).and_then(|values| values.get(value));
+            let value = if value.is_empty() { &self.empty } else { value };
+            (self.labels[line].as_str(), known.unwrap_or(value).as_str())
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.labels.keys().eq(&Line::ALL),
+            "every line of a step in an account needs a label"
+        );
+        ensure!(
+            self.steps.keys().eq(google_tools()),
+            "every tool of an account needs words, and no other"
+        );
+        for (tool, texts) in &self.steps {
+            let Some(ToolRule::Account(rule)) = TOOL_FACTS.accounts.tools.get(tool) else {
+                bail!("{tool} has no rule");
+            };
+            let reaches = rule.effect != EffectKind::Read
+                && rule.arguments.values().any(|argument| {
+                    matches!(
+                        argument,
+                        Argument::Reaches(_) | Argument::ActsOn(IdOf::Event)
+                    )
+                });
+            ensure!(
+                reaches == texts.reaching.is_some(),
+                "{tool} needs words for a step that reaches others exactly when it can"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,6 +159,8 @@ pub(super) struct NativeTexts {
     pub read: NativeText,
     pub other: NativeText,
     pub explanation: String,
+    /// In its place for a question of Google's that EVY has no answer to.
+    pub google: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,7 +258,7 @@ impl ApprovalText {
             self.subjects.values().all(|words| !words.trim().is_empty()),
             "every subject needs words"
         );
-        Ok(())
+        self.account_steps.validate()
     }
 }
 

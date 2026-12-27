@@ -11,8 +11,10 @@
 //! agent goes is on `Dispatcher` and its handlers.
 
 mod child;
+mod elicitation;
 mod error;
 mod handshake;
+mod payload;
 mod permission;
 mod steering;
 mod text;
@@ -47,6 +49,8 @@ use handshake::{initialize_request, parse_initialize};
 
 pub use error::{AgentError, Unfit, UnfitInstall};
 pub use handshake::AgentInfo;
+pub(crate) use payload::tool_payload;
+use permission::Asks;
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
     RequestKey, ResolveError, ToolKind, WireId,
@@ -249,8 +253,7 @@ impl State {
         let retired = self.inbound.retire();
         let stream = self.prompt().map(|prompt| &prompt.tx);
         for request in &retired {
-            let answer = permission::cancelled(&request.key.wire_id().to_value());
-            queue(out, answer.to_string());
+            queue(out, request.cancelled().to_string());
             if let Some(tx) = stream {
                 channel::tell(tx, TurnEvent::PermissionWithdrawn(request.key.clone()));
             }
@@ -613,9 +616,8 @@ impl AcpConnection {
         let request = {
             let mut state = self.shared.lock();
             let live = state.live_prompt().is_some();
-            let (request, outcome) = state.inbound.resolve(self.id, key, &reply, live)?;
+            let (request, answer) = state.inbound.resolve(self.id, key, &reply, live)?;
             // Queued with the lock held: nothing else can answer this request in between.
-            let answer = permission::response(&key.wire_id().to_value(), outcome);
             if !queue(&self.out, answer.to_string()) {
                 return Err(ResolveError::PromptEnded);
             }
@@ -625,7 +627,7 @@ impl AcpConnection {
             Component::Acp,
             format!(
                 "{} {} in {} ({}) answered {}",
-                ACP.methods.request_permission,
+                request.method(),
                 request.key,
                 request.session_id,
                 request.kind_label(),
@@ -1011,8 +1013,20 @@ impl Dispatcher {
     }
 
     fn handle_request(&self, method: &str, id: &Value, message: &Value, wire_bytes: usize) {
+        let params = message.get("params").unwrap_or(&Value::Null);
         if method == ACP.methods.request_permission {
-            return self.handle_permission(id, message, wire_bytes);
+            return self.handle_permission(id, params, Asks::Permission, wire_bytes);
+        }
+        if method == ACP.methods.elicitation_create {
+            let asks = Asks::Answer {
+                several: elicitation::takes_several(params),
+            };
+            return self.handle_permission(
+                id,
+                &elicitation::as_permission(params),
+                asks,
+                wire_bytes,
+            );
         }
         self.log.warn(
             Component::Acp,
@@ -1026,23 +1040,23 @@ impl Dispatcher {
         queue(&self.out, response.to_string());
     }
 
-    /// Registers a `session/request_permission` and puts it on its prompt's stream, or answers
+    /// Registers a question of the agent, whose `params` are those of a `session/request_permission`
+    /// whichever way it `asks`, and puts it on its prompt's stream, or answers
     /// it `cancelled` at once. Never waits: the answer comes later through
     /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
     /// kind are logged.
     ///
     /// Answered at once is a request outside a live prompt: no prompt in that session, one being
     /// cancelled, or the connection closing.
-    fn handle_permission(&self, id: &Value, message: &Value, wire_bytes: usize) {
+    fn handle_permission(&self, id: &Value, params: &Value, asks: Asks, wire_bytes: usize) {
         let limits = &self.shared.settings.limits;
-        let method = &ACP.methods.request_permission;
-        let params = message.get("params").unwrap_or(&Value::Null);
+        let method = asks.method();
         let session = params
             .get("sessionId")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let refuse = || {
-            queue(&self.out, permission::cancelled(id).to_string());
+            queue(&self.out, asks.cancelled(id).to_string());
         };
 
         // Registration, the stream event and retirement share this lock and the prompt's stream.
@@ -1098,7 +1112,7 @@ impl Dispatcher {
             return;
         }
         let key = state.inbound.next_key(self.conn_id, wire_id);
-        let request = match permission::validate(key.clone(), params, wire_bytes, limits) {
+        let request = match permission::validate(key.clone(), params, asks, wire_bytes, limits) {
             Ok(request) => request,
             Err(rejection) => {
                 drop(state);
@@ -1260,31 +1274,6 @@ fn prompt_outcome(result: &Value) -> TurnOutcome {
         Some(other) => TurnOutcome::Failed(format!("agent stopped: {other}")),
         None => TurnOutcome::Failed(format!("prompt result has no stopReason: {result}")),
     }
-}
-
-pub(crate) fn tool_payload(value: Option<Value>, max_bytes: usize) -> Option<Value> {
-    let value = value.filter(|value| !value.is_null())?;
-    Some(if fits(&value, max_bytes) {
-        value
-    } else {
-        Value::String("Tool payload exceeds the history size limit.".into())
-    })
-}
-
-/// Whether `value` as JSON is at most `max_bytes`, without writing past the limit.
-fn fits(value: &Value, max_bytes: usize) -> bool {
-    struct Budget(usize);
-    impl std::io::Write for Budget {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = (self.0.checked_sub(bytes.len()))
-                .ok_or_else(|| std::io::Error::other("over the limit"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
 #[cfg(test)]

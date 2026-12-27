@@ -121,7 +121,7 @@ fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
         ToolRule::File { .. } => Some(ToolGroup::Files),
         ToolRule::Shell { .. } => Some(ToolGroup::Shell),
         ToolRule::Browser { .. } => Some(ToolGroup::Browser),
-        ToolRule::Notes { .. } => None,
+        ToolRule::Notes { .. } | ToolRule::Account(_) => None,
     };
     for runtime in RuntimeKind::ALL {
         for group in [ToolGroup::Files, ToolGroup::Shell] {
@@ -221,7 +221,13 @@ fn browser_step(
         shown: String::new(),
     };
     let rule = TOOL_FACTS.rule(paths.runtime, tool);
-    derive(paths, rule, arguments, &no_file, pages, subjects)
+    let known = Known {
+        observed: &no_file,
+        pages,
+        subjects,
+        account: None,
+    };
+    derive(paths, tool, rule, arguments, &known)
 }
 
 fn known(pages: &Pages) -> BTreeMap<String, String> {

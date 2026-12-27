@@ -652,6 +652,9 @@ impl Agent {
         // Held by the test (`FakeAdapter::hold_turns`): the reply has streamed, its end waits.
         let hold = turn_hold_path(&self.args.state_dir);
         while !turn.cancelled() && hold.exists() {
+            (self.questions)
+                .on_demand(&self.args.state_dir, session_id)
+                .await;
             pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
         }
         !turn.cancelled()

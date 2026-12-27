@@ -116,6 +116,12 @@ pub struct ToolLimits {
     pub max_observed_bytes: usize,
     /// Largest tool result a report may carry for EVY to read the open pages from.
     pub max_result_bytes: usize,
+    /// The same for an answer of Google's, from which EVY reads what its ids stand for. The report
+    /// escapes it, and has to fit in [`Self::max_permission_bytes`].
+    pub max_listing_bytes: usize,
+    /// The most emails and events, and the most people, that EVY keeps of those answers. The oldest
+    /// makes room.
+    pub max_listed: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -229,6 +235,8 @@ impl Limits {
             ("unreported call limit", self.tools.max_unreported_calls),
             ("observed file limit", self.tools.max_observed_bytes),
             ("reported result limit", self.tools.max_result_bytes),
+            ("reported listing limit", self.tools.max_listing_bytes),
+            ("listed item limit", self.tools.max_listed),
             ("pending approval limit", self.approvals.max_pending),
             ("approval preview budget", self.approvals.preview_bytes),
             ("permission audit retention", self.permissions.audit_rows),
