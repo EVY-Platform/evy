@@ -515,17 +515,9 @@ pub(crate) struct BrowserServer {
 /// What the owner does when the browser server cannot attach, and the texts of the server's replies that
 /// mean it could not. The engine shows each step once in a turn, when a browser step's reported failure
 /// carries one of its texts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FirstStep {
-    /// Once, so that it can at all.
-    text: String,
-    unreachable: Vec<String>,
-    /// Once, on macOS, which keeps an app out of another one's data until its owner allows it.
-    blocked_text: String,
-    blocked: Vec<String>,
-    /// Each time it attaches: the browser asks.
-    waiting_text: String,
-    waiting: Vec<String>,
+    browser: Browser,
 }
 
 /// The step that a reply of the server calls for.
@@ -539,30 +531,18 @@ pub(crate) enum Hint<'a> {
 }
 
 impl FirstStep {
-    /// `browser`'s steps, through the server that drives it.
-    fn of(browser: Browser) -> FirstStep {
-        let entry = &CATALOG.browsers[&browser];
-        let rules = &CATALOG.servers[&entry.server];
-        FirstStep {
-            text: entry.first_step.clone(),
-            unreachable: rules.unreachable.clone(),
-            blocked_text: entry.blocked_step.clone(),
-            blocked: rules.blocked.clone(),
-            waiting_text: entry.waiting_step.clone(),
-            waiting: rules.waiting.clone(),
-        }
-    }
-
     /// What `reply` calls for. `None`: it does not say that the server could not attach.
-    pub(crate) fn needed_for(&self, reply: &str) -> Option<Hint<'_>> {
+    pub(crate) fn needed_for(self, reply: &str) -> Option<Hint<'static>> {
+        let entry = &CATALOG.browsers[&self.browser];
+        let rules = &CATALOG.servers[&entry.server];
         let says = |markers: &[String]| markers.iter().any(|marker| reply.contains(marker));
-        if says(&self.waiting) {
-            return Some(Hint::Waiting(&self.waiting_text));
+        if says(&rules.waiting) {
+            return Some(Hint::Waiting(&entry.waiting_step));
         }
-        if says(&self.blocked) {
-            return Some(Hint::Blocked(&self.blocked_text));
+        if says(&rules.blocked) {
+            return Some(Hint::Blocked(&entry.blocked_step));
         }
-        says(&self.unreachable).then_some(Hint::First(&self.text))
+        says(&rules.unreachable).then_some(Hint::First(&entry.first_step))
     }
 }
 
@@ -595,7 +575,9 @@ fn server(choice: &BrowserChoice, programs: &Programs, owner_path: &str) -> Resu
             .collect(),
         env,
         tools: native_tools::server_tools(&mcp_tool_name(&entry.server, "")),
-        first_step: FirstStep::of(choice.browser),
+        first_step: FirstStep {
+            browser: choice.browser,
+        },
     })
 }
 
@@ -638,7 +620,9 @@ impl BrowserTools {
     /// Those of a launch that attaches to nothing, with the browser tried first.
     #[cfg(feature = "test-support")]
     pub(crate) fn preferred(installed: bool) -> BrowserTools {
-        let first_step = FirstStep::of(CATALOG.preference[0]);
+        let first_step = FirstStep {
+            browser: CATALOG.preference[0],
+        };
         BrowserTools::On {
             server: BrowserServer {
                 name: CATALOG.browsers[&CATALOG.preference[0]].server.clone(),
