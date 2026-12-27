@@ -91,7 +91,7 @@ pub(crate) struct CommandRules {
     /// The variables of the owner's home folder and search path.
     home: String,
     pub path: String,
-    /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
+    /// Prefixes of the variables of Pi and its MCP client, which a command does not see. The owner's variables of
     /// that name never reach Pi (the allow-list of `config/runtimes/environment.json`).
     pub pi_prefixes: Vec<String>,
     pi_setting: String,

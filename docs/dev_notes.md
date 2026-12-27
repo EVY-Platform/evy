@@ -43,6 +43,16 @@ An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a s
 
 To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
+## Pi's MCP servers
+
+Pi reaches EVY's schedule tools and [the browser](#permissions) through [`pi-mcp-adapter`](https://www.npmjs.com/package/pi-mcp-adapter), an npm extension of Pi. Pi's own MCP client is off. EVY installs the adapter before Pi's first start, in `runtimes/pi/mcp-adapter` of the data directory: 41 npm packages and about 84 MB, at the versions in [`package-lock.json`](../runtimes/pi/mcp-adapter/package-lock.json) and without their install scripts. It took 29 seconds on 28 December 2026. EVY installs it again when the lock file changes or the folder is gone. When that fails, Pi does not start and a message says why, with **Try again**.
+
+**A server of your own.** Add it to `mcpServers` in `runtimes/pi/home/agent/mcp-adapter.json` of the data directory, with `"directTools": true` or a list of its tools. EVY leaves it there. EVY sets the keys in [its template](../config/runtimes/pi/mcp-adapter.json) at each start, and takes the `mcp` tool of the adapter away from the model, so a server without `directTools` is of no use. The adapter reads no other file: a server you added to `mcp.json` in the same folder stays in that file, and Pi no longer uses it until you move it.
+
+**Names.** A tool is `mcp__<server>__<tool>` to the model, as in Hermes. For that, a server's name in the file has `_` for each `-`, and one more `_` at its end: `evy-schedule` is `evy_schedule_`. [Why](upstream/pi-mcp-adapter.md), with the other limits of the adapter that EVY works around.
+
+**Updates.** The Tools panel does not update the adapter. To move it to another version, change it in [`package.json`](../runtimes/pi/mcp-adapter/package.json), run `npm install --package-lock-only --ignore-scripts --legacy-peer-deps` in a copy of that folder, copy the lock file back, and run the live tests of Pi. `npm audit` found nothing in it on 28 December 2026; the audit in `scripts/check.sh` does not look at it.
+
 ## The Tools panel
 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes, the browser server and the step checker's library: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.

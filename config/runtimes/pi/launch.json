@@ -4,6 +4,8 @@
   "env": {
     "HOME": "{home}",
     "PI_CODING_AGENT_DIR": "{agent}",
+    "PI_MCP_CONFIG_MODE": "exclusive",
+    "MCP_DIRECT_TOOLS": "{direct_tools}",
     "PI_ACP_PI_COMMAND": "{launcher}",
     "EVY_PI_PROGRAM": "{pi}",
     "EVY_PI_NODE_BIN": "{node_bin}",

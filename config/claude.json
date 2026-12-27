@@ -4,22 +4,7 @@
     "provider": "claude-bridge",
     "api": "claude-bridge",
     "pass": ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
-    "bridge": {
-      "folder": "claude-bridge",
-      "extension": "node_modules/pi-claude-bridge",
-      "settings": "claude-bridge.json",
-      "install": ["{node_bin}/npm", "ci", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"],
-      "env": {
-        "npm_config_cache": "{cache}",
-        "npm_config_userconfig": "{folder}/npmrc",
-        "npm_config_globalconfig": "{folder}/npmrc-global",
-        "npm_config_update_notifier": "false"
-      },
-      "cache": "npm-cache",
-      "record": "installed.sha256",
-      "step": "installing what Pi reaches Claude through…",
-      "failure": "pi-claude-bridge, through which Pi reaches Claude, could not be installed"
-    }
+    "bridge_settings": "claude-bridge.json"
   },
   "hermes": {
     "provider": "anthropic",

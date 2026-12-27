@@ -45,7 +45,8 @@
   },
   "commands": {
     "pi_prefixes": [
-      "PI_"
+      "PI_",
+      "MCP_DIRECT_TOOLS"
     ],
     "pi_setting": "shellCommandPrefix",
     "mark": {

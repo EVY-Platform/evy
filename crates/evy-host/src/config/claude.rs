@@ -43,31 +43,8 @@ pub(crate) struct PiClaude {
     pub api: String,
     /// The owner's variables Claude Code needs to find its login, below Pi.
     pub pass: Vec<String>,
-    pub bridge: PiBridge,
-}
-
-/// The Pi extension that is this provider: it hands the chat to Claude Code, which it brings with it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PiBridge {
-    /// In `runtimes/pi/`: where it is installed.
-    pub folder: String,
-    /// Below it: what Pi loads.
-    pub extension: String,
-    /// Its settings file in Pi's agent folder.
-    pub settings: String,
-    /// Installs exactly what the lock file in the folder names, with the npm in `{node_bin}`.
-    pub install: Vec<String>,
-    /// Keeps the owner's own npm setup out: `{folder}` and `{cache}`.
-    pub env: BTreeMap<String, String>,
-    /// In the folder, while it installs.
-    pub cache: String,
-    /// In the folder: the digest of the lock file that is installed.
-    pub record: String,
-    /// What the status line says meanwhile.
-    pub step: String,
-    /// What I am told when it fails.
-    pub failure: String,
+    /// The settings file of the extension that is this provider, in Pi's agent folder.
+    pub bridge_settings: String,
 }
 
 #[derive(Debug, Deserialize)]
