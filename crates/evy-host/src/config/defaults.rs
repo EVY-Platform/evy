@@ -108,6 +108,8 @@ impl PlainQuestion {
 pub(crate) struct ModelIdentityResource {
     /// One model per OS: an MLX build does not run on Linux.
     pub ids: evy_contracts::os::PerOs<String>,
+    /// In front of a model's name, it names EVY's own copy of that model.
+    pub copy_prefix: String,
     /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
     /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
     pub reasoning_effort: String,
@@ -124,7 +126,6 @@ pub(crate) struct ContextResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
     pub serve_args: Vec<String>,
-    pub context_variable: String,
     pub host_variable: String,
 }
 

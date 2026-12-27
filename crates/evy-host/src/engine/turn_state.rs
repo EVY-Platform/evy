@@ -46,10 +46,12 @@ pub(super) enum TurnPhase {
 /// How a paused turn goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Resume {
-    /// The agent never got my message, or its chat is not to be used: a chat is opened and gets it.
+    /// The agent never got my message: a chat is opened and gets it.
     Send,
     /// The agent got it. `session_id` holds what it did so far.
     Continue { session_id: String },
+    /// The agent or its model is another one since, so its chat is not to be used: the task starts again.
+    Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +91,15 @@ pub(super) struct TaskLife {
     /// What each change it made with EVY's own tools before that was answered, by its digest, in order.
     /// The first that is asked for again gets the first answer.
     pub(super) own_answers: Vec<(String, serde_json::Value)>,
+}
+
+impl TaskLife {
+    /// The task starts again from my message, in a new chat of the agent.
+    pub(super) fn begins_again(&mut self) {
+        self.again = true;
+        self.chat = None;
+        self.not_started.clear();
+    }
 }
 
 #[derive(Clone)]

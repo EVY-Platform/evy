@@ -25,6 +25,8 @@ crate::wire_enum! {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum SettingsPage {
         Tools => "tools",
+        /// Its form to choose another address and model.
+        Model => "model",
     }
 }
 
@@ -69,6 +71,15 @@ impl MessageButton {
             choice: choice.to_owned(),
             label: label.to_owned(),
             opens: None,
+        }
+    }
+
+    /// A button that opens `page`.
+    pub fn open(page: SettingsPage, label: &str) -> MessageButton {
+        MessageButton {
+            choice: page.as_str().to_owned(),
+            label: label.to_owned(),
+            opens: Some(page),
         }
     }
 }
@@ -130,10 +141,7 @@ mod tests {
             subject: "part".to_owned(),
             text: "It does not work.".to_owned(),
             progress: None,
-            buttons: vec![MessageButton {
-                opens: Some(SettingsPage::Tools),
-                ..MessageButton::answer("tools", "Open Tools")
-            }],
+            buttons: vec![MessageButton::open(SettingsPage::Tools, "Open Tools")],
             details: None,
             open: true,
         };

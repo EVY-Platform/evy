@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::start::Window;
-use evy_host::api::{ModelState, StartRequest, StoreName};
+use crate::tools::elsewhere;
+use evy_host::api::model::ModelState;
+use evy_host::api::{StartRequest, StoreName};
 use evy_host::model::ModelStep;
 
 fn stopped(kind: FixKind, name: &str) -> String {
@@ -84,6 +86,7 @@ async fn my_stop_survives_start_with_a_new_chat_history_and_its_message_is_writt
     let mut bench = Bench::new(&[]);
     let pi = bench.fixture.fakes.pi.clone();
     let first = pi.hold_next_prepare();
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let mut host = bench.start();
     wait_until("the first install", || pi.prepares() == 1).await;
@@ -299,7 +302,11 @@ async fn the_four_refusals_read_differently() {
     host.press(&held, "go_on");
     let command = "sudo it".to_owned();
     for (reason, button, says) in [
-        (HoldReason::ClosedPrompt, "ask_again", "I didn’t enter it"),
+        (
+            HoldReason::ClosedPrompt,
+            "ask_again",
+            "I closed the password window",
+        ),
         (
             HoldReason::NoAdministrator { command },
             "try_again",
@@ -316,7 +323,7 @@ async fn the_four_refusals_read_differently() {
     let labels: Vec<&str> = read.iter().map(|(_, label)| label.as_str()).collect();
     assert_eq!(
         labels,
-        ["Install now", "Ask again", "Try again", "Try again"]
+        ["Install now", "Ask me again", "Try again", "Try again"]
     );
     let run = bench.run().await;
     bench.checks.works(OLLAMA);
@@ -377,7 +384,6 @@ async fn a_stop_that_a_quit_cuts_short_is_still_a_stop() {
     bench.end(host).await;
 }
 
-/// A switch reinstalls its target by itself, without the runner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
     let bench = Bench::new(&[]);
@@ -385,6 +391,7 @@ async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
     let mut host = bench.fixture.ready_on(RuntimeKind::Hermes).await;
     host.shutdown().await;
     let kept = bench.stopped_before("pi-acp");
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let mut host = bench.start_with(Opts {
         runtime: Some(RuntimeKind::Hermes),
@@ -415,7 +422,9 @@ async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
 async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
     let mut bench = Bench::new(&[(MODEL, FixKind::Install)]);
     let model = bench.model.clone();
-    model.say(|s| s.state = ModelState::Failed("no answer".to_owned()));
+    let why = "no answer".to_owned();
+    let failure = ModelFailure::ServerUnreachable { why };
+    model.say(|s| s.state = ModelState::Failed(failure));
     let mut host = bench.start();
     let gate = model.hold_next_pause();
     bench.run().await.succeeds();
@@ -435,6 +444,7 @@ async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
 async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
     let bench = Bench::new(&[(PI, FixKind::OtherAgent)]);
     let pi = &bench.fixture.fakes.pi;
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let first = pi.hold_next_prepare();
     let mut host = bench.start();
@@ -447,5 +457,40 @@ async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
     let held = host.offers(&["ask_again"]).await;
     assert_eq!(record(&held).len(), 1, "the reinstall is not spent");
     assert_eq!((pi.prompts(), pi.condemns()), (1, 1));
+    bench.end(host).await;
+}
+
+/// Without Ollama here I use another computer's: EVY needs none here, and says nothing of it. What I
+/// said of the install stays for when it does.
+#[tokio::test]
+async fn a_stopped_install_of_ollama_is_not_told_while_another_computer_has_the_model() {
+    let mut bench = Bench::new(&all_of_ollama());
+    bench.checks.breaks(OLLAMA);
+    let mut host = bench.start();
+    host.offers(&[STOP]).await;
+    host.wait_snap("the agent runs", |s| s.runtime.state == RuntimeState::Ready)
+        .await;
+    let fixing = Some(REPAIR_TEXT.model.no_change.getting_ready.clone());
+    assert_eq!(host.snap().model_use.no_pair_change, fixing);
+    stopped_install(&mut bench, &mut host).await;
+    let kept = bench.holds();
+    host.wait_snap("I can choose", |s| s.model_use.no_pair_change.is_none())
+        .await;
+    host.send(Command::ChangeModel(elsewhere()));
+    let quiet = |s: &HostSnapshot| {
+        s.model_use.pair == elsewhere() && s.blocked.is_none() && fixes_in(s).is_empty()
+    };
+    host.wait_snap("no word of Ollama", quiet).await;
+    host.look_now();
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    assert_eq!(fixes_in(&host.snap()), []);
+    host.shutdown().await;
+
+    let mut host = bench.start();
+    host.wait_snap("no word of Ollama after a restart", quiet)
+        .await;
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    assert_eq!(fixes_in(&host.snap()), []);
+    assert_eq!(bench.holds(), kept);
     bench.end(host).await;
 }

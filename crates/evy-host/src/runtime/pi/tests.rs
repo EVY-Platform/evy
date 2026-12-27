@@ -350,8 +350,8 @@ async fn import_records_the_configured_model() {
     a.import_history(&o.session_id, &[]).await.unwrap();
     let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
     let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
-    assert_eq!(change["modelId"], o.model.as_str());
-    let evys = profiles::binding(RuntimeKind::Pi, &a.model);
+    assert_eq!(change["modelId"], format!("evy-{}", o.model));
+    let evys = profiles::binding(RuntimeKind::Pi, &a.model());
     assert_eq!(change["provider"], evys.provider.as_str());
 }
 

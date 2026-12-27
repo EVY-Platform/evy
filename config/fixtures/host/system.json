@@ -7,7 +7,6 @@
     "linux": "/install.sh"
   },
   "version": "0.40.25",
-  "context": "65536",
   "host": "127.0.0.1:12345",
   "mac_app": "Applications/Ollama.app/Contents/Resources/ollama",
   "server_poll_ms": 10,
@@ -30,7 +29,6 @@
       "unpacking",
       "checking its signature",
       "moving it to Applications",
-      "setting its context size",
       "setting its address",
       "opening it",
       "waiting for it to start"
@@ -70,6 +68,6 @@
     "installer": "echo \"installer $PATH\" >> '{root}/calls'; cat '{root}/settings/evy.conf' > '{root}/seen'",
     "arguments": ["the installer", "{root}/settings", "{root}/lock", "1500", "30", "4194304", "300", ""],
     "download": "curl --proto =https --proto-redir =https --max-filesize 4194304 --max-time 300 ",
-    "conf": "[Service]\nEnvironment=\"OLLAMA_CONTEXT_LENGTH=65536\"\nEnvironment=\"OLLAMA_HOST=127.0.0.1:12345\"\n"
+    "conf": "[Service]\nEnvironment=\"OLLAMA_HOST=127.0.0.1:12345\"\n"
   }
 }

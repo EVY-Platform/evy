@@ -13,12 +13,15 @@ use super::checks::{CheckFault, Checked, PartChecks};
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
+use super::parts::{LocalClients, MakeClients};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
 use crate::config::defaults::ClassifierSettings;
+use crate::config::{HostConfig, Settings};
+use crate::deps::manager::ToolManager;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
-/// `oversized_request`: its request cannot be built; `not_loopback`: its model is not on this computer).
+/// `oversized_request`: its request cannot be built).
 pub type IntentScript = Arc<dyn Fn(&str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
@@ -39,6 +42,46 @@ pub type PageScript =
 /// The message that started the task and the new message in, a word of `config/contracts/steer.json`
 /// out (`None`: the reading fails).
 pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// The settings of a model in, what it answers out: asked each time EVY calls another model.
+#[derive(Clone)]
+pub struct ModelScripts(pub Arc<dyn Fn(&Settings) -> Scripts + Send + Sync>);
+
+/// What one model answers.
+pub type Scripts = (IntentScript, PageScript, SteerScript);
+
+impl std::fmt::Debug for ModelScripts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelScripts").finish_non_exhaustive()
+    }
+}
+
+/// The configuration of a host in, its tools out.
+pub type HostTools = Arc<dyn Fn(&HostConfig) -> anyhow::Result<ToolManager> + Send + Sync>;
+
+/// What makes the tools for each pair I choose.
+#[derive(Clone)]
+pub struct ToolScript(pub HostTools);
+
+impl std::fmt::Debug for ToolScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolScript").finish_non_exhaustive()
+    }
+}
+
+impl ModelScripts {
+    pub(super) fn clients(&self) -> MakeClients {
+        let scripts = self.0.clone();
+        Arc::new(move |settings| {
+            let (intent, pages, steer) = scripts(settings);
+            LocalClients {
+                intent: Arc::new(Scripted(intent)),
+                pages: Arc::new(ScriptedPages(pages)),
+                steer: Arc::new(steer),
+            }
+        })
+    }
+}
 
 impl EngineParts {
     /// Every check of a part passes, for tests.
@@ -135,6 +178,10 @@ impl PartChecks for Working {
     async fn check(&self, _of: &Checked) -> Result<(), CheckFault> {
         Ok(())
     }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
+    }
 }
 
 /// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
@@ -144,10 +191,9 @@ struct Scripted(IntentScript);
 impl IntentExtractor for Scripted {
     async fn extract(&self, message: String) -> Result<Candidates, Failure> {
         let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
-        for unsent in [Failure::OversizedRequest, Failure::NotLoopback] {
-            if json == wire_name(&unsent) {
-                return Err(unsent);
-            }
+        let unsent = Failure::OversizedRequest;
+        if json == wire_name(&unsent) {
+            return Err(unsent);
         }
         Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }

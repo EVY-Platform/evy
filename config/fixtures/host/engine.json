@@ -1,7 +1,11 @@
 {
   "model_change": {
     "variable": "EVY_MODEL",
-    "model": "evy-test/other:1b"
+    "model": "evy-test/other:1b",
+    "address_variable": "EVY_OLLAMA_URL",
+    "here": "http://{addr}",
+    "remote": "https://ollama.example.test",
+    "other_remote": "https://other.example.test"
   },
   "diagnostic_events": 30,
   "chunk_delays": {
@@ -112,7 +116,6 @@
       "peer_grace_ms": 1
     }
   },
-  "short_context_tokens": 32768,
   "invalid_peer_ids": {
     "garbage": "not-a-host-id",
     "blank": "   "

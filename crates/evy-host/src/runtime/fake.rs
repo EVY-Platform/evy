@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, ModelSettings, Settings};
 use crate::deps::InstallHolds;
+use crate::deps::fake::FakeTool;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
@@ -29,7 +30,7 @@ use crate::log::LogSink;
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
-use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
+use crate::runtime::{HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
 mod resource;
 pub use resource::{
@@ -150,13 +151,14 @@ struct CheckKnobs {
 #[derive(Default)]
 struct Knobs {
     refuse_settings: bool,
-    /// The model its profile names, when it is not the packaged one.
-    model: Option<ModelBinding>,
     /// The program its agent is, when it is not the one of [`FAKE`].
     program: Option<Resolved>,
+    /// What it runs from, its agent's own program included, when a test has them.
+    tools: Vec<Arc<FakeTool>>,
     /// The version an install brings, when it is not that of [`FAKE`].
     release: Option<String>,
     fail_condemn: usize,
+    fail_write: usize,
     fail_prepare: usize,
     close_prompt: usize,
     fail_start: usize,
@@ -167,6 +169,8 @@ struct Knobs {
     fail_cleanup: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
+    /// Where the last `prepare` reports its steps.
+    progress: Option<ProgressSink>,
     stop_gate: Option<Arc<Notify>>,
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
@@ -176,6 +180,8 @@ struct Knobs {
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
+    lost_turns: Vec<String>,
+    fail_lost_turn: usize,
     discarded: Vec<String>,
     closed: Vec<String>,
 }
@@ -194,6 +200,9 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    writes: AtomicUsize,
+    /// What its profile names. `None`: EVY's packaged model.
+    model: Arc<Mutex<Option<ModelBinding>>>,
     prompts: AtomicUsize,
     holds: InstallHolds,
     /// The next `prepare` installs the agent again.
@@ -222,6 +231,8 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+            model: Arc::default(),
             prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
@@ -232,9 +243,7 @@ impl FakeAdapter {
     }
 
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
-        self.knobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.knobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn agent_name(&self) -> String {
@@ -258,25 +267,52 @@ impl FakeAdapter {
 
     /// The model its profile names.
     pub fn model(&self) -> ModelBinding {
-        let model = self.knobs().model.clone();
+        let model = self.named().clone();
         model.unwrap_or_else(|| profiles::binding(self.kind, Settings::defaults().model()))
     }
 
     /// The profile names `model` from the next start on, as after an edit of the owner's.
     pub fn name_model(&self, model: ModelBinding) {
-        self.knobs().model = Some(model);
+        *self.named() = Some(model);
+    }
+
+    fn named(&self) -> MutexGuard<'_, Option<ModelBinding>> {
+        (self.model.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next change of the model in its profile fails.
+    pub fn fail_next_write(&self) {
+        self.knobs().fail_write += 1;
+    }
+
+    /// How often the model in its profile was changed.
+    pub fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
     }
 
     /// The agent on this computer.
     fn agent(&self) -> Resolved {
         let defaults = &FAKE.adapter;
-        let found = self.knobs().program.clone();
+        let found = self.agent_tool().and_then(|tool| tool.program());
+        let found = found.or_else(|| self.knobs().program.clone());
         found.unwrap_or_else(|| Resolved {
             tool: self.kind.features_program().to_owned(),
             program: defaults.programs[&self.kind].clone(),
             version: Some(defaults.releases[&self.kind].clone()),
-            source: Source::InstalledByEvy,
+            source: Source::Found,
         })
+    }
+
+    /// It runs from `tools`, as they are at each moment.
+    pub fn run_tools(&self, tools: &[Arc<FakeTool>]) {
+        self.knobs().tools = tools.to_vec();
+    }
+
+    /// The tool that is its agent, when a test has it.
+    fn agent_tool(&self) -> Option<Arc<FakeTool>> {
+        let name = self.kind.features_program();
+        let tools = &self.knobs().tools;
+        tools.iter().find(|tool| tool.name() == name).cloned()
     }
 
     /// The agent is `program` from the next `prepare` on.
@@ -294,6 +330,15 @@ impl FakeAdapter {
         self.run_from(agent);
     }
 
+    /// EVY installed the agent, from the next `prepare` on.
+    pub fn installed_by_evy(&self) {
+        let agent = Resolved {
+            source: Source::InstalledByEvy,
+            ..self.agent()
+        };
+        self.run_from(agent);
+    }
+
     /// An install brings `version` from now on.
     pub fn release(&self, version: &str) {
         self.knobs().release = Some(version.to_owned());
@@ -306,7 +351,13 @@ impl FakeAdapter {
 
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
-        self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
+        let release = release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone());
+        if let Some(tool) = self.agent_tool() {
+            tool.put(&release, Source::InstalledByEvy);
+        } else {
+            self.run_version(&release);
+            self.installed_by_evy();
+        }
         self.condemned.store(false, Ordering::SeqCst);
     }
 
@@ -368,6 +419,12 @@ impl FakeAdapter {
         let gate = Arc::new(Notify::new());
         self.knobs().prepare_gate = Some(gate.clone());
         gate
+    }
+
+    /// The `prepare` that waits reports `step`, as an installer that is at it does.
+    pub fn say(&self, step: &str) {
+        let progress = self.knobs().progress.clone();
+        progress.unwrap_or_else(ProgressSink::discard).report(step);
     }
 
     /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
@@ -526,6 +583,16 @@ impl FakeAdapter {
         self.knobs().imports.clone()
     }
 
+    /// The next lost turn cannot be given up.
+    pub fn fail_next_lost_turn(&self) {
+        self.knobs().fail_lost_turn += 1;
+    }
+
+    /// The sessions whose lost turn the engine gave up.
+    pub fn lost_turns(&self) -> Vec<String> {
+        self.knobs().lost_turns.clone()
+    }
+
     /// The sessions the engine discarded, those of its checks included.
     pub fn discarded(&self) -> Vec<String> {
         self.knobs().discarded.clone()
@@ -592,6 +659,7 @@ impl RuntimeAdapter for FakeAdapter {
         progress.report(format!("preparing {}…", self.agent_name()));
         let (fail, gate) = {
             let mut k = self.knobs();
+            k.progress = Some(progress.clone());
             (take(&mut k.fail_prepare), k.prepare_gate.take())
         };
         // It is counted once it took its gate: a test then sets the gate of the next.
@@ -602,7 +670,10 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted prepare failure");
         }
-        if self.condemned.load(Ordering::SeqCst) {
+        let missing = self
+            .agent_tool()
+            .is_some_and(|tool| tool.program().is_none());
+        if missing || self.condemned.load(Ordering::SeqCst) {
             let program = self.kind.features_program();
             if self.holds.reason(program).is_some() {
                 bail!("the install of {program} is held");
@@ -620,9 +691,24 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        self.name_model(profiles::binding(self.kind, model));
-        Ok(())
+    fn use_model(&self, _model: &ModelSettings) {}
+
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        Ok(Some(self.model()))
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
+        ensure!(
+            !take(&mut self.knobs().fail_write),
+            "scripted profile write failure"
+        );
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        let was = self.named().replace(profiles::binding(self.kind, model));
+        let named = self.model.clone();
+        Ok(Box::new(move || {
+            *(named.lock()).unwrap_or_else(PoisonError::into_inner) = was;
+            Ok(())
+        }))
     }
 
     fn install_holds(&self) -> InstallHolds {
@@ -633,7 +719,10 @@ impl RuntimeAdapter for FakeAdapter {
         if self.condemned.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        vec![self.agent()]
+        let tools = self.knobs().tools.clone();
+        let its = tools.iter().filter_map(|tool| tool.program());
+        let others = its.filter(|program| program.tool != self.kind.features_program());
+        others.chain([self.agent()]).collect()
     }
 
     async fn condemn_install(&self) -> Result<()> {
@@ -737,6 +826,13 @@ impl RuntimeAdapter for FakeAdapter {
         let tmp = path.with_extension(&files.import_extension);
         std::fs::write(&tmp, body).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
+        Ok(())
+    }
+
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()> {
+        let mut knobs = self.knobs();
+        knobs.lost_turns.push(session_id.to_owned());
+        ensure!(!take(&mut knobs.fail_lost_turn), "scripted lost turn");
         Ok(())
     }
 

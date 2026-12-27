@@ -1,9 +1,10 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
 use evy_contracts::messages::{EvyMessage, STOP_FIX};
-use evy_contracts::parts::{Blocked, progress, troubles};
+use evy_contracts::parts::{Blocked, REPAIR_TEXT, progress, troubles};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
-use evy_host::api::{Command, ModelState, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
+use evy_host::api::model::ModelState;
+use evy_host::api::{Command, OtherModel, RuntimeState, SwitchStatus, SwitchStep};
 use gpui::{
     AnyView, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -18,7 +19,7 @@ use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
-use crate::format::thousands;
+use crate::format::{capitalized, thousands};
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -30,6 +31,9 @@ impl ChatView {
             return "EVY closed".into();
         }
         let s = &self.snapshot;
+        if let Some(step) = self.installing() {
+            return capitalized(step).into();
+        }
         if let Some(switch) = s.switch.as_ref().filter(|switch| switch.error.is_none()) {
             let to = switch.to;
             let text = match switch.step {
@@ -68,17 +72,28 @@ impl ChatView {
         messages.find_map(|m| Some((m, m.fixing()?)))
     }
 
-    /// Ends the fix that the status line names.
+    /// What an installer does that no fix is at.
+    fn installing(&self) -> Option<&str> {
+        let installing = self.snapshot.installing.as_deref();
+        installing.filter(|_| self.fix_in_hand().is_none())
+    }
+
+    /// Ends the fix or the install that the status line names.
     fn stop_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (message, _) = self.fix_in_hand()?;
-        let stop = message.buttons.iter().find(|b| b.choice == STOP_FIX)?;
-        let answer = Command::AnswerMessage {
-            message: message.id.clone(),
-            revision: message.revision,
-            choice: stop.choice.clone(),
+        let (label, answer) = if self.installing().is_some() {
+            (REPAIR_TEXT.fix.stop.clone(), Command::StopInstall)
+        } else {
+            let (message, _) = self.fix_in_hand()?;
+            let stop = message.buttons.iter().find(|b| b.choice == STOP_FIX)?;
+            let answer = Command::AnswerMessage {
+                message: message.id.clone(),
+                revision: message.revision,
+                choice: stop.choice.clone(),
+            };
+            (stop.label.clone(), answer)
         };
         let button = (Button::new("stop-fix").xsmall())
-            .label(stop.label.clone())
+            .label(label)
             .disabled(self.engine != EngineLink::Open)
             .on_click(cx.listener(move |this, _, _, _| this.commands.tell(answer.clone())));
         Some(button)
@@ -148,7 +163,10 @@ impl ChatView {
     }
 
     fn switch_runtime(&mut self, kind: RuntimeKind, cx: &mut Context<Self>) {
-        if self.switcher_locked().is_some() || self.snapshot.selected_runtime == kind {
+        // While another agent stands in for it, a click on my own has EVY try it again.
+        let s = &self.snapshot;
+        let nothing_to_do = s.selected_runtime == kind && s.standing_in.is_none();
+        if self.switcher_locked().is_some() || nothing_to_do {
             return;
         }
         self.commands.tell(Command::SwitchRuntime(kind));
@@ -163,16 +181,34 @@ impl ChatView {
         self.snapshot.no_switch.clone().map(SharedString::from)
     }
 
-    /// Which runtime the switcher paints as current. During a rollback that has not
-    /// published its error yet, that is the one EVY is going back to.
+    /// Which runtime the switcher paints as current: my choice, or the one I am switching to. During a
+    /// rollback that has not published its error yet, that is the one EVY is going back to.
     fn switcher_shown(&self) -> RuntimeKind {
         match self.snapshot.switch.as_ref() {
+            Some(switch) if switch.keeps_choice => self.snapshot.selected_runtime,
             Some(switch) if switch.error.is_none() && switch.step == SwitchStep::RollBack => {
                 switch.from
             }
             Some(switch) if switch.error.is_none() => switch.to,
             _ => self.snapshot.selected_runtime,
         }
+    }
+
+    /// Which agent EVY runs on while the one I chose does not work.
+    fn standing_in(&self) -> Option<impl IntoElement + use<>> {
+        let t = &self.settings.theme;
+        let status = (self.snapshot.standing_in.as_ref())?.status(self.snapshot.selected_runtime);
+        let status = SharedString::from(status);
+        let line = div()
+            .id("standing-in")
+            .min_w_0()
+            .truncate()
+            .text_size(t.text.small)
+            .text_color(t.palette.yellow)
+            .aria_label(status.clone())
+            .child(status)
+            .test_support();
+        Some(line)
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -285,6 +321,7 @@ impl ChatView {
                             .children(self.stop_button(cx)),
                     ),
             )
+            .children(self.standing_in())
             .child(self.render_switcher(cx))
             .child(header_toggle(
                 t,

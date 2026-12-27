@@ -14,7 +14,7 @@ mod bridge;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -39,11 +39,11 @@ use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
-use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
+use crate::runtime::profile_files::{FileRules, Format, ProfileFile, ProfileSet, read_tree};
 use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
-    HistoryTurn, ProgramsChanged, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools,
-    pi_session, profiles, valid_session_id,
+    HistoryTurn, ProgramsChanged, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime,
+    native_tools, pi_session, profiles, valid_session_id,
 };
 use bridge::Bridge;
 
@@ -93,7 +93,7 @@ static LAUNCH: LazyLock<PiLaunch> =
 )]
 pub struct PiAdapter {
     layout: DataLayout,
-    model: ModelSettings,
+    model: RwLock<ModelSettings>,
     lifecycle: PiLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
@@ -121,13 +121,20 @@ impl PiAdapter {
             features: FoundFeatures::new(RuntimeKind::Pi),
             native: NativeLaunch::new(RuntimeKind::Pi, config, host),
             layout,
-            model: config.settings.model().clone(),
+            model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
             profile: Mutex::new(None),
         }
+    }
+
+    /// EVY's model, which a new profile names.
+    fn model(&self) -> ModelSettings {
+        (self.model.read())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn launch_from(
@@ -192,7 +199,7 @@ impl PiAdapter {
         let set: Vec<(String, String)> = (LAUNCH.env.iter())
             .map(|(name, value)| (name.clone(), fill(value, &values)))
             .collect();
-        let claude = profiles::chats_with_claude(&self.model);
+        let claude = profiles::chats_with_claude(&self.model());
         let pass: &[String] = if claude { &CLAUDE.pi.pass } else { &[] };
         let mut env = self.programs.owner().child(pass, &path, &set)?;
         env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
@@ -235,7 +242,7 @@ impl PiAdapter {
     /// What Pi chats with Claude through, when I chose Claude for the chat.
     fn bridge(&self) -> Option<Bridge> {
         let folder = self.layout.runtime_dir(RuntimeKind::Pi);
-        profiles::chats_with_claude(&self.model).then(|| Bridge::in_folder(&folder))
+        profiles::chats_with_claude(&self.model()).then(|| Bridge::in_folder(&folder))
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -260,15 +267,6 @@ impl PiAdapter {
                 RuntimeKind::Pi.as_str(),
             )
             .await
-    }
-
-    /// Writes the files of `set`, of which the first is `models.json` and the second `settings.json`.
-    fn settle(&self, set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
-        let claude = profiles::chats_with_claude(&self.model);
-        let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
-        set.settle(|trees| {
-            profiles::check_pi_profile(claude, (models, &trees[0]), (settings, &trees[1]))
-        })
     }
 
     /// Finds the files of a session to discard: the imported file, or else the native file whose
@@ -302,7 +300,7 @@ impl PiAdapter {
     fn log(&self) -> LogSink {
         self.log
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
@@ -321,14 +319,15 @@ impl PiAdapter {
         tools: Option<&ToolEndpoint>,
         command_prefix: Option<&str>,
     ) -> Result<ModelBinding> {
-        let mut written = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut written = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let agent = self.agent_dir();
         create_folder(&self.workspace())?;
         let bridge = self.bridge();
         let extensions: Vec<PathBuf> = (bridge.iter().map(Bridge::extension))
             .chain([native_tools::write_pi_hook(&self.layout)?])
             .collect();
-        let profile = profiles::render_pi(&self.model, tools, launch, &extensions, command_prefix)?;
+        let profile =
+            profiles::render_pi(&self.model(), tools, launch, &extensions, command_prefix)?;
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let file = |name: &str, rules, evys| ProfileFile {
             path: agent.join(name),
@@ -357,7 +356,7 @@ impl PiAdapter {
             .chain(bridge_settings)
             .collect(),
         };
-        let model = self.settle(&set)?;
+        let model = settle(&self.model(), &set)?;
         // Only in a folder the set accepted: one that is a link may lead to the owner's own profile.
         let sessions = agent.join(&PI_SESSION.layout.sessions_dir);
         create_folder(&sessions.join(&LAUNCH.import_dir))?;
@@ -369,7 +368,7 @@ impl PiAdapter {
         let group = self
             .group
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(group) = group
             && !process::stop_group(group, self.lifecycle.stop_wait, self.lifecycle.stop_poll).await
@@ -422,6 +421,16 @@ fn header_id(path: &Path) -> Option<String> {
         .flatten()
 }
 
+/// Writes the files of `set`, of which the first is `models.json` and the second `settings.json`, for
+/// an agent that is to chat with `model`.
+fn settle(model: &ModelSettings, set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
+    let claude = profiles::chats_with_claude(model);
+    let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
+    set.settle(|trees| {
+        profiles::check_pi_profile(claude, (models, &trees[0]), (settings, &trees[1]))
+    })
+}
+
 #[async_trait]
 impl RuntimeAdapter for PiAdapter {
     fn kind(&self) -> RuntimeKind {
@@ -434,7 +443,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn check_settings(&self) -> Result<()> {
-        profiles::check_pi_settings(&self.model)
+        profiles::check_pi_settings(&self.model())
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -468,8 +477,23 @@ impl RuntimeAdapter for PiAdapter {
             .map(drop)
     }
 
-    fn write_model(&self, model: &ModelSettings) -> Result<()> {
-        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn use_model(&self, model: &ModelSettings) {
+        *(self.model.write()).unwrap_or_else(PoisonError::into_inner) = model.clone();
+    }
+
+    fn named_model(&self) -> Result<Option<ModelBinding>> {
+        let names = &PI_SESSION.layout;
+        let [models, settings] =
+            [&names.models, &names.settings].map(|name| self.agent_dir().join(name));
+        let trees = read_tree(&models, Format::Json)?.zip(read_tree(&settings, Format::Json)?);
+        let claude = profiles::chats_with_claude(&self.model());
+        let model =
+            trees.map(|(m, s)| profiles::check_pi_profile(claude, (&models, &m), (&settings, &s)));
+        Ok(model.transpose()?.map(|model| model.binding))
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
         let [models, settings] = [&rules.models, &rules.settings].map(FileRules::of_a_model_change);
         let file = |name: &str, rules, evys: &Value| -> Result<_> {
@@ -486,10 +510,10 @@ impl RuntimeAdapter for PiAdapter {
                 file(&names.settings, &settings, &profiles::pi_settings(model))?,
             ],
         };
-        if set.files.iter().any(|file| file.path.exists()) {
-            self.settle(&set)?;
+        if !set.files.iter().any(|file| file.path.exists()) {
+            return Ok(Box::new(|| Ok(())));
         }
-        Ok(())
+        set.undoable(|| settle(model, &set).map(drop))
     }
 
     fn install_holds(&self) -> InstallHolds {
@@ -506,10 +530,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log.clone();
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
         let programs = self.programs.for_start().await?;
@@ -527,10 +548,7 @@ impl RuntimeAdapter for PiAdapter {
         let agent = AcpConnection::launch(launch.spec.command(), log.clone(), &self.acp)
             .context("starting Pi")?;
         let group = agent.pid().context("pi-acp exited at once")?;
-        *self
-            .group
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(group);
+        *self.group.lock().unwrap_or_else(PoisonError::into_inner) = Some(group);
         let started = StartedGroup {
             kind: RuntimeKind::Pi,
             name: "pi-acp",
@@ -563,7 +581,7 @@ impl RuntimeAdapter for PiAdapter {
         );
         let path = self.import_path(session_id);
         let selected = (self.profile.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .context("no launch has read Pi's profile")?;
         let model = pi_session::SessionModel {
@@ -584,6 +602,11 @@ impl RuntimeAdapter for PiAdapter {
         })
         .await
         .context("import task panicked")?
+    }
+
+    /// Pi takes the next prompt whatever became of the turn before it.
+    async fn give_up_lost_turn(&self, _session_id: &str) -> Result<()> {
+        Ok(())
     }
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
@@ -628,10 +651,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<process::LeftRunning> {
-        *self
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
+        *self.log.lock().unwrap_or_else(PoisonError::into_inner) = log;
         self.end_recorded().await
     }
 }

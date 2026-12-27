@@ -72,6 +72,11 @@ impl Killing {
         }
     }
 
+    /// Its leader was waited for: a process with its number is another one from now on.
+    pub(crate) fn leader_waited_for(&mut self) {
+        self.leaderless = true;
+    }
+
     /// Kills what runs of it, and says what was left to end.
     pub(crate) fn look(&mut self) -> Signalled {
         let led = raw_pid(self.group)
@@ -179,11 +184,8 @@ pub(crate) mod tests {
         let mut other = std::process::Command::new("cat");
         std::os::unix::process::CommandExt::process_group(&mut other, 0);
         let mut other = other.stdin(std::process::Stdio::piped()).spawn().unwrap();
-        // The leader of the group with this number was seen to be gone.
-        let mut killing = Killing {
-            group: other.id(),
-            leaderless: true,
-        };
+        let mut killing = Killing::of(other.id());
+        killing.leader_waited_for();
         assert_eq!(killing.look(), Signalled::Gone);
         assert_eq!(killing.look(), Signalled::Gone);
         drop(other.stdin.take());

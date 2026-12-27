@@ -24,9 +24,17 @@ impl Saying {
     /// A text to read about `subject`, with nothing to choose.
     pub(super) fn notice(conversation: String, subject: String, text: String) -> Saying {
         Saying {
+            conversation: Some(conversation),
+            ..Saying::news(subject, text)
+        }
+    }
+
+    /// [`Self::notice`] about no conversation's work.
+    pub(super) fn news(subject: String, text: String) -> Saying {
+        Saying {
             kind: MessageKind::Notice,
             subject,
-            conversation: Some(conversation),
+            conversation: None,
             text,
             progress: None,
             buttons: Vec::new(),

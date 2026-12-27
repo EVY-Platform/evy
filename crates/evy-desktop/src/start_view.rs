@@ -568,7 +568,7 @@ impl StartView {
             ),
             Shown::Opening | Shown::App { .. } => (
                 &texts.opening,
-                composer::empty_chat(self.settings).into_any_element(),
+                composer::empty_chat(self.settings, None).into_any_element(),
             ),
         };
         let send = Button::new("send")

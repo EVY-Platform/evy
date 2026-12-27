@@ -20,12 +20,11 @@ use super::fixes_state::{
     Mend, State, Stopper, Target, silent,
 };
 use super::parts::EngineHooks;
-use super::supervise::StartReason;
-use super::tools_state::Running;
+use super::switch_state::SwitchBy;
+use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
-use crate::acp::UnfitInstall;
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::channel;
 use crate::config::{Component, parts};
 use crate::deps;
@@ -64,6 +63,20 @@ impl Fixes {
         }
         Ok(fixes)
     }
+
+    /// `own` are all the fixes of `parts` from now on, but for those `hooks` has.
+    pub(super) fn replace(
+        &mut self,
+        parts: &[PartId],
+        own: Vec<(PartId, FixKind, FixHandler)>,
+        hooks: &EngineHooks,
+    ) {
+        self.handlers.forget(parts);
+        let scripted = hooks.fixes.iter().filter(|(part, ..)| parts.contains(part));
+        for (part, kind, handler) in own.into_iter().chain(scripted.cloned()) {
+            self.handlers.register(part, kind, handler);
+        }
+    }
 }
 
 fn name_of(part: PartId) -> String {
@@ -77,6 +90,7 @@ impl Core {
         let asks = |m: &EvyMessage| m.kind == MessageKind::UnsureAction;
         self.turn.is_none()
             && self.switch.is_none()
+            && self.choosing.change.is_none()
             && !self.fixes.in_hand()
             && !self.snap.messages.iter().any(asks)
     }
@@ -100,6 +114,7 @@ impl Core {
         if !busy {
             self.take_failed_parts();
         }
+        self.note_model_failure();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
         }
@@ -236,8 +251,8 @@ impl Core {
             return;
         }
         let Some(status) = self.settled_part(part) else {
-            // My decision stands for an agent that is not in use too.
-            if self.part_now(part).is_none() && !matches!(end, End::Held { .. }) {
+            let held = matches!(end, End::Held { .. });
+            if self.is_out_of_use(part) || (self.part_now(part).is_none() && !held) {
                 self.drop_mend(target);
             }
             return;
@@ -273,12 +288,36 @@ impl Core {
     /// A fix that was passed over, and could be made now.
     fn applies_by_now(&self, target: &Target) -> Option<FixKind> {
         self.fixes.mend(target)?.passed_over().find(|kind| {
-            match self.fixes.handlers.of(target, *kind) {
-                Some(FixHandler::Reinstall) => self.may_reinstall().is_ok(),
-                Some(FixHandler::Work(work)) => matches!(work.applies(), Applies::Yes),
-                Some(FixHandler::Tool(_) | FixHandler::TellMe) | None => false,
-            }
+            let handler = self.fixes.handlers.of(target, *kind);
+            handler.is_some_and(|handler| self.applies(&handler) == Applies::Yes)
         })
+    }
+
+    /// What says whether `handler` applies is still to come.
+    fn is_early_for(&self, handler: &FixHandler) -> bool {
+        match handler {
+            FixHandler::Reinstall | FixHandler::PutBack => self.tools.is_first_look_due(),
+            // It would start the agent that is tried now.
+            FixHandler::OtherAgent => self.trial.is_some(),
+            FixHandler::TellMe | FixHandler::Tool(_) | FixHandler::Work(_) => false,
+        }
+    }
+
+    /// Whether `handler` can help now.
+    fn applies(&self, handler: &FixHandler) -> Applies {
+        let or_not = |may: Result<(), String>| may.map_or_else(Applies::Skip, |()| Applies::Yes);
+        match handler {
+            FixHandler::TellMe => Applies::Yes,
+            FixHandler::Reinstall => or_not(self.may_reinstall(self.kind)),
+            FixHandler::PutBack => {
+                let no_update = &REPAIR_TEXT.fix.record.no_update;
+                let tool = self.to_put_back(self.kind);
+                or_not(tool.map(drop).ok_or_else(|| no_update.clone()))
+            }
+            FixHandler::OtherAgent => or_not(self.may_change_agent()),
+            FixHandler::Tool(tool) => self.another_copy_of(tool),
+            FixHandler::Work(work) => work.applies(),
+        }
     }
 
     /// Begins the next fix of `target`, once its check failed and what it needs works.
@@ -340,13 +379,14 @@ impl Core {
             }
             return true;
         }
-        let handler = self.fixes.handlers.of(target, kind);
-        let applies = match &handler {
-            Some(FixHandler::Work(work)) => work.applies(),
-            Some(FixHandler::Tool(tool)) => self.another_copy_of(tool),
-            Some(FixHandler::TellMe | FixHandler::Reinstall) | None => Applies::Yes,
+        let Some(handler) = self.fixes.handlers.of(target, kind) else {
+            self.spend(target, kind, How::NotAvailable);
+            return true;
         };
-        match applies {
+        if self.is_early_for(&handler) {
+            return false;
+        }
+        match self.applies(&handler) {
             Applies::Yes => {}
             Applies::Skip(reason) => {
                 self.spend(target, kind, How::Skipped(reason));
@@ -358,60 +398,58 @@ impl Core {
                 return false;
             }
         }
+        let stopper = Stopper::default();
         let by = match handler {
-            Some(FixHandler::TellMe) => {
+            FixHandler::TellMe => {
                 self.set_state(target, told(None));
                 return false;
             }
-            Some(FixHandler::Reinstall) => match self.may_reinstall() {
-                Ok((unfit, why)) => {
-                    self.repair(&unfit, why);
-                    Ok(By::Launch)
-                }
-                Err(reason) => Err(How::Skipped(reason)),
-            },
-            Some(FixHandler::Tool(tool)) if self.tools.ask_for_fix(&tool) => Ok(By::Tool(tool)),
-            Some(FixHandler::Tool(_)) | None => Err(How::NotAvailable),
-            Some(FixHandler::Work(work)) => Ok(By::Work {
-                op: self.next_op(),
-                work,
+            FixHandler::Reinstall => {
+                self.reinstall();
+                Some(By::Launch)
+            }
+            FixHandler::PutBack => self.to_put_back(self.kind).map(|tool| {
+                self.tools.settle(tool, Some(ChangeBy::Fix));
+                By::Tool(self.tools.all()[tool].name.clone())
             }),
+            FixHandler::OtherAgent => {
+                self.begin_switch(self.other_agent(), SwitchBy::Fix, stopper.clone());
+                Some(By::OtherAgent)
+            }
+            FixHandler::Tool(tool) => self.tools.ask_for_fix(&tool).then_some(By::Tool(tool)),
+            FixHandler::Work(work) => {
+                let op = self.next_op();
+                self.begin_work(op, &work, &stopper);
+                Some(By::Work { op, work })
+            }
         };
-        match by {
-            Err(how) => {
-                self.spend(target, kind, how);
-                true
-            }
-            Ok(by) => {
-                self.log_fix(target, kind);
-                let stopper = Stopper::default();
-                if let By::Work { op, work } = &by {
-                    self.begin_work(*op, work, &stopper);
-                }
-                let hand = Hand {
-                    kind,
-                    by,
-                    stopper,
-                    step: None,
-                    heard_at: self.clock.now(),
-                };
-                self.set_state(target, State::Working(hand));
-                false
-            }
-        }
-    }
-
-    fn log_fix(&self, target: &Target, kind: FixKind) {
+        let Some(by) = by else {
+            self.spend(target, kind, How::NotAvailable);
+            return true;
+        };
         let line = format!("fixing {}: {}", target.subject(), kind.as_str());
         self.log.info(Component::Engine, line);
+        let hand = Hand {
+            kind,
+            by,
+            stopper,
+            step: None,
+            heard_at: self.clock.now(),
+        };
+        self.set_state(target, State::Working(hand));
+        false
     }
 
     /// The fix of `kind` was made for `target`, or is none for it.
     fn spend(&mut self, target: &Target, kind: FixKind, how: How) {
         let list = self.fixes.handlers.list(target);
+        let other = (kind == FixKind::OtherAgent)
+            .then(|| self.other_trouble())
+            .flatten();
         if let Some(mend) = self.fixes.mend_mut(target) {
             let next = list.get(mend.at) == Some(&kind);
             mend.spend(kind, how, next);
+            mend.other = other.or(mend.other.take());
         }
     }
 
@@ -432,22 +470,6 @@ impl Core {
         );
     }
 
-    /// The agent in use when its reinstall can help, with the start that found it. The error says why
-    /// not.
-    fn may_reinstall(&self) -> Result<(UnfitInstall, StartReason), String> {
-        let Runtime::Failed {
-            unfit: Some((unfit, why)),
-            ..
-        } = &self.runtime
-        else {
-            return Err(REPAIR_TEXT.fix.record.fits.clone());
-        };
-        match self.beyond_repair(self.kind, unfit) {
-            None => Ok((unfit.clone(), *why)),
-            Some(reason) => Err(format!("{reason:#}")),
-        }
-    }
-
     /// The launch of the runtime has not ended.
     fn launches(&self) -> bool {
         matches!(
@@ -466,7 +488,7 @@ impl Core {
                 .is_some_and(|need| self.failed_reason(need).is_some()),
             Target::Tool(_) | Target::Update(_) => false,
         };
-        let launches = self.launches();
+        let (launches, switches) = (self.launches(), self.switch.is_some());
         let in_manager = self.tools.running().and_then(Running::fixes);
         let queued = |tool: &str| in_manager.is_none_or(|at| self.tools.all()[at].name != tool);
         let waits_in_line = match self.fixes.mend(target).map(|mend| &mend.state) {
@@ -477,7 +499,12 @@ impl Core {
         else {
             return false;
         };
-        if matches!(hand.by, By::Launch) && !launches {
+        let ended = match hand.by {
+            By::Launch => !launches,
+            By::OtherAgent => !switches,
+            By::Work { .. } | By::Tool(_) | By::Switch(_) => false,
+        };
+        if ended {
             let kind = Some(hand.kind);
             self.set_state(target, State::judging(kind, None, None));
             return true;
@@ -504,9 +531,18 @@ impl Core {
             AfterHand::Again => REPAIR_TEXT.fix.record.needs.clone(),
         };
         let launching = self.launch_of(target);
+        let got = match &self.snap.model.state {
+            ModelState::Pulling {
+                completed, total, ..
+            } => REPAIR_TEXT.steps.gigabytes(*completed, *total),
+            _ => None,
+        };
         let Some(mend) = self.fixes.mend_mut(target) else {
             return;
         };
+        if mend.target == Target::Part(PartId::LocalModel) {
+            mend.got = got;
+        }
         let (kind, by, stopper) = match &mend.state {
             State::Working(hand) => (Some(hand.kind), hand.by.clone(), hand.stopper.clone()),
             State::Judging { kind, .. } if launching => (*kind, By::Launch, Stopper::default()),
@@ -528,12 +564,21 @@ impl Core {
         };
         let mut left = None;
         let stopper = match &by {
-            By::Work { .. } => {
+            By::Work { .. } | By::Switch(_) => {
                 stopper.stop(why);
+                stopper
+            }
+            By::OtherAgent => {
+                stopper.stop(why.clone());
+                self.end_switch(why);
                 stopper
             }
             By::Tool(tool) => self.tools.end_for_fix(tool, why).unwrap_or_else(|| {
                 left = Some((Vec::new(), self.clock.now()));
+                // Another part that waited for the same install asks again, or is held too.
+                for mend in self.fixes.works_with(tool) {
+                    mend.state = State::Waiting;
+                }
                 stopper
             }),
             By::Launch => {
@@ -565,6 +610,7 @@ impl Core {
     /// Looks whether all of what was ended is gone, and goes on when it is.
     fn look_at_stopped(&mut self, target: &Target) -> bool {
         let (now, launches) = (self.clock.now(), self.launches());
+        let switches = self.switch.is_some();
         let again_at = now + self.config.settings.install().lock_poll;
         let Some(mend) = self.fixes.mend_mut(target) else {
             return false;
@@ -580,7 +626,9 @@ impl Core {
             return false;
         };
         match left {
-            None if matches!(by, By::Launch) && !launches => {
+            None if !launches
+                && (matches!(by, By::Launch) || matches!(by, By::OtherAgent) && !switches) =>
+            {
                 *left = Some((stopper.running(by), again_at));
                 return true;
             }
@@ -654,6 +702,10 @@ impl Core {
     /// Has `part` and what needs it checked anew, after it was brought up again when it is down. Returns
     /// the operation that comes first.
     pub(super) fn prove(&mut self, part: PartId) -> Option<u64> {
+        if let Some(model) = &self.model_rx {
+            // A fix of the model may have ended before its last report is read here.
+            self.snap.model = model.borrow().clone();
+        }
         self.check_anew(part);
         if part == PartId::Classifier {
             self.restart_checker();
@@ -705,13 +757,16 @@ impl Core {
         let reason = match status.health {
             PartHealth::Failed { reason } => reason,
             PartHealth::Checking | PartHealth::Ready => {
-                let end = if moves {
+                let end = if moves && judged == part {
+                    // It works after all.
+                    End::Ready(None)
+                } else if moves {
                     End::OtherAgent(self.kind)
                 } else {
                     End::Ready(kind)
                 };
                 self.set_state(target, State::Ended(end));
-                if kind.is_some() {
+                if kind.is_some() && !moves {
                     self.fixes.note_mended(part);
                 }
                 return false;
@@ -777,7 +832,7 @@ impl Core {
     }
 
     /// The work in hand for `target` ended with `result`. `key` names what it leaves held.
-    fn hand_ended(
+    pub(super) fn hand_ended(
         &mut self,
         target: &Target,
         key: &str,
@@ -824,18 +879,27 @@ impl Core {
         self.heard(|by| matches!(by, By::Launch), None);
     }
 
+    /// The preparation `op` of a switch's target did.
+    pub(super) fn hear_switch(&mut self, op: u64, step: String) {
+        let its = self.switch.as_ref().is_some_and(|s| s.prepare_op == op);
+        let is = |by: &By| {
+            matches!(by, By::Switch(of) if *of == op) || its && matches!(by, By::OtherAgent)
+        };
+        self.heard(is, Some(step));
+    }
+
     pub(super) fn hear_tool(&mut self, tool: &str, step: String) {
         let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
         self.heard(its, Some(step));
     }
 
-    /// The manager installed `tool` for a fix, or did not.
+    /// The manager installed `tool` for a fix or put it back, or did not.
     pub(super) fn on_tool_installed(&mut self, tool: &str, result: Result<(), FailedChange>) {
-        let its = |by: &By| matches!(by, By::Tool(name) if name == tool);
-        let mend = self.fixes.find(|mend| mend.works_by(its));
-        if let Some(target) = mend.map(|mend| mend.target.clone()) {
-            let result = result.map_err(|failed| (format!("{:#}", failed.error), failed.held));
-            self.hand_ended(&target, tool, result);
+        let result = result.map_err(|failed| (format!("{:#}", failed.error), failed.held));
+        let waiting = self.fixes.works_with(tool);
+        let targets: Vec<Target> = waiting.map(|mend| mend.target.clone()).collect();
+        for target in targets {
+            self.hand_ended(&target, tool, result.clone());
         }
     }
 

@@ -41,5 +41,11 @@
     "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
     "model_present": "qwen3.5:9b-mlx present (runner mlx, context 65536)"
   },
-  "model": "qwen3.5:9b-mlx"
+  "model": "qwen3.5:9b-mlx",
+  "other_model": {
+    "address": "https://studio.local:11434",
+    "host": "studio.local",
+    "models": ["gemma4:12b", "qwen3.5:9b", "qwen3.5:27b"],
+    "default": "qwen3.5:9b"
+  }
 }

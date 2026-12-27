@@ -13,6 +13,7 @@
 
 pub mod installs;
 pub mod messages;
+pub mod model_failure;
 pub mod os;
 pub mod parts;
 pub mod record;
@@ -478,10 +479,12 @@ pub struct OllamaPaths {
     pub ps: &'static str,
     /// Native chat, for local intent extraction.
     pub chat: &'static str,
-    /// Without a prompt, only loads the model.
-    pub generate: &'static str,
+    /// The chat the agents use, below the path of their API. It has no field for a context.
+    pub completions: &'static str,
     /// A model's details, including the least Ollama version it runs on.
     pub show: &'static str,
+    /// Makes a model from another, with settings of its own.
+    pub create: &'static str,
 }
 
 pub static OLLAMA: OllamaContract = OllamaContract {
@@ -491,8 +494,9 @@ pub static OLLAMA: OllamaContract = OllamaContract {
         pull: "/api/pull",
         ps: "/api/ps",
         chat: "/api/chat",
-        generate: "/api/generate",
+        completions: "/chat/completions",
         show: "/api/show",
+        create: "/api/create",
     },
     pull_stream: true,
     pull_success: "success",
@@ -598,10 +602,17 @@ pub struct StorageContract {
 #[serde(deny_unknown_fields)]
 pub struct SettingsKeys {
     pub selected_runtime: String,
+    /// The agent EVY uses while my choice does not work, and why it does not.
+    pub standing_in: String,
     pub name: String,
-    pub chat_model_prefix: String,
     /// The runtime's name follows it.
-    pub reinstalled_prefix: String,
+    pub chat_model_prefix: String,
+    /// The address and the model I chose, as they were checked together.
+    pub model_pair: String,
+    /// The copies EVY made of a model, each with its digest.
+    pub model_copies: String,
+    /// The models EVY downloaded, each with its digest.
+    pub model_downloads: String,
 }
 
 #[derive(Debug)]

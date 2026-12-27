@@ -2,7 +2,8 @@
 
 use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, troubles};
-use evy_host::api::{ClassifierStatus, ModelState, TurnStage};
+use evy_host::api::model::ModelState;
+use evy_host::api::{ClassifierStatus, TurnStage};
 
 use super::waiting::message;
 use super::*;
@@ -40,7 +41,9 @@ pub(super) struct Model(pub(super) Arc<NoopModelManager>);
 
 impl Model {
     pub(super) fn breaks(&self) {
-        (self.0).say(|s| s.state = ModelState::Failed("the model is gone".to_owned()));
+        let why = "the model is gone".to_owned();
+        let failure = ModelFailure::ServerUnreachable { why };
+        (self.0).say(|s| s.state = ModelState::Failed(failure));
     }
 
     pub(super) fn works(&self) {
@@ -68,7 +71,7 @@ async fn restarted(fixture: &HostFixture, opts: Opts) -> Host {
 }
 
 /// The id of each turn the host told of, in order.
-fn started(host: &Host) -> Vec<String> {
+pub(super) fn started(host: &Host) -> Vec<String> {
     let ids = host.seen.iter().filter_map(|event| match event {
         Event::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
         _ => None,
@@ -76,7 +79,7 @@ fn started(host: &Host) -> Vec<String> {
     ids.collect()
 }
 
-fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
+pub(super) fn stage(snap: &HostSnapshot, chat: &str) -> Option<TurnStage> {
     let turn = snap.active_turn.as_ref();
     turn.filter(|turn| turn.conversation_id == chat)
         .map(|turn| turn.stage)
@@ -235,6 +238,7 @@ async fn a_part_breaking_mid_reply_pauses_and_carries_on_in_the_same_turn() {
     wait_until("the agent has the prompt", || pi.prompted().len() == 2).await;
     let [first, second] = pi.prompted().try_into().unwrap();
     assert_eq!(first, second, "the agent's own chat");
+    assert_eq!(pi.lost_turns().len(), 1, "given up once, before the load");
     pi.release_turns().unwrap();
     let reply = host.finish(&chat).await;
     assert_eq!(reply.turn_id.as_ref(), started(&host).first());

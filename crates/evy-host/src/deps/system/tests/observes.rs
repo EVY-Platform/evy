@@ -49,9 +49,9 @@ async fn observe_leaves_an_unfinished_update_alone() {
     let tool = computer.tool();
     // An install that never ended, and the record and the copy of an update that never did.
     ownership::write(&tool.installed_path(), &Installed::begun()).unwrap();
-    let record = computer.path("work.kept.json");
+    let record = computer.path("kept.json");
     std::fs::write(&record, b"half a record").unwrap();
-    std::fs::create_dir(computer.path("work.kept")).unwrap();
+    std::fs::create_dir(computer.path("kept")).unwrap();
     let before = files(&computer.path(""));
     let observed = tool.observe(&[]).await.unwrap().unwrap();
     assert_eq!(
@@ -64,7 +64,7 @@ async fn observe_leaves_an_unfinished_update_alone() {
     tool.locate(&[]).await.unwrap_err();
     std::fs::remove_file(record).unwrap();
     located(&tool).await.unwrap();
-    assert!(!computer.path("work.kept").exists());
+    assert!(!computer.path("kept").exists());
     assert!(!tool.installed_path().exists());
 }
 

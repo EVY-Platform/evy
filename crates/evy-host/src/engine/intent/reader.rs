@@ -20,6 +20,7 @@ use super::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion, quote
 use crate::config::claude::{Layer, LayerModels};
 use crate::config::{IntentSettings, PageSubjectSettings, Settings, SteerSettings};
 use crate::engine::policy::table::PERMISSIONS;
+use crate::model::check::ModelTarget;
 use crate::model::claude::{Claude, ClaudeFault, Question};
 use crate::text::head;
 
@@ -48,6 +49,20 @@ impl ModelReader {
             page: engine.page_subject.clone(),
             steer: engine.steer.clone(),
         }
+    }
+
+    /// Reads requests with `target`, for its full check, and waits for `ceiling`.
+    pub(crate) fn for_check(
+        settings: &Settings,
+        target: &ModelTarget,
+        claude: &Claude,
+        ceiling: Duration,
+    ) -> ModelReader {
+        let local = OllamaAnswers::of_target(settings, target);
+        let mut reader = ModelReader::with(local, settings, claude.clone());
+        reader.layers = reader.layers.all_local();
+        reader.intent.timeout = ceiling;
+        reader
     }
 
     /// Extract the owner's request. A message that cannot be sent whole is a failure

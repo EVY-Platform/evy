@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use evy_contracts::version;
+use evy_contracts::{fill, version};
 use serde::Deserialize;
 
 use crate::config::InstallSettings;
@@ -32,6 +32,17 @@ pub(super) struct Dependencies {
     step: String,
     /// What I am told when it fails.
     failure: String,
+}
+
+/// `lost_turn` in `config/runtimes/hermes/launch.json`. A gateway that starts again after a crash takes no
+/// prompt in a chat whose turn it lost until that turn is discarded.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LostTurn {
+    /// The first version whose gateway does that, and has the command.
+    since: String,
+    /// Ends well also when the chat has no lost turn.
+    discard: Vec<String>,
 }
 
 /// `import` in `config/runtimes/hermes/launch.json`: what the import script runs on.
@@ -106,6 +117,24 @@ impl Cli<'_> {
             .await
             .with_context(|| dependencies.failure.clone())?;
         write_atomic(record, version.as_bytes())
+    }
+
+    /// Discards what a crash of the gateway of `version` lost in the chat `session_id` of `profile`.
+    pub(super) async fn discard_lost_turn(
+        &self,
+        lost_turn: &LostTurn,
+        version: &str,
+        profile: &str,
+        session_id: &str,
+    ) -> Result<()> {
+        if !version::at_least(version, &lost_turn.since)? {
+            return Ok(());
+        }
+        let values = [("profile", profile), ("session", session_id)];
+        let args: Vec<String> = (lost_turn.discard.iter())
+            .map(|arg| fill(arg, &values))
+            .collect();
+        self.printed(&args).await.map(drop)
     }
 
     /// Hermes' own Python, and the source it has to find.

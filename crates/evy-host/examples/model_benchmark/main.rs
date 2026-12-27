@@ -230,8 +230,7 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         use bench::Failure;
         matches!(
             failure,
-            Failure::NotLoopback
-                | Failure::Unreachable
+            Failure::Unreachable
                 | Failure::MissingWeights
                 | Failure::Unsupported
                 | Failure::Timeout

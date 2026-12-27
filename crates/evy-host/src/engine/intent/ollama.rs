@@ -1,11 +1,10 @@
 //! The local model as it answers the host's questions ([`super::reader`]), each one tool-free call to
 //! Ollama's native chat endpoint.
 //!
-//! It is the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
-//! or loaded twice. The model manager pulls it, this never does: with the model missing a call
-//! fails as [`Failure::MissingWeights`]. Only an Ollama on this computer is asked.
+//! It asks the model EVY calls (`settings.model().id()`), on this computer or on the one I named, so
+//! nothing is downloaded or loaded twice. A fix downloads it, this never does: with the model missing a
+//! call fails as [`Failure::MissingWeights`].
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -14,14 +13,13 @@ use reqwest::StatusCode;
 #[cfg(feature = "test-support")]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::Host;
 
 use super::Failure;
-use super::contract::{Chat, IntentOptions};
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use super::contract::Chat;
 use crate::config::{ModelTiming, Settings};
 #[cfg(feature = "test-support")]
 use crate::model::answers::TagsResponse;
+use crate::model::check::ModelTarget;
 
 /// Whether the model can run here, without loading or pulling it.
 #[cfg(feature = "test-support")]
@@ -43,8 +41,11 @@ pub(super) struct MaxBytes {
 }
 
 pub(crate) struct OllamaAnswers {
-    origin: OllamaOrigin,
+    /// The server's, without the path of any of its APIs.
+    address: String,
     model: String,
+    /// In tokens. A request that could exceed it is never sent.
+    context: u64,
     #[cfg(feature = "test-support")]
     probe_timeout: Duration,
     http: reqwest::Client,
@@ -57,7 +58,16 @@ struct ChatRequest<'a> {
     stream: bool,
     think: bool,
     format: &'a serde_json::Value,
-    options: &'a IntentOptions,
+    options: ChatOptions,
+}
+
+#[derive(Serialize)]
+struct ChatOptions {
+    temperature: f64,
+    /// Every question of EVY's asks for the same: a model that is loaded with another is loaded again, or
+    /// keeps it.
+    num_ctx: u64,
+    num_predict: u64,
 }
 
 #[derive(Serialize)]
@@ -111,12 +121,29 @@ struct ShowReply {
 impl OllamaAnswers {
     pub(crate) fn new(settings: &Settings) -> OllamaAnswers {
         let model = settings.model();
-        OllamaAnswers::with(model.ollama().clone(), model.id(), model.timing())
+        OllamaAnswers::with(
+            model.ollama().base(),
+            (model.id(), model.ollama_context()),
+            model.timing(),
+        )
+    }
+
+    /// Asks `target`, for its full check.
+    pub(crate) fn of_target(settings: &Settings, target: &ModelTarget) -> OllamaAnswers {
+        OllamaAnswers::with(
+            target.address.clone(),
+            (&target.model, target.context),
+            settings.model().timing(),
+        )
     }
 
     /// The client uses no proxy and follows no redirect, so a request reaches the configured origin
     /// and nothing else.
-    pub(super) fn with(origin: OllamaOrigin, model: &str, timing: ModelTiming) -> OllamaAnswers {
+    pub(super) fn with(
+        address: String,
+        (model, context): (&str, u64),
+        timing: ModelTiming,
+    ) -> OllamaAnswers {
         let http = reqwest::Client::builder()
             .connect_timeout(timing.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -124,27 +151,17 @@ impl OllamaAnswers {
             .build()
             .expect("reqwest client");
         OllamaAnswers {
-            origin,
+            address,
             model: model.to_owned(),
+            context,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
             http,
         }
     }
 
-    /// Only an origin EVY manages, whose host is a loopback address, is ever contacted.
-    /// The owner's text never leaves the machine.
-    fn verified_loopback(&self) -> bool {
-        let loopback = match self.origin.url().host() {
-            Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
-            Some(Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
-            _ => false,
-        };
-        loopback && self.origin.management() == OllamaManagement::Local
-    }
-
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.origin.base())
+        format!("{}{path}", self.address)
     }
 
     /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and
@@ -156,10 +173,6 @@ impl OllamaAnswers {
             version: None,
             digest: None,
         };
-        if !self.verified_loopback() {
-            probe.failure = Some(Failure::NotLoopback);
-            return probe;
-        }
         let paths = &OLLAMA.paths;
         let Ok(version) = self.get::<VersionReply>(paths.version).await else {
             probe.failure = Some(Failure::Unreachable);
@@ -220,7 +233,7 @@ impl OllamaAnswers {
     ) -> Result<String, Failure> {
         let request = self.request(chat, user, max_bytes.request)?;
         let reply = self.chat(&request, timeout, max_bytes.response).await?;
-        if reply.used() >= chat.options.num_ctx {
+        if reply.used() >= self.context {
             return Err(Failure::Truncated);
         }
         Ok(reply.message.content)
@@ -228,17 +241,13 @@ impl OllamaAnswers {
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. [`Failure::OversizedRequest`]
     /// when it is over `max_bytes` or, with room for the reply, the model's context (a token is never
-    /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
-    /// own loopback.
+    /// shorter than a byte): nothing is sent.
     fn request<'a>(
         &'a self,
         chat: &Chat<'a>,
         user: String,
         max_bytes: usize,
     ) -> Result<ChatRequest<'a>, Failure> {
-        if !self.verified_loopback() {
-            return Err(Failure::NotLoopback);
-        }
         let request = ChatRequest {
             model: &self.model,
             messages: [
@@ -254,11 +263,15 @@ impl OllamaAnswers {
             stream: chat.stream,
             think: chat.think,
             format: chat.schema,
-            options: chat.options,
+            options: ChatOptions {
+                temperature: chat.options.temperature,
+                num_ctx: self.context,
+                num_predict: chat.options.num_predict,
+            },
         };
         // The exact bytes `json` sends.
         let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
-        let context = (chat.options.num_ctx).saturating_sub(chat.options.num_predict);
+        let context = (self.context).saturating_sub(chat.options.num_predict);
         let fits = bytes <= max_bytes && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
         fits.then_some(request).ok_or(Failure::OversizedRequest)
     }

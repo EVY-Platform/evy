@@ -56,7 +56,7 @@ async fn a_step_that_arrives_while_a_part_is_checked_is_refused() {
     let (script, mut asks) = Script::holding(&[]);
     let (_fixture, model, mut host, chat, hook) = task(&script).await;
     script.hold(&[Of::Server]);
-    model.say(|s| s.state = ModelState::Failed("Ollama stopped answering".to_owned()));
+    model.say(|s| s.state = ModelState::Failed(unreachable("it stopped answering")));
     let _checking = asks.of(Of::Server).await;
     let snap = host
         .wait_snap("Ollama is checked", |s| {

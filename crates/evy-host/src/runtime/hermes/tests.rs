@@ -262,7 +262,7 @@ fn pm_calls(a: &HermesAdapter) -> Vec<String> {
 }
 
 fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
-    profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
+    profiles::render_hermes(&a.model(), tools, &a.launch_now(), &a.timing).unwrap()
 }
 
 #[test]
@@ -764,6 +764,28 @@ async fn an_older_hermes_runs_without_session_close() {
         drop(runtime);
         a.stop().await.unwrap();
         assert_nothing_left(&a, group).await;
+    }
+}
+
+/// Its gateway takes no prompt in a chat with a turn it lost. An older one has neither that nor the command.
+#[tokio::test]
+async fn a_lost_turn_is_discarded_by_hermes_own_command() {
+    for (version, ends, asked, works) in [
+        ("0.22.0", "exit 1", false, true),
+        ("0.22.1", "exit 0", true, true),
+        ("1.1.1", "exit 1", true, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
+        seeded(&a, "", "");
+        let command = format!("echo \"$*\" >> \"$HERMES_HOME/commands\"; {ends}");
+        fake_home::put_hermes(a.programs.home(), version, &HOME.hermes_commits, &command);
+        a.prepare(&ProgressSink::discard()).await.unwrap();
+        let ended = a.give_up_lost_turn("local-1").await;
+        assert_eq!(ended.is_ok(), works, "{version}: {ended:?}");
+        let commands = std::fs::read_to_string(a.layout.hermes_data().join("commands"));
+        let wanted = asked.then_some("-p evy sessions discard local-1 --yes\n");
+        assert_eq!(commands.ok().as_deref(), wanted, "{version}");
     }
 }
 

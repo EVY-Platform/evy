@@ -252,15 +252,13 @@ async fn an_agent_that_exits_in_each_check_is_not_restarted_for_ever() {
 #[tokio::test]
 async fn the_agents_own_model_is_checked_once_per_address_model_and_context() {
     let other = another_model(RuntimeKind::Pi);
-    let target = |s: &Settings, id: &str| {
-        Checked::Model(ModelTarget {
-            address: s.model().ollama().base(),
-            model: id.to_owned(),
-            context: s.model().ollama_context(),
-        })
-    };
     let settings = Settings::defaults();
-    let evys = target(&settings, settings.model().id());
+    let target = |id: &str| ModelTarget {
+        address: settings.model().ollama().base(),
+        model: id.to_owned(),
+        context: settings.model().ollama_context(),
+    };
+    let evys = Checked::EvysModel(target(settings.model().id()));
     let elsewhere = ModelBinding {
         address: None,
         ..other.clone()
@@ -269,7 +267,7 @@ async fn the_agents_own_model_is_checked_once_per_address_model_and_context() {
         (None, vec![evys.clone()]),
         (
             Some(other.clone()),
-            vec![evys.clone(), target(&settings, &other.model)],
+            vec![evys.clone(), Checked::Model(target(&other.model))],
         ),
         // EVY has nowhere to ask it.
         (Some(elsewhere), vec![evys]),
@@ -281,7 +279,7 @@ async fn the_agents_own_model_is_checked_once_per_address_model_and_context() {
         let (script, _asks) = Script::holding(&[]);
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, checked_by(&script)).await;
         let mut models = script.said.lock().unwrap().checked.clone();
-        models.retain(|checked| matches!(checked, Checked::Model(_)));
+        models.retain(|c| matches!(c, Checked::EvysModel(_) | Checked::Model(_)));
         models.sort_by_key(of);
         assert_eq!(models, asked);
         host.shutdown().await;
@@ -295,7 +293,7 @@ async fn the_agents_own_model_failing_fails_the_agent_only() {
     fixture.fakes.pi.name_model(other.clone());
     let (script, mut asks) = Script::holding(&[Of::Server, Of::Model, Of::AgentsModel]);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, checked_by(&script));
-    let wrong = CheckFault::from(ModelFault::WrongAnswer);
+    let wrong = wrong();
     // It is on the server EVY manages, so it waits for that one as EVY's own model does.
     let server = asks.of(Of::Server).await;
     host.wait_snap("Pi waits for the server", |s| {

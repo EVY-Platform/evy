@@ -31,7 +31,6 @@ impl Unmade {
             Unmade::Request => match cause {
                 Cause::Prerequisite(PartId::Claude) => &texts.request_unanswered_by_claude,
                 Cause::Prerequisite(_) => &texts.request_unanswered,
-                Cause::Elsewhere => &texts.request_not_asked,
                 Cause::Unusable => &texts.request,
             },
         };
@@ -44,8 +43,6 @@ impl Unmade {
 pub(super) enum Cause {
     /// The part itself did not answer: the classifier, or the model that was asked.
     Prerequisite(PartId),
-    /// The model's address is not this computer's, so it was not asked.
-    Elsewhere,
     /// Nothing is wrong with the part: what it was asked or what it answered cannot be used.
     Unusable,
 }
@@ -56,7 +53,6 @@ impl Cause {
     /// Why the model that is the part `asked` gave no answer that can be used.
     pub(super) fn of(failure: Failure, asked: PartId) -> Cause {
         match failure {
-            Failure::NotLoopback => Cause::Elsewhere,
             failure if failure.is_of_the_model() => Cause::Prerequisite(asked),
             _ => Cause::Unusable,
         }
@@ -67,7 +63,6 @@ impl Cause {
         match self {
             Cause::Prerequisite(PartId::Classifier) => "the classifier did not answer",
             Cause::Prerequisite(_) => "the model did not answer",
-            Cause::Elsewhere => "the model's address is not this computer's",
             Cause::Unusable => "what the check needs cannot be used",
         }
     }

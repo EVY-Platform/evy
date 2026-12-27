@@ -206,6 +206,22 @@ fn copy_the_details_copies_the_raw_error(cx: &mut TestAppContext) {
     assert_eq!(fx.commands(), []);
 }
 
+#[gpui::test]
+fn change_the_model_opens_the_form_that_does_it(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    let label = &REPAIR_TEXT.fix.change_model;
+    let mut said = question("c1");
+    said.buttons
+        .push(MessageButton::open(SettingsPage::Model, label));
+    say(&fx, cx, &said);
+    click(cx, "message-q-model");
+    assert!(app.read_with(cx, |app, _| app.tools_open()));
+    assert!(has(cx, "model-form"));
+    let asks = |command: &Command| matches!(command, Command::ListModels { .. });
+    assert!(fx.commands().iter().all(asks), "it answers nothing");
+}
+
 /// And of no other chat: the list says where it is.
 #[gpui::test]
 fn the_missed_run_question_is_a_message_in_its_schedules_conversation(cx: &mut TestAppContext) {
@@ -275,6 +291,24 @@ fn a_fix_shows_its_progress_and_stop(cx: &mut TestAppContext) {
     show_fix(&fx, cx, &said);
     let line = label(cx, "status-line");
     assert_eq!(line.as_ref(), Some(&REPAIR_TEXT.fix.stopping));
+    assert!(!has(cx, "stop-fix"));
+}
+
+#[gpui::test]
+fn an_install_is_named_in_the_header_with_stop(cx: &mut TestAppContext) {
+    let mut first = ready_snapshot();
+    first.installing = Some("installing Hermes: installing dependencies".into());
+    let parts = Vec::new();
+    first.blocked = Some(Blocked::GettingReady { parts });
+    let (_app, cx, mut fx) = open_app(cx, first);
+    let line = label(cx, "status-line");
+    let says = "Installing Hermes: installing dependencies";
+    assert_eq!(line.as_deref(), Some(says));
+    assert_eq!(label(cx, "stop-fix").as_deref(), Some("Stop"));
+    click(cx, "stop-fix");
+    assert_eq!(fx.commands(), [Command::StopInstall]);
+    fx.set_snapshot(|s| s.installing = None);
+    cx.run_until_parked();
     assert!(!has(cx, "stop-fix"));
 }
 

@@ -5,6 +5,7 @@
 //! when its part works after all.
 
 use anyhow::Result;
+use evy_contracts::installs::ToolAction;
 use evy_contracts::messages::HoldReason;
 use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
@@ -156,6 +157,9 @@ impl Core {
             let Some(target) = self.held_target(&hold.tool) else {
                 continue;
             };
+            if matches!(target, Target::Part(part) if self.is_out_of_use(part)) {
+                continue;
+            }
             let held = self.held(&target, hold, None);
             match self.fixes.mend(&target).map(Mend::end) {
                 None => self.add_mend(target, held),
@@ -163,6 +167,12 @@ impl Core {
                 Some(_) => {}
             }
         }
+    }
+
+    /// `part` is not required now. My decision about an agent stands while the other is in use too, so
+    /// only a part that is no agent is out of use: what I said of it is told again when it is required.
+    pub(super) fn is_out_of_use(&self, part: PartId) -> bool {
+        part.as_agent().is_none() && self.part_now(part).is_none()
     }
 
     /// Whether something of `target` waits for me. Then the work on it ends there.
@@ -226,6 +236,33 @@ impl Core {
             holder.clear_hold(tool, Some(reason));
         }
         self.forget_hold(tool, false)
+    }
+
+    /// I ask for `action` on `tool`. An install is also my consent to what I had stopped or not allowed.
+    pub(super) fn ask_change(&mut self, tool: &str, action: ToolAction) {
+        if action == ToolAction::Install {
+            let holds = self.folder.local.holds().into_iter();
+            for hold in holds.filter(|hold| hold.tool == tool && !hold.update) {
+                self.clear_hold(tool, &hold.why);
+            }
+        }
+        self.tools.ask(tool, action);
+    }
+
+    /// I installed `tool` myself: what waited for it is looked at again.
+    pub(super) fn look_at_held(&mut self, tool: &str) {
+        let waits =
+            |mend: &&Mend| matches!(mend.end(), Some(End::Held { tool: held, .. }) if held == tool);
+        let waiting = self.fixes.mends().filter(waits);
+        let targets: Vec<Target> = waiting.map(|mend| mend.target.clone()).collect();
+        for target in targets {
+            let state = match target {
+                Target::Part(part) => State::judging(None, None, self.prove(part)),
+                Target::Tool(_) => State::Waiting,
+                Target::Update(_) => continue,
+            };
+            self.set_state(&target, state);
+        }
     }
 
     /// The update of `tool` needs my password. The version that is there stays, and EVY only asks again

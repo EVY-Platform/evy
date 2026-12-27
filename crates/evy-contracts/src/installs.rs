@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::runtime_names::RuntimeKind;
+
 crate::wire_enum! {
     /// Who installed a tool.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +49,9 @@ pub enum UpdateState {
     NotByEvy {
         reason: String,
     },
+    /// It is the server of the model and EVY did not install it. An update would end its servers, so I
+    /// make it.
+    Mine,
     /// The version that is there, or the latest one, is not known.
     Unknown,
 }
@@ -77,6 +82,8 @@ pub struct ToolView {
     /// When that was looked up.
     pub checked_at_ms: Option<i64>,
     pub update: UpdateState,
+    /// EVY makes that update by itself only once it uses this agent.
+    pub waits_for: Option<RuntimeKind>,
     pub activity: ToolActivity,
     /// What to tell me of the last look, check, install, update or removal, if it failed.
     pub failure: Option<String>,

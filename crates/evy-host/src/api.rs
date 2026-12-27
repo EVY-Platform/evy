@@ -5,6 +5,8 @@
 //! [`crate::engine::EngineHandle`] made of channel ends, so view tests can drive them with a fake
 //! engine.
 
+pub mod model;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
+use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT, StandIn};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -20,12 +22,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
 use crate::channel;
-use crate::config::Settings;
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
+use model::{ModelPair, ModelStatus, ModelUse};
 
 /// Where the app sends its [`Command`]s. The engine runs while a clone is left.
 #[derive(Clone, Debug)]
@@ -63,6 +64,19 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// Put EVY's model in the profiles of both agents, and start the running one again on it. Refused
+    /// for the reason in [`ModelUse::no_change`].
+    UseEvysModel,
+    /// List the models of the server at `address`: [`ModelUse::listed`].
+    ListModels {
+        address: String,
+    },
+    /// Check a pair, and use it in EVY and both agents when it works: [`ModelUse::change`]. Refused for
+    /// the reason in [`ModelUse::no_pair_change`].
+    ChangeModel(ModelPair),
+    /// End the install that [`HostSnapshot::installing`] tells of. EVY does not start it again until I say
+    /// so. Ignored when there is none.
+    StopInstall,
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
@@ -615,9 +629,14 @@ pub struct HostSnapshot {
     /// Available even when this host cannot dispatch scheduled work.
     pub host_rank: Option<HostRankSample>,
     pub schedule_rank: ScheduleRank,
+    /// The agent I chose.
     pub selected_runtime: RuntimeKind,
+    /// The agent EVY uses instead, while mine does not work.
+    pub standing_in: Option<StandIn>,
     pub runtime: RuntimeStatus,
     pub model: ModelStatus,
+    /// Which model the agents use, next to EVY's.
+    pub model_use: ModelUse,
     pub peers: Vec<PeerStatus>,
     /// origin host ID → last contiguous seq held locally.
     pub cursors: BTreeMap<String, u64>,
@@ -627,6 +646,9 @@ pub struct HostSnapshot {
     pub active_turn: Option<ActiveTurn>,
     /// The parts EVY needs now, in the order of `config/parts.json`.
     pub parts: Vec<PartStatus>,
+    /// What an installer does while an agent is made ready, e.g. "installing Hermes: checking it".
+    /// [`Command::StopInstall`] ends it.
+    pub installing: Option<String>,
     /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
     /// Why [`Command::SwitchRuntime`] is refused now, in the words I read. `None`: it is not.
@@ -674,14 +696,17 @@ impl HostSnapshot {
             host_rank: None,
             schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
+            standing_in: None,
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),
+            model_use: ModelUse::default(),
             peers: Vec::new(),
             cursors: BTreeMap::new(),
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
             parts: Vec::new(),
+            installing: None,
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             no_switch: Some(REPAIR_TEXT.no_switch.getting_ready.clone()),
             waiting: Vec::new(),
@@ -771,82 +796,6 @@ pub enum RuntimeState {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ModelStatus {
-    /// e.g. `http://127.0.0.1:11434`.
-    pub endpoint: String,
-    pub state: ModelState,
-    /// True when this host started `ollama serve` itself (EVY stops it only to update it).
-    pub managed: bool,
-    /// From `/api/version`.
-    pub version: Option<String>,
-    /// e.g. `qwen3.5:9b-mlx`.
-    pub model: String,
-    /// Whether the model is loaded (from `/api/ps`).
-    pub loaded: bool,
-    /// Runner reported by `/api/ps`, e.g. `mlx`.
-    pub runner: Option<String>,
-    /// Served context length reported by `/api/ps`.
-    pub context_length: Option<u64>,
-    /// The origin is the Ollama on this machine that EVY manages. Only there does EVY read what
-    /// I ask for in each message; my words never go anywhere else for that.
-    pub local: bool,
-}
-
-impl ModelStatus {
-    pub fn new(origin: &OllamaOrigin, model: impl Into<String>) -> Self {
-        ModelStatus {
-            endpoint: origin.base(),
-            local: origin.management() == OllamaManagement::Local,
-            state: ModelState::Checking,
-            managed: false,
-            version: None,
-            model: model.into(),
-            loaded: false,
-            runner: None,
-            context_length: None,
-        }
-    }
-
-    pub fn for_settings(settings: &Settings) -> Self {
-        let model = settings.model();
-        ModelStatus::new(model.ollama(), model.id())
-    }
-}
-
-impl Default for ModelStatus {
-    fn default() -> Self {
-        ModelStatus::for_settings(&Settings::defaults())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
-#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
-pub enum ModelState {
-    #[default]
-    Checking,
-    /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
-    /// now, e.g. "downloading".
-    Installing {
-        step: String,
-    },
-    /// Its program is updated: nothing answers until that is done.
-    Updating {
-        step: String,
-    },
-    /// Spawned `ollama serve`, waiting for `/api/version`.
-    Starting,
-    /// `POST /api/pull` in progress (`status` is Ollama's own status text).
-    Pulling {
-        status: String,
-        completed: Option<u64>,
-        total: Option<u64>,
-    },
-    Ready,
-    /// e.g. `Ollama at <address> is unavailable: …`. The app still opens.
-    Failed(String),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PeerStatus {
     /// Peer host ID (Iroh public key, hex).
@@ -905,6 +854,8 @@ pub enum PeerPathKind {
 pub struct SwitchStatus {
     pub from: RuntimeKind,
     pub to: RuntimeKind,
+    /// EVY switches by itself, and the agent I chose stays my choice.
+    pub keeps_choice: bool,
     pub step: SwitchStep,
     pub started_at_ms: i64,
     /// Set once a failed switch has ended, rollback included; `None` while it runs (also during

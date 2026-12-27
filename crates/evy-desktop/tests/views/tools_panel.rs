@@ -1,6 +1,7 @@
 //! The Tools panel: what each tool's row says and offers, and what its buttons send.
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::settings::{AppAction, desktop};
 use evy_host::api::{Command, HostSnapshot};
 use evy_host::fresh::now_ms;
@@ -32,6 +33,7 @@ fn pi() -> ToolView {
         latest: Some("1.8.0".into()),
         checked_at_ms: None,
         update: UpdateState::UpToDate,
+        waits_for: None,
         activity: ToolActivity::Idle,
         failure: None,
         actions: Vec::new(),
@@ -152,9 +154,21 @@ fn each_state_has_its_status_and_exactly_its_buttons(cx: &mut TestAppContext) {
         update: UpdateState::Unknown,
         ..pi()
     };
+    let mine = ToolView {
+        update: UpdateState::Mine,
+        ..pi()
+    };
     let cases: Vec<(ToolView, Option<&str>, &[&str])> = vec![
         (pi(), Some("Up to date"), &[]),
         (outdated(), Some("Update available: 1.9.0"), &["update"]),
+        (
+            ToolView {
+                waits_for: Some(RuntimeKind::Pi),
+                ..outdated()
+            },
+            Some("Update available: 1.9.0. It waits until EVY uses Pi."),
+            &["update"],
+        ),
         (
             not_by_evy,
             Some("Update available: 1.9.0. EVY cannot update /opt/pi."),
@@ -163,6 +177,11 @@ fn each_state_has_its_status_and_exactly_its_buttons(cx: &mut TestAppContext) {
         (
             unknown,
             Some("EVY does not know yet if there is a newer version"),
+            &[],
+        ),
+        (
+            mine,
+            Some("I update this one myself: EVY did not install it."),
             &[],
         ),
         (missing(), None, &["install"]),

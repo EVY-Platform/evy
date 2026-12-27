@@ -5,7 +5,7 @@ use evy_contracts::OLLAMA;
 use serde::Deserialize;
 
 /// `qwen3.5` and `qwen3.5:latest` name the same model; tags compare exactly otherwise.
-pub(super) fn same_model(a: &str, b: &str) -> bool {
+pub(crate) fn same_model(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> String {
         let last = s.rsplit('/').next().unwrap_or(s);
         if last.contains(':') {
@@ -22,6 +22,12 @@ pub(super) struct VersionResponse {
     pub(super) version: String,
 }
 
+/// What Ollama says when it refuses.
+#[derive(Deserialize)]
+pub(super) struct Refusal {
+    pub(super) error: String,
+}
+
 /// `GET /api/tags`. Also read by local intent extraction to find its own model.
 #[derive(Deserialize, Default)]
 pub(crate) struct TagsResponse {
@@ -35,7 +41,6 @@ pub(crate) struct TagModel {
     name: String,
     #[serde(default)]
     model: String,
-    #[cfg(feature = "test-support")]
     #[serde(default)]
     pub(crate) digest: Option<String>,
     #[serde(default)]
@@ -49,6 +54,10 @@ pub(super) struct TagDetails {
 }
 
 impl TagsResponse {
+    pub(super) fn names(self) -> Vec<String> {
+        self.models.into_iter().map(|model| model.name).collect()
+    }
+
     pub(crate) fn find(&self, model: &str) -> Option<&TagModel> {
         self.models
             .iter()
@@ -69,6 +78,8 @@ struct PsModel {
     #[serde(default)]
     model: String,
     #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
     context_length: Option<u64>,
     #[serde(default)]
     runner: Option<String>,
@@ -82,15 +93,34 @@ pub(super) struct PsStatus {
 }
 
 impl PsResponse {
-    pub(super) fn status_of(&self, model: &str) -> PsStatus {
-        self.models
-            .iter()
-            .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
+    /// Ollama loads two models of one digest once, and lists it under the name it was first called by.
+    pub(super) fn status_of(&self, model: &str, digest: Option<&str>) -> PsStatus {
+        let named = |m: &&PsModel| same_model(&m.name, model) || same_model(&m.model, model);
+        let same = |m: &&PsModel| digest.is_some() && m.digest.as_deref() == digest;
+        (self.models.iter().find(named))
+            .or_else(|| self.models.iter().find(same))
             .map_or_default(|m| PsStatus {
                 loaded: true,
                 runner: m.runner.clone(),
                 context_length: m.context_length,
             })
+    }
+}
+
+/// `POST /api/show`: only what a model's own settings are, one `name value` a line.
+#[derive(Deserialize)]
+pub(super) struct ShowResponse {
+    #[serde(default)]
+    parameters: String,
+}
+
+impl ShowResponse {
+    /// The context the model is loaded with when a call asks for none.
+    pub(super) fn context(&self) -> Option<u64> {
+        self.parameters.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("num_ctx")).then(|| words.next()?.parse().ok())?
+        })
     }
 }
 

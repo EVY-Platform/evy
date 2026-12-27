@@ -2,17 +2,23 @@
 //! and removes them around what it does otherwise.
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
-use evy_host::api::ModelState;
+use evy_host::api::model::ModelState;
 use evy_host::config::Settings;
-use evy_host::deps::fake::{FakeFailure, FakeTool};
+use evy_host::deps::fake::{FakeFailure, FakeSettled, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
+pub(super) use self::pair::elsewhere;
 use super::start::store_file;
 use super::waiting::message;
 use super::*;
 
-const OLD: &str = "1.0.0";
+#[path = "tools/model.rs"]
+mod model;
+#[path = "tools/pair.rs"]
+mod pair;
+
+pub(super) const OLD: &str = "1.0.0";
 pub(super) const NEW: &str = "2.0.0";
 
 /// Both runtimes, a model server and every tool, each of the latest version unless a test says so.
@@ -49,12 +55,16 @@ impl Computer {
     }
 
     pub(super) fn tool(&self, name: &str) -> &FakeTool {
+        self.shared(name)
+    }
+
+    fn shared(&self, name: &str) -> &Arc<FakeTool> {
         let at = |tool: &&Arc<FakeTool>| tool.program().is_some_and(|p| p.tool == name);
         self.tools.iter().find(at).unwrap()
     }
 
     /// Hermes, which the computer runs only once I switch to it.
-    fn hermes(&self) -> &FakeTool {
+    pub(super) fn hermes(&self) -> &FakeTool {
         &self.tools[4]
     }
 
@@ -72,15 +82,22 @@ impl Computer {
 
     /// [`Self::start_with`], where a part does not work.
     pub(super) async fn start_broken(&self, opts: Opts) -> Host {
+        let mut host = self.start_unseen(opts);
+        host.wait_tool("node", |node| node.program.is_some()).await;
+        host
+    }
+
+    /// [`Self::start_broken`], before EVY looked at any tool.
+    pub(super) fn start_unseen(&self, opts: Opts) -> Host {
         let dir = self.host.dir.parent().unwrap();
+        self.host.fakes.pi.run_tools(&self.tools[1..4]);
+        self.host.fakes.hermes.run_tools(&self.tools[4..5]);
         let opts = Opts {
             model: self.model.clone(),
             tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
             ..opts
         };
-        let mut host = Host::start(&self.host.dir, &self.host.fakes, opts);
-        host.wait_tool("node", |node| node.program.is_some()).await;
-        host
+        Host::start(&self.host.dir, &self.host.fakes, opts)
     }
 }
 
@@ -90,7 +107,11 @@ fn view(snap: &HostSnapshot, name: &str) -> ToolView {
 }
 
 impl Host {
-    async fn wait_tool(&mut self, name: &str, pred: impl Fn(&ToolView) -> bool) -> ToolView {
+    pub(super) async fn wait_tool(
+        &mut self,
+        name: &str,
+        pred: impl Fn(&ToolView) -> bool,
+    ) -> ToolView {
         let waited = |s: &HostSnapshot| s.tools.iter().any(|t| t.tool == name && pred(t));
         view(&self.wait_snap(name, waited).await, name)
     }
@@ -197,7 +218,6 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
         let (stops, pi) = (stops.clone(), fakes.pi.clone());
         adapter.on_update(move || {
             *stops.lock().unwrap() = Some((pi.stops(), pi.starts()));
-            pi.run_version(NEW);
         });
     }
     let gate = adapter.hold_updates();
@@ -289,44 +309,6 @@ async fn a_failed_update_is_shown_and_only_i_have_it_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_closed_password_prompt_is_not_shown_again_until_i_ask() {
-    let computer = Computer::new();
-    let node = computer.tool("node");
-    node.publish(NEW);
-    node.fail_updates(Some(FakeFailure::Closed));
-    let mut host = computer.start().await;
-    host.first_check();
-    host.failed("node").await;
-    host.wait_ready(RuntimeKind::Pi).await;
-    let snap = host.checked(Host::next_check).await;
-    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
-    assert_eq!(node.updates(), 1);
-    host.change_tool("node", ToolAction::Update);
-    waits::until("the prompt", TIMING.timeout(), || node.updates() == 2).await;
-    host.failed("node").await;
-    host.wait_ready(RuntimeKind::Pi).await;
-    host.shutdown().await;
-
-    // Nor when EVY starts again. The button of its message asks for it too.
-    let mut host = computer.start().await;
-    let snap = host.checked(Host::first_check).await;
-    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
-    assert_eq!(node.updates(), 2);
-    let message = &snap.messages[0];
-    assert_eq!(message.subject, "update:node");
-    node.fail_updates(None);
-    host.send(Command::AnswerMessage {
-        message: message.id.clone(),
-        revision: message.revision,
-        choice: "ask_again".to_owned(),
-    });
-    host.updated("node").await;
-    assert_eq!(node.updates(), 3);
-    host.wait_ready(RuntimeKind::Pi).await;
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     let official = [ModelStep::Pause, ModelStep::EndServers, ModelStep::Resume];
     for (way, before) in [
@@ -336,6 +318,7 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     ] {
         let computer = Computer::new();
         let ollama = computer.tool("ollama");
+        ollama.put(OLD, Source::InstalledByEvy);
         ollama.publish(NEW);
         ollama.updated_by(way.clone());
         let ended = Arc::new(Mutex::new(Vec::new()));
@@ -369,11 +352,34 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     }
 }
 
+/// An update would end its servers, which are mine.
+#[tokio::test]
+async fn a_found_ollama_is_not_updated_or_stopped_by_evy_or_from_the_tools_panel() {
+    let computer = Computer::new();
+    let ollama = computer.tool("ollama");
+    ollama.publish(NEW);
+    ollama.updated_by(UpdateWay::Homebrew(Servers::EndAfter));
+    let mut host = computer.start().await;
+    let snap = host.checked(Host::first_check).await;
+    let found = view(&snap, "ollama");
+    assert_eq!(found.version.as_deref(), Some(OLD));
+    assert_eq!(
+        (found.update, found.actions),
+        (UpdateState::Mine, Vec::new())
+    );
+    // Not offered, and refused if it is asked for all the same.
+    host.change_tool("ollama", ToolAction::Update);
+    host.checked(Host::next_check).await;
+    assert_eq!((ollama.updates(), computer.model.steps()), (0, Vec::new()));
+    assert_eq!(host.snap().blocked, None);
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_a_tool_needs_is_updated_before_it() {
     let computer = Computer::new();
     let order = Arc::new(Mutex::new(Vec::new()));
-    for name in ["pi-acp", "pi", "hermes", "node"] {
+    for name in ["pi-acp", "pi", "node"] {
         let tool = computer.tool(name);
         tool.publish(NEW);
         let order = order.clone();
@@ -383,8 +389,8 @@ async fn what_a_tool_needs_is_updated_before_it() {
     host.first_check();
     host.updated("pi-acp").await;
     host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(*order.lock().unwrap(), ["node", "hermes", "pi", "pi-acp"]);
-    // Pi runs on while Hermes is updated.
+    assert_eq!(*order.lock().unwrap(), ["node", "pi", "pi-acp"]);
+    // As EVY started, and once after each: the next waits until the last one is judged.
     assert_eq!(computer.host.fakes.pi.starts(), 4);
     host.shutdown().await;
 }
@@ -547,3 +553,6 @@ async fn what_the_preparation_of_a_switch_installs_is_shown() {
         host.shutdown().await;
     }
 }
+
+#[path = "tools/pending.rs"]
+pub(super) mod pending;

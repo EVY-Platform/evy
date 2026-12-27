@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 use super::*;
 use crate::config::Environment;
 use crate::config::defaults::EnvTarget;
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::environment::name;
 use crate::config::timing::millis;
 use crate::deps::environment::HostEnvironment;
 use crate::disk::write_atomic_executable;
 use crate::engine::intent::steer::SteerAbout;
 use crate::engine::scripts::{SteerScript, Unanswered};
+use crate::runtime::profiles;
 
 /// `config/fixtures/host/intent.json`.
 #[derive(Deserialize)]
@@ -53,15 +53,14 @@ struct FakeSettings {
     bind: String,
     /// `{addr}` is the bound address.
     endpoint: String,
-    /// The same address as an agent origin EVY does not manage (`EVY_OLLAMA_URL` over
-    /// https), as a remote one is.
-    remote_endpoint: String,
     version: String,
     requires: String,
     /// A least version no Ollama has yet.
     newer_requires: String,
     digest: String,
     agent_model: String,
+    /// An address that is not this computer's.
+    elsewhere: String,
     /// A `/api/chat` reply whose `message.content` each test fills.
     envelope: Value,
     #[serde(rename = "timeout_ms", deserialize_with = "millis")]
@@ -158,7 +157,7 @@ async fn version(State(f): State<Arc<Fake>>) -> Response {
 
 async fn tags(State(f): State<Arc<Fake>>) -> Response {
     f.hits.fetch_add(1, Ordering::SeqCst);
-    let model = FX.fake.agent_model.clone();
+    let model = called();
     let models: Vec<Value> = (f.installed.then_some(model).into_iter())
         .map(|m| json!({ "name": m, "model": m, "digest": FX.fake.digest }))
         .collect();
@@ -192,6 +191,11 @@ async fn serve(fake: Arc<Fake>) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
+}
+
+/// EVY's copy of the model of the settings.
+fn called() -> String {
+    format!("evy-{}", FX.fake.agent_model)
 }
 
 fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
@@ -252,11 +256,14 @@ async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
         panic!("one call: {chats:?}");
     };
     let contract = &*PAGE_SUBJECT;
-    assert_eq!(body["model"], FX.fake.agent_model.as_str());
+    assert_eq!(body["model"], called());
     assert_eq!(body["format"], contract.schema);
     assert_eq!(body["stream"], json!(false));
     assert!(body.get("tools").is_none());
-    assert_eq!(body["options"], json!(contract.options));
+    assert_eq!(
+        body["options"]["num_predict"],
+        json!(contract.options.num_predict)
+    );
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["content"], contract.system.join("\n"));
@@ -302,21 +309,6 @@ async fn page_subject_is_bounded_in_size_and_time() {
 }
 
 #[tokio::test]
-async fn page_subject_a_remote_origin_receives_nothing() {
-    let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
-    let endpoint = serve(fake.clone()).await;
-    let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
-    let settings = settings(&endpoint, None);
-    let extractor = OllamaAnswers::with(remote, settings.model().id(), settings.model().timing());
-    let extractor = ModelReader::with(extractor, &settings, no_claude(&settings));
-    assert_eq!(
-        extractor.name_page(&page()).await,
-        Err(Failure::NotLoopback)
-    );
-    assert_eq!(fake.hits(), 0);
-}
-
-#[tokio::test]
 async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     let reply = FX.replies.valid.to_string();
     let fake = Fake::new(Reply::Content(reply.clone()));
@@ -327,13 +319,12 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     let [body] = chats.as_slice() else {
         panic!("one call: {chats:?}");
     };
-    assert_eq!(settings.model().id(), FX.fake.agent_model);
+    assert_eq!(settings.model().id(), called());
     assert_eq!(body["model"], json!(settings.model().id()));
     assert_eq!(body["stream"], json!(false));
     assert_eq!(body["think"], json!(INTENT.think));
     assert_eq!(body["format"], INTENT.schema);
     assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
-    assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
     for absent in ["tools", "keep_alive", "context"] {
         assert!(body.get(absent).is_none(), "{absent}");
     }
@@ -360,6 +351,43 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     );
     assert!(!sections[1].contains(&FX.input.text));
     assert_eq!(sections[2], INTENT.user.no_selections);
+}
+
+/// Whatever loads the model first loads it at the size the agents plan for.
+#[tokio::test]
+async fn every_call_asks_for_the_configured_context() {
+    let fake = Fake::new(says_now());
+    let settings = settings(&serve(fake.clone()).await, None);
+    let extractor = reader(&settings);
+    // The scripted word answers only the last of them. Each was sent all the same.
+    assert!(extractor.run(&FX.input.text).await.is_err());
+    assert!(extractor.name_page(&page()).await.is_err());
+    let read = extractor.read(steer_question()).await;
+    assert_eq!(read, Ok(SteerAbout::Now).into());
+    let asked: Vec<Value> = (fake.chats.lock().unwrap().iter())
+        .map(|body| body["options"]["num_ctx"].clone())
+        .collect();
+    assert_eq!(asked, vec![json!(settings.model().ollama_context()); 3]);
+}
+
+#[tokio::test]
+async fn evys_calls_and_a_new_profile_name_the_copy() {
+    let fake = Fake::new(says_now());
+    let settings = settings(&serve(fake.clone()).await, None);
+    let read = reader(&settings).read(steer_question()).await;
+    assert_eq!(read, Ok(SteerAbout::Now).into());
+    assert_eq!(fake.chats.lock().unwrap()[0]["model"], called());
+    let pi = profiles::pi_settings(settings.model());
+    assert_eq!(pi["defaultModel"], called());
+    let hermes = profiles::hermes_config(settings.model());
+    assert_eq!(hermes["model"]["default"], called());
+
+    // Nothing is made on another computer: the name there is called as it is.
+    let env = Environment::empty()
+        .with(name(EnvTarget::OllamaUrl), &FX.fake.elsewhere)
+        .with(name(EnvTarget::Model), &FX.fake.agent_model);
+    let elsewhere = Settings::resolve(&env).unwrap();
+    assert_eq!(elsewhere.model().id(), FX.fake.agent_model);
 }
 
 #[tokio::test]
@@ -419,34 +447,46 @@ async fn intent_http_errors_give_nothing() {
 #[tokio::test]
 async fn intent_a_reply_that_filled_the_context_gives_nothing() {
     let mut body = envelope(&FX.replies.valid.to_string());
-    body["prompt_eval_count"] = json!(INTENT.options.num_ctx);
+    body["prompt_eval_count"] = json!(Settings::defaults().model().ollama_context());
     let (result, _) = extract_with(Reply::Body(body)).await;
     assert_eq!(result, Err(Failure::Truncated));
 }
 
+/// What the model on another computer is asked is what the one here would be.
 #[tokio::test]
-async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
-    let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let remote = fill(&FX.fake.remote_endpoint, &[("addr", &addr)]);
-    let settings = settings(&remote, None);
-    assert_eq!(
-        settings.model().ollama().management(),
-        OllamaManagement::External
-    );
-    let extractor = reader(&settings);
-    assert_eq!(
-        extractor.run(&FX.input.text).await,
-        Err(Failure::NotLoopback)
-    );
-    assert_eq!(
-        OllamaAnswers::new(&settings).probe().await.failure,
-        Some(Failure::NotLoopback)
-    );
-    assert!(
-        futures::FutureExt::now_or_never(listener.accept()).is_none(),
-        "nothing connected to the agent's origin"
-    );
+async fn a_remote_pair_reads_my_requests_and_names_pages() {
+    let ask = async |remote: bool, reply: Reply| {
+        let fake = Fake::new(reply);
+        let endpoint = serve(fake.clone()).await;
+        let settings = settings(&endpoint, None);
+        let origin = if remote {
+            crate::config::endpoints::OllamaOrigin::external_for_tests(
+                url::Url::parse(&endpoint).unwrap(),
+            )
+        } else {
+            settings.model().ollama().clone()
+        };
+        let model = settings.model();
+        let local = OllamaAnswers::with(
+            origin.base(),
+            (model.id(), model.ollama_context()),
+            model.timing(),
+        );
+        let extractor = ModelReader::with(local, &settings, no_claude(&settings));
+        (extractor, fake)
+    };
+    let mut asked = Vec::new();
+    for remote in [false, true] {
+        let (reader, request) = ask(remote, Reply::Content(FX.replies.valid.to_string())).await;
+        reader.run(&FX.input.text).await.unwrap();
+        let (namer, name) = ask(remote, Reply::Content(FX.page.replies.valid.clone())).await;
+        namer.name_page(&page()).await.unwrap();
+        let (steerer, steer) = ask(remote, says_now()).await;
+        let read = steerer.read(steer_question()).await;
+        assert_eq!(read, Ok(SteerAbout::Now).into());
+        asked.push([request, name, steer].map(|fake| fake.chats.lock().unwrap().clone()));
+    }
+    assert_eq!(asked[0], asked[1]);
 }
 
 /// My text is counted as I wrote it, and the request with its prompt, schema and escapes. The same
@@ -602,12 +642,11 @@ async fn steer_reading_is_one_fresh_tool_free_call_with_both_messages() {
         let [body] = chats.as_slice() else {
             panic!("one call: {chats:?}");
         };
-        assert_eq!(body["model"], FX.fake.agent_model.as_str());
+        assert_eq!(body["model"], called());
         assert_eq!(body["format"], STEER.schema);
         assert_eq!(body["stream"], json!(false));
         assert_eq!(body["think"], json!(STEER.think));
         assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
-        assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
         for absent in ["tools", "keep_alive", "context"] {
             assert!(body.get(absent).is_none(), "{absent}");
         }
@@ -633,7 +672,7 @@ async fn steer_an_invalid_reply_or_a_failed_call_is_unsure() {
     let (reading, _) = steer_with(Reply::Status(StatusCode::NOT_FOUND), &question, None).await;
     assert_eq!(reading, unsure(Failure::MissingWeights));
     let mut body = envelope(&STEER_FX.replies.valid[&SteerAbout::Now]);
-    body["prompt_eval_count"] = json!(STEER.options.num_ctx);
+    body["prompt_eval_count"] = json!(Settings::defaults().model().ollama_context());
     let (reading, _) = steer_with(Reply::Body(body), &question, None).await;
     assert_eq!(reading, unsure(Failure::Truncated));
 }
@@ -678,24 +717,6 @@ async fn steer_an_oversized_message_is_unsure_and_never_sent() {
         assert_eq!(reading, unsure(Failure::OversizedRequest));
         assert_eq!(fake.hits(), 0);
     }
-}
-
-#[tokio::test]
-async fn steer_a_remote_origin_receives_nothing() {
-    let fake = Fake::new(says_now());
-    let endpoint = serve(fake.clone()).await;
-    let settings = settings(&endpoint, None);
-    let extractor = OllamaAnswers::with(
-        OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap()),
-        settings.model().id(),
-        settings.model().timing(),
-    );
-    let extractor = ModelReader::with(extractor, &settings, no_claude(&settings));
-    assert_eq!(
-        extractor.read(steer_question()).await,
-        unsure(Failure::NotLoopback)
-    );
-    assert_eq!(fake.hits(), 0);
 }
 
 #[tokio::test]

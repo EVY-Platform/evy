@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartId};
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
@@ -63,6 +64,8 @@ use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_
 use support::integrity;
 use support::live::APPROVAL_TEXT;
 
+#[path = "engine/agents.rs"]
+mod agents;
 #[path = "engine/approval_decisions.rs"]
 mod approval_decisions;
 #[path = "engine/approval_models.rs"]
@@ -126,7 +129,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    model_change: ModelChange,
+    model_change: settings::ModelChange,
     /// Recent non-chunk events shown when a wait times out.
     diagnostic_events: usize,
     chunk_delays: ChunkDelays,
@@ -140,7 +143,6 @@ struct Fixture {
     remote_turn: RemoteTurn,
     schedule: ScheduleData,
     scheduling: Scheduling,
-    short_context_tokens: u64,
     invalid_peer_ids: InvalidPeerIds,
     tool_request_id: u64,
     tools: Tools,
@@ -237,14 +239,6 @@ struct ShortApprovals {
 struct IntentCase {
     text: String,
     candidates: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelChange {
-    /// The documented model override.
-    variable: String,
-    model: String,
 }
 
 /// Fake-agent chunk delays (ms) for turns that must still be streaming at some point.
@@ -572,7 +566,7 @@ impl Default for Opts {
             name: FX.hosts.a.as_str(),
             runtime: None,
             sync: SyncConfig::disabled(),
-            hooks: EngineHooks::default(),
+            hooks: agents::one_agent(),
             model: Arc::new(NoopModelManager::new()),
             tools: None,
             checks: None,
@@ -1027,20 +1021,6 @@ fn remote_turn(
 
 fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
     turns.iter().map(|t| t.turn_id.clone()).collect()
-}
-
-fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
-    let outcome = host
-        .store
-        .insert_remote(&Record {
-            id: turn.id.clone(),
-            origin: origin.to_owned(),
-            seq: FX.remote_turn.seq,
-            kind: RecordKind::Turn,
-            body: serde_json::to_value(turn).unwrap(),
-        })
-        .unwrap();
-    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
 }
 
 fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {

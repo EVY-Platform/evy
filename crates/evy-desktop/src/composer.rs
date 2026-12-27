@@ -1,6 +1,8 @@
 //! The box where I type and the empty chat above it. The start view and the chat both draw them, so
-//! the window looks the same before and after EVY has started.
+//! the window looks the same before and after EVY has started, except that only an EVY that has
+//! started says where its model is.
 
+use evy_host::api::model::ModelStatus;
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -15,6 +17,7 @@ use gpui_kit::component::{
 };
 
 use crate::chrome::WindowChrome as _;
+use crate::panel::line;
 use crate::settings::DesktopSettings;
 
 pub(crate) fn content_max_width(settings: &DesktopSettings) -> Pixels {
@@ -118,7 +121,18 @@ pub(crate) fn frame<C: IntoIterator<Item = Button>>(
         )
 }
 
-pub(crate) fn empty_chat(settings: &DesktopSettings) -> impl IntoElement + use<> {
+/// `model`: the one that replies, once EVY said which.
+pub(crate) fn empty_chat(
+    settings: &DesktopSettings,
+    model: Option<&ModelStatus>,
+) -> impl IntoElement + use<> {
+    let replies = model.map(|model| {
+        if model.local {
+            "Replies come from a model running on this computer.".to_owned()
+        } else {
+            format!("Replies come from the model at {}.", model.endpoint)
+        }
+    });
     let t = &settings.theme;
     v_flex()
         .size_full()
@@ -135,11 +149,10 @@ pub(crate) fn empty_chat(settings: &DesktopSettings) -> impl IntoElement + use<>
                 .text_color(t.palette.foreground)
                 .child("Ask EVY anything."),
         )
-        .child(
+        .children(replies.map(|replies| {
             div()
                 .block_mouse_except_scroll()
                 .text_size(t.text.normal)
-                .text_color(t.palette.muted_foreground)
-                .child("Replies come from a model running on this computer."),
-        )
+                .child(line("empty-replies", &replies, t.palette.muted_foreground))
+        }))
 }

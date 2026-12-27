@@ -6,6 +6,7 @@
       "macos": "qwen3.5:9b-mlx",
       "linux": "qwen3.5:9b"
     },
+    "copy_prefix": "evy-",
     "reasoning_effort": "none"
   },
   "context": {
@@ -16,7 +17,6 @@
     "serve_args": [
       "serve"
     ],
-    "context_variable": "OLLAMA_CONTEXT_LENGTH",
     "host_variable": "OLLAMA_HOST"
   },
   "plain_question": {

@@ -29,11 +29,18 @@ use crate::engine::policy::table::{PERMISSIONS, Sensitivity};
 use crate::engine::policy::{Decision, Operation, assess, decide};
 use crate::model::claude::Claude;
 
+/// The settings with the model itself: only a running host makes the copy of it that EVY calls.
+fn without_copy(settings: &Settings) -> Settings {
+    let base = settings.model().clone().without_copy();
+    settings.clone().with_model(base)
+}
+
 /// The reader the host uses.
 fn reader(settings: &Settings) -> ModelReader {
+    let settings = without_copy(settings);
     let cwd = std::env::temp_dir();
-    let claude = Claude::new(settings, cwd, HostEnvironment::from_process());
-    ModelReader::new(settings, claude)
+    let claude = Claude::new(&settings, cwd, HostEnvironment::from_process());
+    ModelReader::new(&settings, claude)
 }
 
 pub fn versions() -> (String, String) {
@@ -115,7 +122,7 @@ pub async fn probe(settings: &Settings, layer: Layer) -> Option<Probe> {
     if settings.model().layers().is_claude(layer) {
         return None;
     }
-    Some(OllamaAnswers::new(settings).probe().await)
+    Some(OllamaAnswers::new(&without_copy(settings)).probe().await)
 }
 
 pub struct Extraction {

@@ -1,6 +1,8 @@
 //! What the manager does about an Ollama that does not answer: finds it, installs it, or waits.
 
+use anyhow::{anyhow, bail};
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
 use evy_contracts::os::Os;
 
 use evy_test_support::faults::{self, Write, WriteFault};
@@ -12,13 +14,12 @@ use crate::deps::elevate::Refused;
 use crate::deps::installs::Look;
 use crate::deps::installs::{InstallHolds, InstallLock, Installs};
 use crate::deps::manager::ToolManager;
-use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 use crate::disk::write_atomic_executable;
 
-fn store(dir: &Path) -> Store {
+pub(super) fn store(dir: &Path) -> Store {
     Store::open(&DataLayout::new(dir).db(), &defaults().engine().store).unwrap()
 }
 
@@ -44,6 +45,7 @@ fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettin
         holds,
         store: Arc::new(store(dir)),
         failures: Arc::default(),
+        owner: HostEnvironment::from_vars([]),
     }
 }
 
@@ -55,6 +57,7 @@ pub(super) fn manager(config: OllamaConfig, dir: &Path, named: Option<PathBuf>) 
         root: Some(dir.join("computer")),
         data: dir.join("data"),
         work: dir.join("work"),
+        kept: dir.join("kept"),
         named: named.map(|program| NamedProgram {
             variable: "EVY_OLLAMA".to_owned(),
             program,
@@ -123,21 +126,13 @@ fn closed() -> anyhow::Error {
     Refused::Closed.into()
 }
 
-fn retried_after(wait: Duration) -> InstallSettings {
-    InstallSettings {
-        retry_min: wait,
-        retry_max: wait,
-        ..*defaults().install()
-    }
-}
-
 async fn failure(m: &OllamaManager) -> String {
     let s = wait_for(m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     assert!(!s.managed);
-    let ModelState::Failed(message) = s.state else {
+    let ModelState::Failed(failure) = s.state else {
         unreachable!()
     };
-    message
+    failure.text()
 }
 
 #[tokio::test]
@@ -154,11 +149,16 @@ async fn a_missing_ollama_is_installed_and_becomes_ready() {
         let start = || {
             let tool = server_tool(Arc::new(computer.tool()), tmp.path(), defaults().install());
             let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
-            let states = record_states(&m);
             m.start(LogSink::discard());
-            (m, states)
+            m
         };
-        let (m, states) = start();
+        let m = start();
+        failure(&m).await;
+        assert_eq!(m.program(), Program::Missing);
+        let states = record_states(&m);
+        let (sink, told) = steps();
+        m.install_server(&sink).await.unwrap();
+        assert!(!told.lock().unwrap().is_empty(), "its steps are told");
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         assert_eq!(
             saved_source(tmp.path()),
@@ -172,10 +172,10 @@ async fn a_missing_ollama_is_installed_and_becomes_ready() {
         let installing = |s: &ModelState| matches!(s, ModelState::Installing { .. });
         assert!(states.iter().any(installing), "{states:?}");
         assert!(!states.contains(&ModelState::Starting), "{states:?}");
-        assert!(!states.iter().any(|s| matches!(s, ModelState::Failed(_))));
 
         // The next start finds its server, installs nothing and still knows whose it is.
-        let (m, states) = start();
+        let m = start();
+        let states = record_states(&m);
         wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         assert_eq!(saved_source(tmp.path()), Some(Source::InstalledByEvy));
         m.shutdown().await;
@@ -208,11 +208,16 @@ async fn a_host_that_waited_for_anothers_install_uses_its_server() {
     let tool = server_tool(provider.clone(), tmp.path(), defaults().install());
     let held = tool.lock.hold(&ProgressSink::discard()).await.unwrap();
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
-    m.start(LogSink::discard());
     let waits = |s: &ModelStatus| matches!(&s.state, ModelState::Installing { step } if step.contains("another EVY"));
-    wait_for(&m, "the wait for the other host", waits).await;
-    fake.up.store(true, Ordering::SeqCst);
-    drop(held);
+    let others = async {
+        wait_for(&m, "the wait for the other host", waits).await;
+        fake.up.store(true, Ordering::SeqCst);
+        drop(held);
+    };
+    let nobody = ProgressSink::discard();
+    let (installed, ()) = tokio::join!(m.install_server(&nobody), others);
+    installed.unwrap();
+    m.start(LogSink::discard());
     wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     m.shutdown().await;
     assert_eq!(provider.counts(), (0, 0));
@@ -233,49 +238,60 @@ async fn a_remote_address_installs_nothing() {
     assert_eq!(provider.counts(), (0, 0));
 }
 
-/// Starts a manager whose installs fail with `error`, and returns once it has looked for the server
-/// `polls` times: how often it installed, and what it says.
-async fn polled(error: fn() -> anyhow::Error, wait: Duration, polls: usize) -> (usize, String) {
+/// A manager without a server and without a program, whose installs fail with `error`.
+async fn without_a_program(
+    error: fn() -> anyhow::Error,
+    dir: &Path,
+) -> (OllamaManager, Arc<Fake>, Arc<NoProgram>) {
     let fake = Arc::new(Fake::default());
     let endpoint = serve(fake.clone()).await;
-    let tmp = tempfile::tempdir().unwrap();
     let provider = NoProgram::new(error);
-    let tool = server_tool(provider.clone(), tmp.path(), &retried_after(wait));
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
+    let tool = server_tool(provider.clone(), dir, defaults().install());
+    let m = OllamaManager::new(test_config(&endpoint, dir), tool);
     m.start(LogSink::discard());
-    waits::until("the polls", TIMING.timeout(), || {
-        fake.version_calls.lock().unwrap().len() >= polls
-    })
-    .await;
-    let message = failure(&m).await;
+    failure(&m).await;
+    (m, fake, provider)
+}
+
+#[tokio::test]
+async fn the_manager_installs_nothing_by_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (m, fake, provider) = without_a_program(stopped, tmp.path()).await;
+    let looks = || fake.version_calls.lock().unwrap().len();
+    waits::never("another look for a server", || looks() > 1).await;
+    // One that I start myself is found.
+    *fake.tags.lock().unwrap() = vec![model_name()];
+    *fake.ps.lock().unwrap() = no_models();
+    fake.up.store(true, Ordering::SeqCst);
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     m.shutdown().await;
-    let (looked, installs) = provider.counts();
-    assert!(looked + 1 >= polls, "a program I install myself is found");
-    (installs, message)
+    assert_eq!(provider.counts().1, 0);
 }
 
 #[tokio::test]
-async fn a_failed_install_is_not_retried_every_poll() {
-    let (installs, message) = polled(stopped, defaults().install().retry_min, 4).await;
-    assert_eq!(installs, 1);
-    assert_eq!(
-        message,
-        "Ollama could not be installed: the download stopped. EVY can try again in 1 minute."
-    );
-    // Once the wait is over, it is.
-    let (installs, _) = polled(stopped, FX.timing.poll_interval / 2, 4).await;
-    assert!(installs >= 3, "{installs}");
-}
-
-#[tokio::test]
-async fn a_closed_password_prompt_is_not_shown_again() {
-    let (installs, message) = polled(closed, FX.timing.poll_interval / 2, 4).await;
-    assert_eq!(installs, 1);
-    assert_eq!(
-        message,
-        "Ollama could not be installed: the password prompt was closed. EVY does not try again \
-         until I say so."
-    );
+async fn a_failed_install_says_why_and_is_not_begun_again_at_once() {
+    let nobody = ProgressSink::discard();
+    let next = "EVY can try again in 1 minute.";
+    let by_me = "EVY does not try again until I say so.";
+    let refused = Some(HoldReason::ClosedPrompt);
+    let cases: [(fn() -> anyhow::Error, _, _, _); 2] = [
+        (stopped, "the download stopped", next, None),
+        (closed, "the password prompt was closed", by_me, refused),
+    ];
+    for (error, why, next, held) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let (m, _, provider) = without_a_program(error, tmp.path()).await;
+        // The second one ends at the hold of the first.
+        for _ in 0..2 {
+            let failed = m.install_server(&nobody).await.unwrap_err();
+            let message = format!("Ollama could not be installed: {why}. {next}");
+            assert_eq!(failed.message, message);
+            assert_eq!(failed.held, held);
+        }
+        failure(&m).await;
+        m.shutdown().await;
+        assert_eq!(provider.counts().1, 1);
+    }
 }
 
 /// The install worked, and its server does not answer in time: the program is EVY's, and is started
@@ -321,6 +337,12 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
     let tool = server_tool(provider, tmp.path(), defaults().install());
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     m.start(LogSink::discard());
+    failure(&m).await;
+    let nobody = ProgressSink::discard();
+    m.install_server(&nobody).await.unwrap_err();
+    failure(&m).await;
+    assert_eq!(m.program(), Program::Found);
+    m.start_server(&nobody).await.unwrap();
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     assert!(s.managed, "this host started it");
     assert_eq!(saved_source(tmp.path()), Some(Source::InstalledByEvy));
@@ -344,7 +366,9 @@ async fn a_server_whose_program_cannot_be_saved_is_a_failure_of_the_store() {
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     let (failures, mut told) = mpsc::unbounded_channel();
     m.report_to(failures);
-    m.start(LogSink::discard());
+    m.install_server(&ProgressSink::discard())
+        .await
+        .unwrap_err();
     let failure = tokio::time::timeout(TIMING.timeout(), told.recv()).await;
     let failure = failure.expect("no failure in time").unwrap();
     assert_eq!(failure.part, StartPart::ChatStore);
@@ -362,11 +386,14 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
     config.install_home = Some(home.clone());
     let store = Store::open(&config.layout().db(), &config.settings.engine().store).unwrap();
     let owner = HostEnvironment::from_vars([]);
-    let mut m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
-    assert_eq!(m.tool.installs.look(&[]).await.unwrap(), Look::Missing);
+    let m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
+    assert_eq!(
+        m.bound().tool.installs.look(&[]).await.unwrap(),
+        Look::Missing
+    );
     let program = home.join("usr/local/bin/ollama");
     write_atomic_executable(&program, b"").unwrap();
-    let Look::Found(found) = m.tool.installs.look(&[]).await.unwrap() else {
+    let Look::Found(found) = m.bound().tool.installs.look(&[]).await.unwrap() else {
         panic!("not found");
     };
     assert_eq!(found.program, program);
@@ -374,7 +401,7 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
     // The tools of the same host have it too, unless its server is elsewhere.
     let registry = deps::registry().unwrap();
     let remote = test_config(&FX.fake_ollama.external_endpoint, tmp.path());
-    for (ollama, there) in [(&m.config, true), (&remote, false)] {
+    for (ollama, there) in [(&m.bound().config, true), (&remote, false)] {
         let values = ollama.local_install_values();
         let tools = ToolManager::for_host(registry, &config, &owner, values.as_deref()).unwrap();
         let looked = tools.look().await.unwrap();

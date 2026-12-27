@@ -4,6 +4,20 @@ use evy_host::api::ToolView;
 
 use super::*;
 
+pub(super) fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
+    let outcome = host
+        .store
+        .insert_remote(&Record {
+            id: turn.id.clone(),
+            origin: origin.to_owned(),
+            seq: FX.remote_turn.seq,
+            kind: RecordKind::Turn,
+            body: serde_json::to_value(turn).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
+}
+
 /// The chat list is served from the moment the engine starts: while startup is held inside the
 /// runtime's prepare, the saved chats of an earlier run on the same data dir are listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

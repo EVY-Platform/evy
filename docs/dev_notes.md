@@ -6,10 +6,10 @@ How EVY works under the hood, and how its checks run. [README](../../README.md) 
 
 EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program on your `PATH` and in the usual places, and starts the first one it finds. If you set `EVY_OLLAMA`, EVY uses that program and no other, and says so when it is not there. Only when there is none does EVY install it, the way Ollama's makers do:
 
-- **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size and address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
-- **Linux:** EVY runs [one script](../config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size and address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
+- **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
+- **Linux:** EVY runs [one script](../config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
 
-EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY says so in a chat and asks again only when you press **Ask again**, also after you quit it. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
+EVY never sees the password. If an install fails, a message in a chat says why, with **Try again**. If you close the password prompt, EVY says so in a chat and asks again only when you press **Ask me again**, also after you quit it. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
 
 ## How EVY runs Pi and Hermes
 
@@ -20,7 +20,7 @@ EVY runs Pi and Hermes as ordinary programs on this computer. It looks for each 
 | Node.js, for Pi and browser support | `~/.local/share/pi-node/current/bin`, Homebrew, `/usr/local/bin`. It takes 22.19.0 or newer, with `npm` beside it | The newest long-term release from `nodejs.org`, checked against the sums published beside it, in `~/.local/share/pi-node` |
 | Pi | `~/.pi/agent/bin`, `~/.local/bin`, Homebrew, `/usr/local/bin` | `https://pi.dev/install.sh`, in `~/.pi/agent` with a link in `~/.local/bin` |
 | `pi-acp`, through which EVY speaks to Pi | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
-| Hermes | `~/.local/bin`, `~/.hermes/hermes-agent/.hermes/bin`, Homebrew, `/usr/local/bin` | `https://hermes-agent.nousresearch.com/install.sh`, in `~/.hermes/hermes-agent` with its commands in `~/.local/bin`. It needs Git, takes about five minutes, downloads about 860 MB and uses about 3 GB |
+| Hermes | `~/.local/bin`, `~/.hermes/hermes-agent/.hermes/bin`, Homebrew, `/usr/local/bin` | `https://hermes-agent.nousresearch.com/install.sh`, in `~/.hermes/hermes-agent` with its commands in `~/.local/bin`. It needs Git, takes about 10 minutes and its dependencies up to 4 more, downloads about 860 MB and uses about 3 GB |
 | `chrome-devtools-mcp`, for [the browser](#permissions) | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
 
 To choose a copy yourself, set `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` to its path. EVY then uses that program and no other, and says so when it does not run. The installs are described in [`config/install/`](../config/install/). If one fails, the status line says why and when EVY tries again.
@@ -39,7 +39,7 @@ To choose a copy yourself, set `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` to its pat
 
 An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a session. One that cannot reopen a chat, such as a Hermes before 0.9.0, does not start, and the status line names the program, its version and the version EVY needs. EVY installs its own copy again once. It does not do that to a copy you installed: update it, in the [Tools panel](#the-tools-panel) or yourself, or remove it so that EVY can install one. The debug panel (⌘D) shows each version found and what EVY uses of it.
 
-**When a new release does not work.** An update that fails its check goes back to the version before it. A release that passes the check and then does not work with EVY stays: the runtime does not start, and the status line says why. If the cause is not one both runtimes share, the other one still works. Install a version that works yourself, point `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` at it and restart EVY. Node.js and the browser server have no variable: put yours first on your `PATH`.
+**When a new release does not work.** An update that fails its check, or on which the agent does not work, goes back to the version before it. A release that EVY has no earlier version of stays: EVY installs its own copy again once, and then runs on the other agent until yours works. If neither works, a message says why. Install a version that works yourself, point `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` at it and restart EVY. Node.js and the browser server have no variable: put yours first on your `PATH`.
 
 To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
@@ -47,21 +47,38 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes, the browser server and the step checker's library: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
 
-- **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, such as your own Ollama. That can ask for an administrator's password.
+- **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, except an Ollama it did not install: an update would end its servers. That can ask for an administrator's password.
 - **When.** An update EVY begins by itself waits until no reply, switch, fix or other install runs and no task waits for me. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards. A message you send in between waits, and goes out once the agent is back.
-- **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update**, or **Ask again** in its message, also after you quit it.
-- **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you. The step checker's library has no update: the models packaged with EVY work with one version of it, and EVY takes no other.
+- **The agent not in use.** EVY updates it by itself once it uses it. Until then the panel says that the update waits, and **Update** makes it now.
+- **When an update fails.** EVY goes back to the version that was there, also when only the agent does not work on the new one, and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update**, or **Ask me again** in its message, also after you quit it.
+- **What EVY can't update.** It updates a copy that is where the official installer puts it, and a Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you. The step checker's library has no update: the models packaged with EVY work with one version of it, and EVY takes no other.
 - **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
 
 ## Ollama on Linux
 
-The Ollama EVY installs runs as the system service `ollama`, with the context length in `/etc/systemd/system/ollama.service.d/evy.conf`. A service that was there before keeps its own: set `OLLAMA_CONTEXT_LENGTH=65536` for it, or stop it and let EVY start Ollama.
+The Ollama EVY installs runs as the system service `ollama`, with its address in `/etc/systemd/system/ollama.service.d/evy.conf`.
+
+## EVY's copy of the model
+
+EVY and new agent profiles call EVY's own copy of the model, `evy-qwen3.5:9b-mlx`, which has the context size in it: Pi cannot ask for one. EVY makes it with `POST /api/create` from the model it downloaded or found, on any Ollama of this computer, and it takes no extra disk space. EVY sets no context on Ollama itself. The settings `model_copies` and `model_downloads` in `evy.db` hold the name and digest of each model EVY made or downloaded. A model without a matching record is yours: EVY never makes or downloads one over it, and takes the next name (`evy-2-…`) when one of yours has the name of the copy.
+
+## Another model, or one on another computer
+
+**Change the model**, in the Tools panel and on the message about a model that is too slow or on another computer, takes an address and lists the models there. An address that isn't on this computer must be `https`, and EVY follows no redirect to another address. EVY proposes its default model for this computer, or else the one for another system. **Check and save** says what each profile names now; **Change** then runs the [full check](#the-parts-evy-needs) of the model. A model that fails it changes nothing.
+
+When it passes, EVY writes both profiles, saves the pair as the setting `model_pair` in `evy.db`, and starts the agent again on a new session. A model on another computer then gets all that EVY, Pi and Hermes ask, which the form says. If one of these writes fails, EVY puts the profiles back. You can do this while a task waits because its model doesn't work: the task then starts again from your message. EVY refuses it while a task runs or while it is fixing the model: press **Stop** on that fix first.
+
+`EVY_OLLAMA_URL` and `EVY_MODEL` win over the saved pair, and the panel shows a field one of them sets as fixed. EVY saves only a pair that works, so to go back to this computer, its Ollama has to run and have the model.
 
 ## The parts EVY needs
 
 [`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again.
 
 **The part that checks each step** is a program of its own, `evy-classifier`, beside EVY's, with a library that EVY downloads into its data folder the first time it starts. When it fails, EVY starts it again. If its library is missing or damaged, EVY then downloads the library again. A message in a chat says what EVY does and, when nothing helped, what it tried, with **Try again**. If the program is missing or of another build than EVY, or the packaged models are damaged, only an update of EVY helps, and the message says so.
+
+**Ollama and its model.** When Ollama doesn't answer, EVY starts it, and installs it only when its program is gone. When the model is missing, EVY downloads it. When the model is there but doesn't work, EVY makes its own copy again, and downloads the model again only if EVY downloaded it in the first place. Each of these is a message with **Stop**, and a stopped download goes on where it was. A model that answers too slowly is left as it is: the message says how long it took and the limit. On another computer EVY installs and changes nothing.
+
+**When your agent doesn't work** and EVY can't fix it, EVY changes to the other one, and installs it if it is missing. Your choice stays: a message and the header say which agent EVY runs on. A waiting task starts again there from your message and asks for every permission. EVY tries your agent again when it looks for new versions and when you press **Try Pi again**, and returns to it once it passes its check. To keep the other one, pick it in the header.
 
 **When a part fails during a task,** the task waits. EVY stops the agent and what it was running, says in the chat what is wrong, and goes on by itself once the part works again. Messages you send wait behind the task, and **Stop** still ends it. The agent goes on in the same chat. When that chat can't be loaded, or you quit EVY meanwhile, the task starts again from your message and asks for every permission again: only what you remembered still counts. EVY doesn't let the agent repeat a change it already made with the same call. If a change may or may not have happened, EVY asks you to **Repeat it** or **Skip it**, for as long as you need. A scheduled task skips it and says so. Quitting ends a scheduled task.
 
@@ -70,12 +87,16 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 | Check | Slowest seen (Apple M4 Pro, 26 December 2026) | Limit |
 | --- | --- | --- |
 | Ollama answers | 3.5 ms | 1 s |
-| The model loads, then answers a plain question | 2.95 s from cold, 0.14 s loaded | 20 s: 15 s to load, and the 5 s a page's naming gets |
+| The model loads | 2.95 s from cold | 3 min |
+| It answers a plain question | 0.14 s | 5 s, which is what a page's naming gets |
+| It reads a request | 12.2 s from cold | 30 s, which is what each message of yours gets |
 | Claude Code starts and answers a plain question, when a layer or Pi's chat uses it | 2.9 s | 30 s, the time a reading of your request gets |
 | A session opens on Pi and its hook attaches | 0.56 s | 10 s |
 | A session opens on Hermes and its hook attaches | 2.19 s on a new profile | 10 s |
 
 A computer that needs longer than this fails the check. Raise the limit there, and send the times.
+
+**The model's check** first loads the model the way the agents do, however cold it is, and looks at the context Ollama gave it. Then it asks two questions with fixed texts: a plain one, and to read a request. EVY waits up to 90 seconds for an answer whose limit is over, to say how long it takes, and asks once more before it calls the model too slow. The model an agent's own profile names gets the same check without the request. EVY checks its model again when Ollama loaded it anew, but never while a task runs.
 
 ## Using Claude while you develop
 
@@ -319,7 +340,7 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 (the CatBoost library, whose version the bundle was exported with). Pi, Hermes, Node.js and the browser server have no pin.
 
 
-The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (about 5 minutes and 4 GB). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
+The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (up to 15 minutes and 4 GB, so run `live-install` first: the other suites wait 4 minutes for an agent). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
 
 `live_install` checks that install: both runtimes start on what the official installers left, and a second start installs nothing.
 

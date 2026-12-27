@@ -8,7 +8,7 @@
       "EVY_OLLAMA_CONTEXT_LENGTH": "98304",
       "EVY_PI_CONTEXT_LENGTH": "24576"
     },
-    "model": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+    "model": "evy-hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
     "base_url": "http://127.0.0.1:21434/v1",
     "pi_context": 24576,
     "hermes_context": 98304

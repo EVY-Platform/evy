@@ -197,8 +197,6 @@ pub(crate) trait PageNamer: Send + Sync {
     )
 )]
 pub enum Failure {
-    /// The configured origin is not this machine's loopback over http: nothing was sent.
-    NotLoopback,
     /// Ollama did not answer, or answered with a redirect (never followed).
     Unreachable,
     MissingWeights,
@@ -224,8 +222,7 @@ impl Failure {
             | Failure::MissingWeights
             | Failure::Unsupported
             | Failure::Timeout => true,
-            Failure::NotLoopback
-            | Failure::OversizedReply
+            Failure::OversizedReply
             | Failure::InvalidReply
             | Failure::InvalidEvidence
             | Failure::Truncated

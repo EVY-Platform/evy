@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{PartId, SubCheck};
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::time::Instant;
 
 use super::checks::{CheckFault, PartChecks};
 use super::turn_state::AbortOnDrop;
-use crate::model::check::{ModelFault, ModelTarget};
+use crate::model::check::ModelTarget;
 use crate::model::claude::ClaudeFault;
 
 pub(super) struct Health {
@@ -20,6 +21,11 @@ pub(super) struct Health {
     pub look_at: Instant,
     /// The parts whose full check I wait for, once for each time I asked.
     pub askers: Vec<PartId>,
+    /// EVY's model was unloaded after its last check: when it is loaded again, it may have got another
+    /// context.
+    pub idled: bool,
+    /// The check of EVY's model found no server, and the server is checked for that.
+    pub server_doubted: bool,
     /// Why each agent does not work, until it does.
     pub failed_agents: BTreeMap<RuntimeKind, String>,
 }
@@ -51,7 +57,7 @@ pub(super) struct FullCheck {
     pub wanted: bool,
     pub running: Option<Run>,
     /// The last result, or why a quick look failed after it.
-    pub last: Option<Result<(), String>>,
+    pub last: Option<Result<(), CheckFault>>,
     /// The quick look that runs.
     pub looking: Option<u64>,
     /// The last quick look failed.
@@ -106,6 +112,8 @@ impl Health {
             full: BTreeMap::new(),
             look_at: first_look,
             askers: Vec::new(),
+            idled: false,
+            server_doubted: false,
             failed_agents: BTreeMap::new(),
         }
     }
@@ -138,6 +146,16 @@ impl Health {
     /// A model is asked: it answers one question at a time.
     pub(super) fn asks_a_model(&self) -> bool {
         (self.full.iter()).any(|(subject, check)| subject.is_model() && check.running.is_some())
+    }
+
+    /// Ends the checks of models, to run them once nothing else asks a model: beside another question
+    /// the answers to both would be late.
+    pub(super) fn put_off_models(&mut self) {
+        for (_, check) in self.full.iter_mut().filter(|(of, _)| of.is_model()) {
+            if check.running.take().is_some() {
+                check.wanted = true;
+            }
+        }
     }
 
     /// The checks that ran out of their time.
@@ -179,14 +197,16 @@ impl FullCheck {
         self.look_failed = match (subject, &result) {
             (Subject::Server { .. }, result) => result.is_err(),
             (_, Err(CheckFault::Gone(_))) => true,
-            (_, Err(CheckFault::Model(fault))) => matches!(
-                fault,
-                ModelFault::Silent { .. } | ModelFault::ServerLate | ModelFault::NotListed { .. }
+            (_, Err(CheckFault::Model(failure))) => matches!(
+                failure,
+                ModelFailure::ServerUnreachable { .. } | ModelFailure::ModelMissing { .. }
             ),
             (_, Err(CheckFault::Claude(fault))) => matches!(fault, ClaudeFault::NoProgram { .. }),
-            (_, Ok(()) | Err(CheckFault::Session(_))) => false,
+            (_, Ok(()) | Err(CheckFault::Session(_) | CheckFault::Late | CheckFault::Broke(_))) => {
+                false
+            }
         };
-        self.last = Some(result.map_err(|fault| fault.reason()));
+        self.last = Some(result);
     }
 
     /// Asks for it, unless it runs: that result is as good.
@@ -205,7 +225,7 @@ impl FullCheck {
     /// Takes the result of the quick look `op`, unless it was of what was there before. The full
     /// check follows when it failed, and when it finds again what a look before it missed: only that
     /// check makes the part ready.
-    pub(super) fn looked(&mut self, op: u64, result: Result<Vec<SubCheck>, String>) {
+    pub(super) fn looked(&mut self, op: u64, result: Result<Vec<SubCheck>, CheckFault>) {
         if self.looking != Some(op) {
             return;
         }

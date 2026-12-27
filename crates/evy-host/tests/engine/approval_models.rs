@@ -71,11 +71,11 @@ fn failed_readings() -> [(&'static str, IntentScript, &'static str, usize); 5] {
             "request_unanswered",
             2,
         ),
-        // Its model's address is not this computer's, which a second try does not change.
+        // It was too long to be sent, which a second try does not change.
         (
-            "not_loopback",
-            answers(Some("not_loopback".to_owned())),
-            "request_not_asked",
+            "oversized_request",
+            answers(Some("oversized_request".to_owned())),
+            "request",
             1,
         ),
         (
@@ -179,7 +179,6 @@ async fn an_unreachable_model_and_an_invalid_reading_give_different_causes() {
         .await;
         host.wait_logged(match says {
             "request" => "(Request): what the check needs cannot be used",
-            "request_not_asked" => "(Request): the model's address is not this computer's",
             _ => "(Request): the model did not answer",
         })
         .await;
@@ -544,7 +543,6 @@ pub(super) fn unchecked(why: &str) -> &'static str {
         "request" => &texts.request,
         "request_unanswered" => &texts.request_unanswered,
         "request_unanswered_by_claude" => &texts.request_unanswered_by_claude,
-        "request_not_asked" => &texts.request_not_asked,
         other => panic!("no text for {other}"),
     }
 }

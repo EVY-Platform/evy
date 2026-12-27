@@ -8,8 +8,7 @@
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. A run of [`EngineSettings::restart_settled`] and `RestartRuntime` reset the
 //!   counter.
-//! - **Repair:** a runtime that failed for good is for the fixes ([`super::fixes`]). An agent that is not
-//!   one EVY can use ([`UnfitInstall`]) is reinstalled once ([`Core::repair`]).
+//! - **Repair:** a runtime that failed for good is for the fixes of its agent ([`super::agent_fixes`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,29 +16,26 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
-use evy_contracts::installs::Source;
 use evy_contracts::parts::{PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::fixes_state::{Stopper, Target};
+use super::fixes_state::Stopper;
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::{PauseCause, TurnEnd};
 use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::{OtherModel, RuntimeState, StoreName};
+use crate::api::{RuntimeState, StoreName};
 use crate::channel;
 use crate::config::{Component, EngineSettings, ModelSettings, claude};
-use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::Resolved;
 use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime, profiles};
-use crate::store::{Store, database_failed, settings_keys};
+use crate::store::{Store, settings_keys};
 
 pub(super) enum Runtime {
     Stopped,
@@ -56,6 +52,8 @@ pub(super) enum Runtime {
         op: u64,
         why: StartReason,
         step: Option<String>,
+        /// When the preparation last said something, or began. `None` once it ended or was ended.
+        heard_at: Option<Instant>,
         stopper: Stopper,
     },
     Running(Arc<AcpConnection>),
@@ -66,8 +64,6 @@ pub(super) enum Runtime {
     },
     Failed {
         error: String,
-        /// The agent does not fit, which showed at a start for this reason.
-        unfit: Option<(UnfitInstall, StartReason)>,
     },
 }
 
@@ -89,7 +85,7 @@ pub(super) enum Preparation {
     Skip,
     /// [`RuntimeAdapter::prepare`].
     Ensure,
-    /// Prepares an install it marked for a rebuild ([`Core::repair`]).
+    /// Prepares an install it marked for a rebuild ([`Core::reinstall`]).
     Reinstall,
 }
 
@@ -243,6 +239,11 @@ impl Core {
                         let line = format!("stopping {stopped_kind}: {e}");
                         self.log.warn(Component::Engine, line);
                     }
+                    if reason == StartReason::Switch
+                        && let Some(why) = self.switch.as_mut().and_then(|s| s.stopped.take())
+                    {
+                        return self.on_switch_started(Err(anyhow!(why)));
+                    }
                     self.launch(kind, reason, preparation);
                 }
             },
@@ -259,6 +260,7 @@ impl Core {
             op,
             why,
             step: prepares.then(|| preparing(kind)),
+            heard_at: prepares.then(|| self.clock.now()),
             stopper: stopper.clone(),
         };
 
@@ -303,35 +305,56 @@ impl Core {
         });
     }
 
-    /// A step of the launch `op`, or of a switch's preparation, told by its installer.
+    /// A step of the preparation of the operation `op`, told by its installer.
     pub(super) fn on_progress(&mut self, op: u64, step: String) {
         self.log.info(Component::Engine, step.clone());
+        let now = self.clock.now();
         if let Runtime::Starting {
             op: current,
             step: Some(s),
+            heard_at,
             ..
         } = &mut self.runtime
             && *current == op
         {
             *s = step;
-            self.hear_launch();
+            *heard_at = heard_at.and(Some(now));
+            return self.hear_launch();
         }
+        if let Some(trial) = self.trial.as_mut().filter(|trial| trial.op == op) {
+            trial.heard_at = trial.heard_at.and(Some(now));
+            trial.doing = Some(step);
+            return;
+        }
+        if let Some(switch) = self.switch.as_mut().filter(|s| s.prepare_op == op) {
+            switch.doing = Some(step.clone());
+            switch.heard_at = switch.heard_at.and(Some(now));
+        }
+        self.hear_switch(op, step);
     }
 
-    /// The launch `op` finished preparing; it starts the runtime now.
+    /// The launch or the try `op` finished preparing; it starts the runtime now.
     pub(super) fn on_prepared(&mut self, op: u64) {
+        if let Some(trial) = self.trial.as_mut().filter(|trial| trial.op == op) {
+            trial.heard_at = None;
+        }
         if let Runtime::Starting {
-            op: current, step, ..
+            op: current,
+            step,
+            heard_at,
+            ..
         } = &mut self.runtime
             && *current == op
         {
             *step = None;
+            *heard_at = None;
         }
     }
 
     /// A preparation ended, and may have installed tools.
     pub(super) fn on_programs(&mut self) {
         self.describe_runtime();
+        self.read_profiles();
         self.tools.ask_look();
     }
 
@@ -365,14 +388,17 @@ impl Core {
             self.revoke_launch();
         }
         if let Err(e) = &result
-            && let Some(LaunchEnded(why)) = e.downcast_ref()
+            && let Some(LaunchEnded(ended)) = e.downcast_ref()
         {
+            let ended = ended.clone();
+            if why == StartReason::Switch {
+                return self.on_switch_started(Err(anyhow!(ended)));
+            }
             if !prepared {
-                return self.set_failed(why.clone());
+                return self.set_failed(ended);
             }
             // What the start began is ended first.
-            let why = why.clone();
-            return self.stop(None, self.kind, AfterStop::Fail { why });
+            return self.stop(None, self.kind, AfterStop::Fail { why: ended });
         }
         if let Err(e) = &result
             && e.is::<ProgramsChanged>()
@@ -383,22 +409,15 @@ impl Core {
         }
         let result = match unfit_install(&result) {
             None => result,
-            Some(unfit) => match self.beyond_repair(self.kind, &unfit) {
-                // A switch has steps of its own around its launches, and ends by itself.
-                None if matches!(why, StartReason::Switch | StartReason::RollBack) => {
-                    return self.repair(&unfit, why);
-                }
-                None => {
-                    self.fail_start(&anyhow!(unfit.to_string()));
-                    if let Runtime::Failed { unfit: found, .. } = &mut self.runtime {
-                        *found = Some((unfit, why));
-                    }
-                    return;
-                }
+            Some(unfit) if why == StartReason::Switch && self.reinstalls_target(&unfit) => return,
+            Some(unfit) => {
+                let error = self.does_not_fit(self.kind, &unfit);
                 // Starting the same build again would not help.
-                Some(e) if why == StartReason::Supervised => return self.fail_start(&e),
-                Some(e) => Err(e),
-            },
+                if why == StartReason::Supervised {
+                    return self.fail_start(&error);
+                }
+                Err(error)
+            }
         };
         match why {
             StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
@@ -420,78 +439,6 @@ impl Core {
         }
     }
 
-    /// Why `kind`, whose agent is `unfit`, is not reinstalled: its install waits for me, or it was, and has
-    /// not run since, or EVY did not install it. `None` when it can be.
-    pub(super) fn beyond_repair(
-        &self,
-        kind: RuntimeKind,
-        unfit: &UnfitInstall,
-    ) -> Option<anyhow::Error> {
-        let why = || -> Result<Option<String>> {
-            if self.hold_of(&Target::Part(PartId::agent(kind))).is_some() {
-                return Ok(Some(format!("{unfit}. {}", MESSAGES.stopped)));
-            }
-            if self.reinstalled(kind)? {
-                let why = format!("{unfit}. EVY reinstalled {kind} and it still does not fit.");
-                return Ok(Some(why));
-            }
-            let owners = self.owners_program(kind)?;
-            Ok(owners.map(|program| {
-                let program = program.display().to_string();
-                let unfit = unfit.to_string();
-                let values = [("unfit", unfit.as_str()), ("program", &program)];
-                fill(&MESSAGES.owners, &values)
-            }))
-        };
-        match why() {
-            Ok(why) => why.map(anyhow::Error::msg),
-            Err(e) => {
-                if database_failed(&e) {
-                    self.store_failed(StoreName::Chat, &e);
-                }
-                Some(e.context(unfit.to_string()))
-            }
-        }
-    }
-
-    /// The program `kind`'s agent is, when EVY did not install it.
-    fn owners_program(&self, kind: RuntimeKind) -> Result<Option<PathBuf>> {
-        let agent = agent(&*self.adapter(kind)).context("the agent was not found")?;
-        let saved = self.store.installed_program(&agent.tool)?;
-        let evys = saved.is_some_and(|saved| {
-            saved.program == agent.program && saved.source == Source::InstalledByEvy
-        });
-        Ok((!evys).then_some(agent.program))
-    }
-
-    /// Reinstalls the runtime, whose agent is `unfit`, and starts it again, for `why`.
-    pub(super) fn repair(&mut self, unfit: &UnfitInstall, why: StartReason) {
-        let kind = self.kind;
-        self.log
-            .warn(Component::Engine, format!("{unfit}; reinstalling {kind}"));
-        self.launch(kind, why, Preparation::Reinstall);
-    }
-
-    /// Whether EVY reinstalled `kind` because its agent did not fit, and it has not run since. A
-    /// program elsewhere, or of another version, is another one.
-    fn reinstalled(&self, kind: RuntimeKind) -> Result<bool> {
-        let saved = self.store.get_setting(&settings_keys::reinstalled(kind));
-        let saved = saved.context("reading what EVY reinstalled")?;
-        let agent = agent(&*self.adapter(kind));
-        Ok(saved
-            .zip(agent)
-            .is_some_and(|(saved, agent)| [begun(&agent), ended(&agent)].contains(&saved)))
-    }
-
-    /// The runtime runs, so its install fits. Stops the host if that cannot be saved: a later
-    /// repair would not be made.
-    fn forget_reinstall(&self) {
-        let key = settings_keys::reinstalled(self.kind);
-        if let Err(e) = self.store.remove_setting(&key) {
-            self.store_failed(StoreName::Chat, &e);
-        }
-    }
-
     fn fail_start(&mut self, error: &anyhow::Error) {
         let error = format!("{error:#}");
         self.log.error(Component::Engine, error.clone());
@@ -499,13 +446,18 @@ impl Core {
     }
 
     pub(super) fn set_failed(&mut self, error: String) {
-        self.runtime = Runtime::Failed { error, unfit: None };
+        self.runtime = Runtime::Failed { error };
     }
 
     /// Ends the launch that runs or is due, for `why`. The runtime is failed once it ended.
     pub(super) fn end_launch(&mut self, why: String) {
         match &mut self.runtime {
-            Runtime::Starting { stopper, .. } => stopper.stop(why),
+            Runtime::Starting {
+                stopper, heard_at, ..
+            } => {
+                *heard_at = None;
+                stopper.stop(why);
+            }
             Runtime::Stopping { then, .. } => *then = AfterStop::Fail { why },
             Runtime::Backoff { .. } => self.set_failed(why),
             Runtime::Stopped | Runtime::Running(_) | Runtime::Failed { .. } => {}
@@ -513,7 +465,8 @@ impl Core {
     }
 
     /// Settles which model the agent's cached sessions are for, before any is used: another than
-    /// the last launch's marks them dirty, so its chats are imported again.
+    /// the last launch's marks them dirty, so its chats are imported again, and a paused task does not go
+    /// on in one.
     fn settle_model(&mut self, agents: &ModelBinding) {
         let kind = self.kind;
         let (key, digest) = (
@@ -522,28 +475,27 @@ impl Core {
         );
         match (self.store).reconcile_runtime_identity(kind, &key, &digest) {
             Ok(false) => {}
-            Ok(true) => self.log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    agents.model, agents.provider
-                ),
-            ),
+            Ok(true) => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                        agents.model, agents.provider
+                    ),
+                );
+                self.leave_own_chat();
+            }
             Err(e) => {
                 let error = e.context(format!("recording the {kind} model identity"));
                 self.store_failed(StoreName::Chat, &error);
             }
         }
         self.snap.runtime.model = Some(agents.clone());
-        let evys = profiles::binding(kind, self.config.settings.model());
-        self.snap.runtime.other_model = (evys != *agents).then(|| OtherModel {
-            agents: agents.clone(),
-            evys,
-        });
+        self.note_model(agents);
+        self.read_profiles();
     }
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
-        self.forget_reinstall();
         // A start that nothing prepared looked for the programs itself.
         self.describe_runtime();
         let StartedRuntime {
@@ -553,7 +505,9 @@ impl Core {
             first_step,
         } = started;
         self.settle_model(&model);
+        let programs = self.adapter(self.kind).programs();
         if let Some(launched) = self.launched.as_mut() {
+            launched.programs = programs;
             launched.first_step = Some(first_step);
             launched.model = Some(model.model);
         }
@@ -671,6 +625,7 @@ impl Core {
         let held = self.held_by().map(|held| match held {
             Held::Switch(_) => "a runtime switch is running".to_owned(),
             Held::Update(tool) => format!("EVY is updating {tool}"),
+            Held::Model => "another model is checked".to_owned(),
         });
         if let Some(why) = held {
             let line = format!("restart refused: {why}");
@@ -723,7 +678,7 @@ impl Core {
                 then:
                     AfterStop::Start {
                         kind,
-                        preparation: Preparation::Ensure,
+                        preparation: Preparation::Ensure | Preparation::Reinstall,
                         ..
                     },
                 ..
@@ -735,7 +690,7 @@ impl Core {
             Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
                 RuntimeState::Starting
             }
-            Runtime::Failed { error, .. } => RuntimeState::Failed {
+            Runtime::Failed { error } => RuntimeState::Failed {
                 error: error.clone(),
             },
             Runtime::Running(_) => {
@@ -753,7 +708,7 @@ impl Core {
 
 /// A launch that was ended before it was done, and why.
 #[derive(Debug)]
-struct LaunchEnded(String);
+pub(super) struct LaunchEnded(pub(super) String);
 
 impl std::fmt::Display for LaunchEnded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -785,36 +740,6 @@ pub(super) fn unfit_install<T>(result: &Result<T>) -> Option<UnfitInstall> {
     error.downcast_ref::<UnfitInstall>().cloned()
 }
 
-/// The program of `adapter` that speaks ACP, as it was last looked for.
-fn agent(adapter: &dyn RuntimeAdapter) -> Option<Resolved> {
-    let tool = adapter.kind().features_program();
-    (adapter.programs().into_iter()).find(|program| program.tool == tool)
-}
-
-/// What is saved of a reinstall of `agent` until it is known which version it brought.
-fn begun(agent: &Resolved) -> String {
-    agent.program.display().to_string()
-}
-
-/// What is saved of the reinstall that brought `agent`.
-fn ended(agent: &Resolved) -> String {
-    let version = agent.version.as_deref().unwrap_or_default();
-    format!("{} {version}", agent.program.display())
-}
-
-/// Saves which version a reinstall of `target` that began has brought, if it has.
-fn end_reinstall(target: &dyn RuntimeAdapter, store: &Store) -> Result<()> {
-    let key = settings_keys::reinstalled(target.kind());
-    if let Some(agent) = agent(target)
-        && store
-            .get_setting(&key)?
-            .is_some_and(|saved| saved == begun(&agent))
-    {
-        store.set_setting(&key, &ended(&agent))?;
-    }
-    Ok(())
-}
-
 /// Does what `preparation` says for `target`, in the operation `op`, and saves which programs it
 /// then has, also when it failed: one may have been installed before another failed.
 pub(super) async fn prepare(
@@ -828,13 +753,7 @@ pub(super) async fn prepare(
     match preparation {
         Preparation::Skip => return Ok(()),
         Preparation::Ensure => {}
-        Preparation::Reinstall => {
-            let agent = agent(target).context("the agent to reinstall was not found")?;
-            target.condemn_install().await?;
-            // Only once the install is marked: a host that dies in between reinstalls again.
-            let key = settings_keys::reinstalled(target.kind());
-            store.set_setting(&key, &begun(&agent))?;
-        }
+        Preparation::Reinstall => target.condemn_install().await?,
     }
     settle_chat_model(target, model, store)?;
     let progress_tasks = tasks.clone();
@@ -844,8 +763,7 @@ pub(super) async fn prepare(
     let prepared = target.prepare(&progress).await;
     let saved = store
         .remember_programs(target.programs())
-        .map(|_| channel::tell(tasks, TaskMsg::Programs))
-        .and_then(|()| end_reinstall(target, store));
+        .map(|_| channel::tell(tasks, TaskMsg::Programs));
     match (prepared, saved) {
         (Err(failed), Err(unsaved)) => Err(unsaved.context(format!("{failed:#}"))),
         (prepared, saved) => prepared.and(saved),
@@ -865,8 +783,11 @@ fn settle_chat_model(
     if saved.as_deref().unwrap_or(claude::Source::Local.as_str()) == chosen {
         return Ok(());
     }
-    (target.write_model(model)).context("setting the model it chats with")?;
-    store.set_setting(&key, &chosen)
+    let put_back = (target.write_model(model)).context("setting the model it chats with")?;
+    store.set_setting(&key, &chosen).or_else(|unsaved| {
+        put_back().with_context(|| format!("{unsaved:#}"))?;
+        Err(unsaved)
+    })
 }
 
 /// Frees what the pinned copies in `folder` take: the runtimes run from the programs found. One that

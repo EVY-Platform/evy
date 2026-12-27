@@ -49,6 +49,7 @@
     "printf '#!/bin/sh\\necho \"Hermes Agent v1.1.1 (2026.9.24) · stable · local 4f19896848cf\"\\necho \"Python 3.14\"\\n' > \"$HOME/.local/bin/hermes\"",
     "chmod +x \"$HOME/.local/bin/hermes\""
   ],
+  "hermes_fails": ["echo '→ Installing dependencies (hash-verified via uv.lock)'", "echo 'Resolved 214 packages'", "exit 3"],
   "managed_pi": "cat \"$HOME/.pi/agent/install/current-version\"",
   "pi_updater": [
     "echo \"updating $(command -v pi)\" >> \"$HOME/calls\"",

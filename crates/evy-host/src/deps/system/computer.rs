@@ -31,7 +31,6 @@ pub(super) struct Fixture {
     bind: String,
     downloads: PerOs<String>,
     pub(super) version: String,
-    pub(super) context: String,
     pub(super) host: String,
     pub(super) mac_app: String,
     #[serde(rename = "server_poll_ms", deserialize_with = "millis")]
@@ -205,6 +204,7 @@ impl Computer {
             root: Some(self.folder.path().to_owned()),
             data: self.path("data"),
             work: self.path("work"),
+            kept: self.path("kept"),
             named: named.map(|program| NamedProgram {
                 variable: "EVY_OLLAMA".to_owned(),
                 program,
@@ -213,15 +213,10 @@ impl Computer {
             values: [
                 ("server", self.server.as_str()),
                 ("version_path", evy_contracts::OLLAMA.paths.version),
-                ("context", &FX.context),
                 ("host", &FX.host),
                 (
                     "host_variable",
                     Settings::defaults().model().host_variable(),
-                ),
-                (
-                    "context_variable",
-                    Settings::defaults().model().context_variable(),
                 ),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))

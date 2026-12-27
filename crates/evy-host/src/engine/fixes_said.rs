@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use evy_contracts::fill;
 use evy_contracts::installs::ToolAction;
-use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX};
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX, SettingsPage};
+use evy_contracts::parts::{PartId, REPAIR_TEXT};
 
 use super::Core;
 use super::fixes_state::{AfterHand, By, End, Fix, FixHandler, Mend, State, Target};
@@ -13,6 +13,7 @@ use super::messages_state::Saying;
 use super::turn::Turn;
 use crate::api::StoreName;
 use crate::config::Component;
+use crate::config::endpoints::OllamaManagement;
 
 impl Core {
     /// My answer `choice` to the message about `subject`.
@@ -40,15 +41,21 @@ impl Core {
         }
     }
 
-    fn stop_fix(&mut self, target: &Target) {
+    pub(super) fn stop_fix(&mut self, target: &Target) {
         let by = match self.fixes.mend(target).map(|mend| &mend.state) {
             Some(State::Working(hand)) => Some(hand.by.clone()),
             _ => self.launch_of(target).then_some(By::Launch),
         };
+        let agent = match target {
+            Target::Part(part) => part.as_agent(),
+            Target::Tool(_) | Target::Update(_) => None,
+        };
         let tool = match by {
-            Some(By::Launch) => self.kind.features_program().to_owned(),
+            Some(By::Launch | By::Switch(_)) => {
+                (agent.unwrap_or(self.kind).features_program()).to_owned()
+            }
             Some(By::Tool(tool)) => tool,
-            Some(By::Work { .. }) | None => target.subject(),
+            Some(By::Work { .. } | By::OtherAgent) | None => target.subject(),
         };
         let line = format!("I stopped the fix of {}", target.subject());
         self.log.info(Component::Engine, line);
@@ -66,6 +73,10 @@ impl Core {
         if let Target::Update(tool) = target {
             self.release_update(tool);
             return (self.tools).ask(tool, ToolAction::Update);
+        }
+        if matches!(target, Target::Part(part) if part.as_agent().is_some()) {
+            // Whatever ended the change to it, it may stand in again.
+            self.health.failed_agents.remove(&self.other_agent());
         }
         let kind = match end {
             End::Held { tool, reason, kind } => {
@@ -87,9 +98,16 @@ impl Core {
         };
         let list = self.fixes.handlers.list(target);
         let handler = kind.and_then(|kind| self.fixes.handlers.of(target, kind));
-        let goes_straight = matches!(handler, Some(FixHandler::Work(_) | FixHandler::Tool(_)))
-            && (kind.zip(self.fixes.mend_mut(target)))
-                .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
+        let goes_straight = matches!(
+            handler,
+            Some(
+                FixHandler::Work(_)
+                    | FixHandler::Tool(_)
+                    | FixHandler::PutBack
+                    | FixHandler::OtherAgent
+            )
+        ) && (kind.zip(self.fixes.mend_mut(target)))
+            .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
         match *target {
             Target::Part(part) if !goes_straight => {
                 let op = self.prove(part);
@@ -139,6 +157,20 @@ impl Core {
         }
     }
 
+    /// Whether another address or model is what helps: EVY repairs nothing on another computer, nor a
+    /// model that works and is too slow here.
+    fn needs_another_model(&self, mend: &Mend) -> bool {
+        let Some(End::Told { because }) = mend.end() else {
+            return false;
+        };
+        let here = self.config.settings.model().ollama().management() == OllamaManagement::Local;
+        match mend.target {
+            Target::Part(PartId::LocalModel) => !here || because.is_some(),
+            Target::Part(PartId::Ollama) => !here,
+            _ => false,
+        }
+    }
+
     fn saying_of(&self, fix: &Fix, open: bool) -> Saying {
         let texts = &REPAIR_TEXT.fix;
         let going: Vec<&Mend> = fix.mends.iter().filter(|mend| mend.goes_on()).collect();
@@ -172,6 +204,10 @@ impl Core {
                 if offered.insert(choice) {
                     buttons.push(MessageButton::answer(choice, label));
                 }
+            }
+            if fix.mends.iter().any(|mend| self.needs_another_model(mend)) {
+                let label = &texts.change_model;
+                buttons.push(MessageButton::open(SettingsPage::Model, label));
             }
         }
         let details: Vec<String> = fix.mends.iter().map(Mend::details).collect();

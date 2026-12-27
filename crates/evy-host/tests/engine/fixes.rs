@@ -7,7 +7,6 @@ use evy_contracts::parts::{FixKind, KindText, REPAIR_TEXT, SubCheck};
 use evy_host::config::Settings;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::engine::{Applies, CheckFault, Checked, FixFailed, FixHandler, FixWork};
-use evy_host::model::check::ModelFault;
 
 use super::*;
 
@@ -17,10 +16,14 @@ mod asked;
 mod classifier;
 #[path = "fixes/ends.rs"]
 mod ends;
+#[path = "fixes/first_download.rs"]
+mod first_download;
 #[path = "fixes/held.rs"]
 mod held;
 #[path = "fixes/limits.rs"]
 mod limits;
+#[path = "fixes/model.rs"]
+mod model;
 #[path = "fixes/restarts.rs"]
 mod restarts;
 
@@ -29,7 +32,7 @@ const MODEL: PartId = PartId::LocalModel;
 const PI: PartId = PartId::Pi;
 /// The model that a test takes away.
 const GONE: &str = "gone:1b";
-const STOP: &str = "stop";
+pub(super) const STOP: &str = "stop";
 
 /// Checks that find what a test says of the server and of EVY's model.
 #[derive(Default)]
@@ -41,6 +44,8 @@ struct Found {
     checked: Vec<PartId>,
     /// The next full check of this part waits for the test, and then finds what was so as it began.
     held: Option<(PartId, oneshot::Receiver<()>)>,
+    /// What the check of a broken part says, unless it is [`fault`].
+    says: Option<ModelFailure>,
 }
 
 impl Checks {
@@ -69,8 +74,9 @@ impl Checks {
     }
 
     fn of(&self, part: PartId) -> Result<(), CheckFault> {
-        if self.found().broken.contains(&part) {
-            return Err(fault());
+        let found = self.found();
+        if found.broken.contains(&part) {
+            return Err(found.says.clone().map_or_else(fault, CheckFault::from));
         }
         Ok(())
     }
@@ -79,7 +85,7 @@ impl Checks {
 fn part_of(asked: &Checked) -> PartId {
     match asked {
         Checked::Server { .. } => OLLAMA,
-        Checked::Model(_) => MODEL,
+        Checked::EvysModel(_) | Checked::Model(_) => MODEL,
         Checked::Claude => PartId::Claude,
         Checked::Agent { .. } => PI,
     }
@@ -103,6 +109,10 @@ impl PartChecks for Checks {
             ended.await.unwrap();
         }
         result
+    }
+
+    async fn models(&self, _address: &str) -> Result<Vec<String>, CheckFault> {
+        Ok(Vec::new())
     }
 }
 
@@ -209,10 +219,8 @@ impl Bench {
 
     fn tuned(&self, adjust: impl FnOnce(&mut Operational)) -> Opts {
         let checks: Arc<dyn PartChecks> = self.checks.clone();
-        let hooks = EngineHooks {
-            fixes: self.handlers.clone(),
-            ..EngineHooks::default()
-        };
+        let mut hooks = agents::one_agent();
+        hooks.fixes.extend(self.handlers.clone());
         Opts {
             checks: Some(checks),
             model: self.model.clone(),
@@ -299,11 +307,11 @@ impl Bench {
     }
 }
 
-fn texts() -> &'static evy_contracts::parts::FixTexts {
+pub(super) fn texts() -> &'static evy_contracts::parts::FixTexts {
     &REPAIR_TEXT.fix
 }
 
-fn named(text: &str, name: &str) -> String {
+pub(super) fn named(text: &str, name: &str) -> String {
     fill(text, &[("name", name)])
 }
 
@@ -312,16 +320,16 @@ fn of_kind(kind: FixKind) -> &'static KindText {
 }
 
 /// What EVY says once `did` made the part `name` work.
-fn fixed(kind: FixKind, name: &str) -> String {
+pub(super) fn fixed(kind: FixKind, name: &str) -> String {
     let did = named(&of_kind(kind).did, name);
     fill(&texts().fixed, &[("did", &did), ("name", name)])
 }
 
-fn choices(message: &EvyMessage) -> Vec<&str> {
+pub(super) fn choices(message: &EvyMessage) -> Vec<&str> {
     message.buttons.iter().map(|b| b.choice.as_str()).collect()
 }
 
-fn fixes_in(snap: &HostSnapshot) -> Vec<EvyMessage> {
+pub(super) fn fixes_in(snap: &HostSnapshot) -> Vec<EvyMessage> {
     let messages = snap.messages.iter();
     let fixes = messages.filter(|message| message.kind == MessageKind::Fix);
     fixes.cloned().collect()
@@ -336,13 +344,13 @@ impl Host {
     }
 
     /// The open message of a fix that is as `is` says.
-    async fn fix(&mut self, what: &str, is: impl Fn(&EvyMessage) -> bool) -> EvyMessage {
+    pub(super) async fn fix(&mut self, what: &str, is: impl Fn(&EvyMessage) -> bool) -> EvyMessage {
         let snap = self.wait_snap(what, |s| fixes_in(s).iter().any(&is)).await;
         fixes_in(&snap).into_iter().find(is).unwrap()
     }
 
     /// The message of a fix that offers exactly `wanted`.
-    async fn offers(&mut self, wanted: &[&str]) -> EvyMessage {
+    pub(super) async fn offers(&mut self, wanted: &[&str]) -> EvyMessage {
         self.fix(&format!("a fix that offers {wanted:?}"), |m| {
             choices(m) == wanted
         })
@@ -350,7 +358,7 @@ impl Host {
     }
 
     /// The next message of a fix that is over: the part works.
-    async fn fixed(&mut self) -> EvyMessage {
+    pub(super) async fn fixed(&mut self) -> EvyMessage {
         let over = |e: &Event| matches!(e, Event::MessageChanged(m) if m.kind == MessageKind::Fix && !m.open);
         let Event::MessageChanged(message) = self.wait_event(over).await else {
             unreachable!()
@@ -358,7 +366,7 @@ impl Host {
         message
     }
 
-    fn press(&self, message: &EvyMessage, choice: &str) {
+    pub(super) fn press(&self, message: &EvyMessage, choice: &str) {
         self.send(Command::AnswerMessage {
             message: message.id.clone(),
             revision: message.revision,
@@ -368,17 +376,17 @@ impl Host {
 }
 
 /// The lines of the details of `message` that tell of its fixes.
-fn record(message: &EvyMessage) -> Vec<String> {
+pub(super) fn record(message: &EvyMessage) -> Vec<String> {
     let details = message.details.as_deref().unwrap();
     details.lines().skip(1).map(str::to_owned).collect()
 }
 
-fn line(kind: FixKind, how: &str) -> String {
+pub(super) fn line(kind: FixKind, how: &str) -> String {
     let values = [("kind", kind.as_str()), ("how", how)];
     fill(&texts().record.line, &values)
 }
 
-fn failed(reason: &str) -> String {
+pub(super) fn failed(reason: &str) -> String {
     fill(&texts().record.failed, &[("reason", reason)])
 }
 
@@ -386,7 +394,8 @@ fn failed(reason: &str) -> String {
 fn fault() -> CheckFault {
     let model = GONE.to_owned();
     let address = "the server".to_owned();
-    ModelFault::NotListed { address, model }.into()
+    let missing = ModelFailure::ModelMissing { address, model };
+    missing.into()
 }
 
 /// Why a part whose check says [`fault`] does not work.

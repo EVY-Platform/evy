@@ -24,6 +24,10 @@
     "step": "installing Hermes' dependencies in EVY's folder…",
     "failure": "Hermes' dependencies could not be installed in EVY's folder"
   },
+  "lost_turn": {
+    "since": "0.22.1",
+    "discard": ["-p", "{profile}", "sessions", "discard", "{session}", "--yes"]
+  },
   "import": {
     "python": ["--print-runtime-command"],
     "source": ["--version"],

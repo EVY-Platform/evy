@@ -41,6 +41,7 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
+pub use profile_files::PutBack;
 pub(crate) use programs::ProgramsChanged;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
@@ -183,10 +184,16 @@ pub trait RuntimeAdapter: Send + Sync {
     /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// `model` is EVY's from now on: the next profile that is not there yet names it.
+    fn use_model(&self, model: &ModelSettings);
+
+    /// The model the runtime's profile names as it is on disk now. `None`: there is no profile yet.
+    fn named_model(&self) -> Result<Option<ModelBinding>>;
+
     /// Puts EVY's model `model` in the runtime's profile, once: its name, its address and its
     /// context, and nothing else. The next start reads it. A profile that is not there yet is left
-    /// for the runtime's next `prepare`.
-    fn write_model(&self, model: &ModelSettings) -> Result<()>;
+    /// for the runtime's next `prepare`. When it fails, the profile is as it was.
+    fn write_model(&self, model: &ModelSettings) -> Result<PutBack>;
 
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.
@@ -214,6 +221,10 @@ pub trait RuntimeAdapter: Send + Sync {
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
     /// mapping only if that succeeds.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()>;
+
+    /// Makes the agent take a prompt again in its chat `session_id`, in which a turn was cut when its
+    /// processes ended. The engine calls it before the `session/load` a paused task goes on with.
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()>;
 
     /// Best-effort removal of a native session the engine no longer maps (old import). Never fails
     /// the turn.

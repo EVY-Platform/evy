@@ -194,6 +194,14 @@ impl LayerModels {
         })
     }
 
+    /// Every layer asks the local model.
+    pub(crate) fn all_local(&self) -> LayerModels {
+        LayerModels {
+            claude: Vec::new(),
+            claude_model: self.claude_model.clone(),
+        }
+    }
+
     pub fn is_claude(&self, layer: Layer) -> bool {
         self.claude.contains(&layer)
     }

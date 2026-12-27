@@ -20,11 +20,11 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
+use evy_host::api::model::ModelState;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
-    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal,
-    RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus,
-    ToolView,
+    HostSnapshot, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal, RuntimeState,
+    ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -65,6 +65,7 @@ struct Fixture {
     peer_direct_addr: String,
     log_lines: LogLines,
     model: String,
+    other_model: parts::OtherModel,
     /// The version found of each tool Pi runs from.
     versions_found: BTreeMap<String, String>,
 }
@@ -128,9 +129,12 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 19] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 22] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
+        ("model", parts::scene_model, default),
+        ("model-form", parts::scene_model_form, default),
+        ("model-dialog", parts::scene_model_dialog, default),
         ("paused", parts::scene_paused, default),
         ("fixing", parts::scene_fixing, default),
         ("repeat-or-skip", parts::scene_repeat_or_skip, default),
@@ -875,6 +879,7 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
+            keeps_choice: false,
             step: SwitchStep::Start,
             started_at_ms: now_ms() - 3_000,
             error: None,
