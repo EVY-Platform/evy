@@ -145,11 +145,11 @@ impl Health {
         (self.full.iter()).any(|(subject, check)| subject.is_model() && check.running.is_some())
     }
 
-    /// Ends the checks of models that worked, to run them once nothing else asks a model: beside another
-    /// answer theirs would be late.
+    /// Ends the checks of models, to run them once nothing else asks a model: beside another question
+    /// the answers to both would be late.
     pub(super) fn put_off_models(&mut self) {
         for (_, check) in self.full.iter_mut().filter(|(of, _)| of.is_model()) {
-            if check.last == Some(Ok(())) && check.running.take().is_some() {
+            if check.running.take().is_some() {
                 check.wanted = true;
             }
         }

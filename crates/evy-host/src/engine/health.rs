@@ -12,7 +12,7 @@ use evy_contracts::fill;
 use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
-use tokio::time::Instant;
+use tokio::time::{Duration, Instant};
 
 use super::checks::{CheckFault, Checked};
 use super::health_state::{Asker, FullCheck, HealthMsg, Run, Subject};
@@ -21,9 +21,8 @@ use super::texts::TEXT;
 use super::turn_state::AbortOnDrop;
 use super::{AfterStop, Core, Runtime, TaskMsg};
 use crate::api::{ClassifierStatus, Event, ModelState, SwitchStep};
-use crate::config::defaults::MODEL;
 use crate::config::parts::{self, Check, Limit, Part, Required};
-use crate::config::{Component, ModelSettings};
+use crate::config::{Component, ModelSettings, server_of};
 use crate::model::check::ModelTarget;
 
 /// The health of a part, with what is done for it now.
@@ -317,12 +316,9 @@ impl Core {
         if agents.provider != evys.provider {
             return None;
         }
-        let address = address.trim_end_matches('/');
-        let api = MODEL.runtime_api_path.trim_end_matches('/');
-        let server = address.strip_suffix(api).unwrap_or(address);
         let ours = self.evys_target();
         let target = ModelTarget {
-            address: server.to_owned(),
+            address: server_of(address).to_owned(),
             model: agents.model.clone(),
             context: agents.context.unwrap_or(ours.context),
         };
@@ -378,7 +374,7 @@ impl Core {
         if self.closing.is_some() {
             return;
         }
-        if self.agent_answers() {
+        if self.model_is_in_use() {
             self.health.put_off_models();
         }
         loop {
@@ -407,11 +403,14 @@ impl Core {
                 Subject::Server { .. } => true,
                 Subject::Agent(_) => !self.agent_answers(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    !self.agent_answers()
-                        && !self.health.asks_a_model()
-                        && self.choosing.change.is_none()
+                    !self.model_is_in_use() && !self.health.asks_a_model()
                 }
             }
+    }
+
+    /// Something else than a check of [`Health`] asks a model: the agent, or the check of the pair I chose.
+    fn model_is_in_use(&self) -> bool {
+        self.agent_answers() || self.choosing.change.is_some()
     }
 
     /// A turn has the agent. A paused one has none.
@@ -459,14 +458,20 @@ impl Core {
             .any(|(_, subject)| self.health.of(subject).is_none_or(FullCheck::is_due))
     }
 
+    /// How long the full check of a model takes at most, whoever names the model.
+    pub(super) fn model_check_limit(&self) -> Duration {
+        (parts::packaged().iter())
+            .find(|part| part.full.check == Check::Model)
+            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+    }
+
     fn start_check(&mut self, part: &Part, subject: &Subject) {
         let op = self.next_op();
-        // The model an agent names is checked as EVY's is.
-        let of_model = |part: &&Part| part.full.check == Check::Model;
-        let of = (parts::packaged().iter().find(of_model))
-            .filter(|_| subject.is_model())
-            .unwrap_or(part);
-        let limit = Limit::total(&of.full.limit, &self.config.settings);
+        let limit = if subject.is_model() {
+            self.model_check_limit()
+        } else {
+            Limit::total(&part.full.limit, &self.config.settings)
+        };
         let (checks, of) = (self.health.checks.clone(), self.as_checked(subject));
         let answer = {
             let subject = subject.clone();

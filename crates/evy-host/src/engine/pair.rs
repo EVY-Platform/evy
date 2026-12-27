@@ -17,7 +17,6 @@ use super::{Core, Exit, Runtime, TaskMsg, model_fixes};
 use crate::api::model::{Found, ListedModels, ModelPair, PairChange};
 use crate::api::{StartFailure, StartPart, StoreName};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin, parse_ollama_origin};
-use crate::config::parts::{self, Limit};
 use crate::config::{Component, ModelSettings, default_models};
 use crate::model::answers::same_model;
 use crate::model::copy;
@@ -133,9 +132,7 @@ impl Core {
         self.show_change(ModelPair::of(&model), None);
         let op = self.next_op();
         let (manager, checks) = (self.model.clone(), self.health.checks.clone());
-        let limit = (parts::packaged().iter())
-            .find(|part| part.id == PartId::LocalModel)
-            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings));
+        let limit = self.model_check_limit();
         let checked = move |result: Result<_, CheckFault>| {
             let result = result.map_err(|fault| fault.reason());
             TaskMsg::Pair(PairMsg::Checked { op, result })

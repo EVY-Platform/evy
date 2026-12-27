@@ -368,6 +368,40 @@ async fn a_pair_is_saved_only_after_the_full_check() {
     choice.end(host).await;
 }
 
+/// Both models may be of one server, which answers one question at a time: beside another the answers
+/// of the one I chose would be late.
+#[tokio::test]
+async fn the_check_of_the_model_in_use_makes_way_for_the_one_of_my_choice() {
+    let choice = Choice::new();
+    let in_use = choice.servers.hold(&packaged().address);
+    let mut host = Host::start(
+        &choice.computer.host.dir,
+        &choice.computer.host.fakes,
+        choice.opts(),
+    );
+    host.wait_snap("I can choose", |s| {
+        s.runtime.state == RuntimeState::Ready && s.model_use.no_pair_change.is_none()
+    })
+    .await;
+    wait_until("the check of the model in use", || {
+        choice.servers.there().held.is_none()
+    })
+    .await;
+    let end = choice.servers.hold(&elsewhere().address);
+    host.choose(&elsewhere());
+    wait_until("the one in use is not asked", || in_use.is_closed()).await;
+    assert!(!end.is_closed());
+    // The one in use is the one to check again when mine is not used.
+    choice
+        .servers
+        .fails(&elsewhere().address, ModelFailure::silent("it"));
+    end.send(()).unwrap();
+    host.refuses().await;
+    host.wait_snap("the model in use", |s| s.blocked.is_none())
+        .await;
+    choice.end(host).await;
+}
+
 #[tokio::test]
 async fn a_remote_model_with_a_small_context_fails_with_that_reason() {
     let choice = Choice::new();
