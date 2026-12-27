@@ -417,8 +417,6 @@ async fn a_server_that_cannot_be_installed_turns_the_tools_off_with_its_reason()
     assert_eq!(off(native.for_start().await.unwrap()), tried);
     fake_home::put(&home, &HOME.npm, &HOME.installing_npm.join("\n"));
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-    // It would wait a minute after a failure.
-    native.server.holds().clear_hold(server_tool(), None);
     on(native.ensure(&progress).await.unwrap());
 }
 
@@ -437,7 +435,8 @@ async fn an_install_of_the_server_that_i_end_leaves_the_rest_of_the_prepare() {
     };
     let (launch, ()) = tokio::join!(ensure, stop);
     let ended = off(launch.unwrap());
-    assert_eq!(ended.reason, "I stopped it");
+    let why = "browser support could not be installed: I stopped it";
+    assert_eq!(ended.reason, why);
     assert!(native.install().is_none(), "none runs any more");
 }
 

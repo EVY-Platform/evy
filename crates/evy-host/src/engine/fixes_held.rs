@@ -321,9 +321,7 @@ impl Core {
     pub(super) fn end_waits(&self, part: PartId) {
         for tool in tools_of(part) {
             for holder in self.holders(tool) {
-                for failure in [None, Some(&HoldReason::Network)] {
-                    holder.clear_hold(tool, failure);
-                }
+                holder.end_wait(tool);
             }
         }
     }

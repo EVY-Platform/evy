@@ -261,6 +261,20 @@ pub(crate) fn server_tool() -> &'static str {
         .expect("the packaged registry has a tool for the browser tools")
 }
 
+/// The browser server, after what it runs from.
+fn needed() -> Vec<&'static str> {
+    let registry = deps::registry();
+    let tools = registry.and_then(|registry| registry.needed_first(server_tool()));
+    tools.unwrap_or_default()
+}
+
+/// `tool` was not installed, for `reason`.
+fn why_not(tool: &str, reason: &str) -> String {
+    let label = deps::registry().and_then(|registry| registry.label(tool));
+    let values = [("tool", label.unwrap_or(tool)), ("reason", reason)];
+    evy_contracts::fill(&MESSAGES.why_not, &values)
+}
+
 #[cfg(test)]
 pub(crate) fn is_server_tool(tool: &str) -> bool {
     CATALOG.is_server_tool(tool)
@@ -692,11 +706,16 @@ impl NativeLaunch {
         Ok(launch)
     }
 
+    /// Tries it each time, however short ago it failed: I am told that the next start does.
     async fn install_server(&self, progress: &ProgressSink) -> Result<Programs, Off> {
+        for tool in needed() {
+            self.server.holds().end_wait(tool);
+        }
         let install = ServerInstall::default();
         *self.last_install() = Some(install.clone());
         let ended = install.run(self.server.ensure(progress)).await;
-        (ended.unwrap_or_else(|why| Err(anyhow!(why)))).map_err(|error| self.off(&error))
+        (ended.unwrap_or_else(|why| Err(anyhow!(why_not(server_tool(), &why)))))
+            .map_err(|error| self.off(&error))
     }
 
     /// The install of the server that runs now.
@@ -706,15 +725,8 @@ impl NativeLaunch {
 
     /// Why there is no server, after `error`: what was not installed says it best.
     fn off(&self, error: &anyhow::Error) -> Off {
-        let registry = deps::registry().ok();
-        let not_installed = registry.and_then(|registry| {
-            let tools = registry.needed_first(server_tool()).ok()?;
-            tools.into_iter().find_map(|tool| {
-                let why = self.server.holds().why(tool)?;
-                let values = [("tool", registry.label(tool).ok()?), ("reason", &why)];
-                Some(evy_contracts::fill(&MESSAGES.why_not, &values))
-            })
-        });
+        let not_installed = (needed().into_iter())
+            .find_map(|tool| Some(why_not(tool, &self.server.holds().why(tool)?)));
         Off {
             reason: not_installed.unwrap_or_else(|| error.to_string()),
             details: format!("{error:#}"),

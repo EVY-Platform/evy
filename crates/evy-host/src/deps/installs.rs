@@ -230,6 +230,13 @@ impl InstallHolds {
         };
     }
 
+    /// `tool` need not wait any longer after a failed install. What waits for me stays.
+    pub(crate) fn end_wait(&self, tool: &str) {
+        let lasts = |pause: &Pause| pause.reason.as_ref().is_some_and(HoldReason::lasts);
+        self.lock()
+            .retain(|name, pause| name != tool || lasts(pause));
+    }
+
     /// Why the last install of `tool` was none, in a sentence without its full stop. `None`: nothing holds
     /// it.
     pub(crate) fn why(&self, tool: &str) -> Option<String> {
@@ -604,6 +611,7 @@ mod tests {
             assert!(!holds.clear_hold("tool", other), "{other:?}");
         }
         assert!(holds.clear_hold("another", None), "nothing holds it");
+        holds.end_wait("tool");
         assert!(is_held(&mut installs).await);
     }
 
