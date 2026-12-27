@@ -32,7 +32,8 @@ pub enum Checked {
     EvysModel(ModelTarget),
     /// One only an agent uses.
     Model(ModelTarget),
-    /// Where the programs of an agent were found, and those only its browser tools need.
+    /// Where the programs of an agent were found, and those only its browser tools need. None of these
+    /// without their server.
     Agent {
         programs: Vec<PathBuf>,
         browser: Vec<PathBuf>,
@@ -46,10 +47,15 @@ impl Checked {
         let agents = (registry.and_then(|it| it.agent_tools(kind).ok())).unwrap_or_default();
         let browsers =
             (registry.and_then(|it| it.needed_first(server_tool()).ok())).unwrap_or_default();
-        let (browser, programs): (Vec<Resolved>, _) = programs.into_iter().partition(|program| {
-            let tool = program.tool.as_str();
-            browsers.contains(&tool) && !agents.contains(&tool)
-        });
+        let (mut browser, programs): (Vec<Resolved>, _) =
+            programs.into_iter().partition(|program| {
+                let tool = program.tool.as_str();
+                browsers.contains(&tool) && !agents.contains(&tool)
+            });
+        if browser.iter().all(|program| program.tool != server_tool()) {
+            // The launch says why there are no browser tools.
+            browser.clear();
+        }
         let paths = |of: Vec<Resolved>| of.into_iter().map(|its| its.program).collect();
         Checked::Agent {
             programs: paths(programs),
@@ -403,13 +409,14 @@ mod tests {
     /// Pi runs from Node.js itself, and Hermes only for its browser tools.
     #[test]
     fn what_only_the_browser_tools_need_is_not_what_the_agent_runs_from() {
+        let found = |tool: &str| Resolved {
+            tool: tool.to_owned(),
+            program: tool.into(),
+            version: None,
+            source: evy_contracts::installs::Source::Found,
+        };
         for (kind, node_is_its_own) in [(RuntimeKind::Pi, true), (RuntimeKind::Hermes, false)] {
-            let programs = ["node", server_tool()].map(|tool| Resolved {
-                tool: tool.to_owned(),
-                program: tool.into(),
-                version: None,
-                source: evy_contracts::installs::Source::Found,
-            });
+            let programs = ["node", server_tool()].map(found);
             let [node, server] = programs.clone().map(|its| its.program);
             let expected = if node_is_its_own {
                 (vec![node], vec![server])
@@ -421,6 +428,12 @@ mod tests {
             };
             assert_eq!((programs, browser), expected, "{kind}");
         }
+        // Without the server, nothing here is about the browser tools.
+        let node = vec![found("node")];
+        let Checked::Agent { browser, .. } = Checked::agent(RuntimeKind::Hermes, node) else {
+            panic!("an agent");
+        };
+        assert_eq!(browser, Vec::<PathBuf>::new());
     }
 
     #[tokio::test]
