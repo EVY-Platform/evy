@@ -24,6 +24,7 @@ use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error, own_stop_runtime, send_prompt};
+use support::scripted_model::DefaultPort;
 
 #[path = "support/approval_harness.rs"]
 mod harness;
@@ -550,6 +551,7 @@ async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes; run by scripts/pre-push.sh --live"]
 async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
+    let default_port = DefaultPort::hold().await;
     let kind = RuntimeKind::Hermes;
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
     let (public, draft) = (&FX.files.public, &FX.files.draft);
@@ -608,7 +610,8 @@ async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
     assert!(turn.scheduled.is_none());
     assert_eq!(turn.user_text, scenario.prompt);
     assert!(turn.assistant_text.contains(&scenario.answer), "{turn:?}");
-    bench.finish().await.assert_default_port_untouched();
+    bench.finish().await;
+    default_port.assert_untouched();
 }
 
 /// Hermes reads a relative path against the folder the model last moved its terminal to.

@@ -3,8 +3,8 @@
 //! [`sessions`]), with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral
 //! loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides
 //! are ignored).
-//! Installs the runtimes on first use; no model or accounts needed. The default Ollama port must be
-//! free, as the tests check that nothing goes there: quit Ollama first. Run with
+//! Installs the runtimes on first use; no model or accounts needed. Two tests hold the
+//! default Ollama port, to check that nothing goes there: quit Ollama first. Run with
 //! `cargo test -p evy-host --test live_tools -- --ignored --nocapture --test-threads=1`.
 //!
 //! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; the
@@ -41,7 +41,7 @@ use support::live::{
     Dir, HookRoute, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down,
     wait_until_ready,
 };
-use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn};
+use support::scripted_model::{self, DefaultPort, ModelFixture, Reply, Script, ToolCall, Turn};
 
 #[path = "live_tools/sessions.rs"]
 mod sessions;
@@ -127,6 +127,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
+    let default_port = DefaultPort::hold().await;
     let script = Arc::new(ScheduleScript::default());
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
@@ -220,7 +221,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     shut_down(host).await;
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
-    model.assert_default_port_untouched();
+    default_port.assert_untouched();
 }
 
 /// With the packaged settings Pi plans for the window Ollama serves, so a prompt longer than
@@ -232,6 +233,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Pi; run by scripts/pre-push.sh --live"]
 async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
+    let default_port = DefaultPort::hold().await;
     let b = &FX.long_prompt;
     let script = Arc::new(RecordingScript::default());
     let model = ModelFixture::start(script.clone()).await;
@@ -257,7 +259,7 @@ async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
     conn.shutdown(TIMING.short_timeout()).await;
     adapter.stop().await.unwrap();
     runtimes.assert_none_left().await;
-    model.assert_default_port_untouched();
+    default_port.assert_untouched();
 
     // A compaction would have asked the model for a summary first, and a retry asks again.
     let requests = script.requests.lock().unwrap();

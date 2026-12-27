@@ -5,9 +5,8 @@
 //!
 //! The server (routes, version, completion envelope and the environment that points EVY at it)
 //! is the `model` section of `config/fixtures/host/live_tools.json`. Ambient Ollama and model
-//! overrides are cleared, and the packaged default Ollama port is held so a request that
-//! ignored the override is counted. A test that checks for such requests fails if the port was
-//! taken: quit Ollama, and run the tests one at a time (`--test-threads=1`).
+//! overrides are cleared. A test that checks that no request ignored that holds Ollama's own port
+//! ([`DefaultPort`]); no other test touches it, as the owner's Ollama may be there.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -326,8 +325,6 @@ pub(crate) struct ModelFixture {
     pub state: Arc<FixtureState>,
     /// The host settings, pointing at this fixture.
     pub settings: Settings,
-    /// Holds the packaged default Ollama port, counting connections to it, or says why it cannot.
-    sentinel: std::io::Result<(Arc<AtomicUsize>, JoinHandle<()>)>,
     task: JoinHandle<()>,
 }
 
@@ -345,7 +342,6 @@ impl ModelFixture {
         let origin = SERVER.origin.replace("{addr}", &addr.to_string());
         let env = env.with(env_name(&SERVER.origin_target), origin);
         let settings = Settings::resolve(&env).expect("fixture settings");
-        let sentinel = Self::hold_default_port().await;
         let state = Arc::new(FixtureState {
             model: settings.model().id().to_owned(),
             base: settings.model().base().to_owned(),
@@ -377,40 +373,7 @@ impl ModelFixture {
         Self {
             state,
             settings,
-            sentinel,
             task,
-        }
-    }
-
-    /// Hold the packaged default Ollama port, so a request that ignored the override is seen. An
-    /// occupied port belongs to a real service: leave it alone, and
-    /// [`Self::assert_default_port_untouched`] fails.
-    async fn hold_default_port() -> std::io::Result<(Arc<AtomicUsize>, JoinHandle<()>)> {
-        let defaults = Settings::defaults();
-        let url = defaults.model().ollama().url();
-        let port = url.port_or_known_default().expect("Ollama's port");
-        let listener = tokio::net::TcpListener::bind((SERVER.listener.ip(), port)).await?;
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        let task = tokio::spawn(async move {
-            while listener.accept().await.is_ok() {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        Ok((hits, task))
-    }
-
-    pub(crate) fn assert_default_port_untouched(&self) {
-        match &self.sentinel {
-            Ok((hits, _)) => assert_eq!(
-                hits.load(Ordering::SeqCst),
-                0,
-                "a request went to the packaged default Ollama port"
-            ),
-            Err(e) => panic!(
-                "the packaged default Ollama port could not be watched ({e}): quit Ollama, and run \
-                 the tests with --test-threads=1"
-            ),
         }
     }
 
@@ -454,9 +417,50 @@ impl ModelFixture {
 impl Drop for ModelFixture {
     fn drop(&mut self) {
         self.task.abort();
-        if let Ok((_, task)) = &self.sentinel {
-            task.abort();
-        }
+    }
+}
+
+/// Holds the packaged default Ollama port and counts the connections to it, so a request that ignored
+/// the override is seen.
+pub(crate) struct DefaultPort {
+    hits: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+
+impl DefaultPort {
+    pub(crate) async fn hold() -> DefaultPort {
+        let defaults = Settings::defaults();
+        let url = defaults.model().ollama().url();
+        let port = url.port_or_known_default().expect("Ollama's port");
+        let listener = tokio::net::TcpListener::bind((SERVER.listener.ip(), port)).await;
+        let listener = listener.unwrap_or_else(|e| {
+            panic!(
+                "the packaged default Ollama port cannot be watched ({e}): quit Ollama, and run \
+                 the tests with --test-threads=1"
+            )
+        });
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let task = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        DefaultPort { hits, task }
+    }
+
+    pub(crate) fn assert_untouched(&self) {
+        assert_eq!(
+            self.hits.load(Ordering::SeqCst),
+            0,
+            "a request went to the packaged default Ollama port"
+        );
+    }
+}
+
+impl Drop for DefaultPort {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 

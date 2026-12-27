@@ -20,7 +20,7 @@ use support::live::{
     Dir, assert_not_held, host_config, permission_history, send_prompt, shut_down,
     wait_until_ready, workspace,
 };
-use support::scripted_model::ModelFixture;
+use support::scripted_model::{DefaultPort, ModelFixture};
 
 struct Finished {
     runtime: RuntimeKind,
@@ -288,6 +288,7 @@ fn assert_history_imported(model: &ModelFixture, source: RuntimeKind) {
 }
 
 async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action: Destination) {
+    let default_port = DefaultPort::hold().await;
     let fx = &FX.workspace_writes;
     let dir = Dir::new();
     let layout = DataLayout::new(&dir.path);
@@ -384,7 +385,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     shut_down(host).await;
     guard.assert_none_left().await;
-    model.assert_default_port_untouched();
+    default_port.assert_untouched();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
