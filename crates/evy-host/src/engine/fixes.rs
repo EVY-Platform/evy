@@ -15,6 +15,7 @@ use anyhow::Result;
 use evy_contracts::messages::{EvyMessage, HoldReason, MessageKind};
 use evy_contracts::parts::{FixKind, PartHealth, PartId, PartStatus, REPAIR_TEXT};
 
+use super::checks::CheckFault;
 use super::fixes_state::{
     AfterHand, Applies, By, End, Fix, FixFailed, FixHandler, FixMsg, FixWork, Fixes, Hand, How,
     Mend, State, Stopper, Target, silent,
@@ -115,6 +116,7 @@ impl Core {
             self.take_failed_parts();
         }
         self.note_model_failure();
+        self.tend_browser_server();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
         }
@@ -690,12 +692,20 @@ impl Core {
     }
 
     fn check_need(&mut self, tool: &str) -> Option<u64> {
+        // The fix that ended may have brought it, and the check can end before the next look at the tools.
+        self.note_browser_server();
         let need = self.fixes.handlers.need(tool)?.need.clone();
         let op = self.next_op();
+        let mut clock = self.clock.clone();
+        let late = clock.now() + self.agent_check_limit();
         let judged = move |result| TaskMsg::Fix(FixMsg::Judged { op, result });
-        self.spawn_task(async move { judged(need.check().await) }, move |panic| {
-            judged(Err(panic))
-        });
+        let check = async move {
+            tokio::select! {
+                checked = need.check() => judged(checked),
+                () = clock.wait(Some(late)) => judged(Err(CheckFault::Late.reason())),
+            }
+        };
+        self.spawn_task(check, move |panic| judged(Err(panic)));
         Some(op)
     }
 

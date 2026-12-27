@@ -179,6 +179,11 @@ impl FakeTool {
         self.state().found = Some(self.at(version, source));
     }
 
+    /// It is not there any more.
+    pub fn vanish(&self) {
+        self.state().found = None;
+    }
+
     /// The program that is there is at `program`.
     pub fn move_to(&self, program: PathBuf) {
         if let Some(found) = &mut self.state().found {

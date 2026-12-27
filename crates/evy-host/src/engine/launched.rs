@@ -13,7 +13,7 @@ use super::facts::contract::ToolRule;
 use super::grants::NewGrant;
 use crate::config::limits::ToolLimits;
 use crate::deps::provider::Resolved;
-use crate::runtime::browser::FirstStep;
+use crate::runtime::browser::BrowserTools;
 
 /// The launch whose runtime is running or starting, as its hook sees it.
 pub(super) struct Launched {
@@ -36,9 +36,10 @@ pub(super) struct Launched {
     pub limits: ToolLimits,
     /// What its runtime runs from, once the launch is up.
     pub programs: Vec<Resolved>,
-    /// What the owner does once so this launch's browser server can attach; `None` until the
-    /// launch is up.
-    pub first_step: Option<FirstStep>,
+    /// Its browser server, or why it has none; `None` until the launch is up.
+    pub browser: Option<BrowserTools>,
+    /// Its browser server was not there at some time since it is up.
+    pub lacked_server: bool,
     /// The model its agent runs; `None` until the launch is up.
     pub model: Option<String>,
 }

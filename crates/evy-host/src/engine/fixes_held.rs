@@ -10,11 +10,13 @@ use evy_contracts::messages::HoldReason;
 use evy_contracts::parts::{FixKind, PartId};
 use evy_contracts::runtime_names::RuntimeKind;
 
+use super::browser_tools::server_target;
 use super::fixes_state::{End, FixHandler, Mend, State, Target};
 use super::local_file::Hold;
 use super::{Core, Exit};
 use crate::config::Component;
 use crate::deps::{self, InstallHolds, Purpose};
+use crate::runtime::browser::server_tool;
 
 /// What each part that is no agent runs from.
 const RUNS_FROM: [(PartId, Purpose); 2] = [
@@ -28,11 +30,24 @@ fn tools_of(part: PartId) -> Vec<&'static str> {
         return Vec::new();
     };
     if let Some(kind) = part.as_agent() {
-        return registry.run_by(kind).unwrap_or_default();
+        return registry.agent_tools(kind).unwrap_or_default();
     }
     let its = RUNS_FROM.iter().find(|(of, _)| *of == part);
     let tool = its.and_then(|(_, purpose)| registry.chosen(*purpose));
     tool.map_or_default(|tool| registry.needed_first(tool).unwrap_or_default())
+}
+
+/// What the browser tools need, in the order it is installed.
+fn browser_tools() -> Vec<&'static str> {
+    let registry = deps::registry().ok();
+    let needed = registry.and_then(|registry| registry.needed_first(server_tool()).ok());
+    needed.unwrap_or_default()
+}
+
+/// The preparation of the agent `kind` installs `tool`, for itself or for the browser tools.
+fn runs_from(kind: RuntimeKind, tool: &str) -> bool {
+    let tools = deps::registry().and_then(|registry| registry.run_by(kind));
+    tools.is_ok_and(|tools| tools.contains(&tool))
 }
 
 impl Core {
@@ -57,7 +72,7 @@ impl Core {
     /// classifier installs has none: both read `local.json`.
     fn holders(&self, tool: &str) -> Vec<InstallHolds> {
         let mut holders: Vec<InstallHolds> = (RuntimeKind::ALL.into_iter())
-            .filter(|kind| tools_of(PartId::agent(*kind)).contains(&tool))
+            .filter(|kind| runs_from(*kind, tool))
             .map(|kind| self.adapter(kind).install_holds())
             .collect();
         if tools_of(PartId::Ollama).contains(&tool) {
@@ -69,15 +84,19 @@ impl Core {
     /// What cannot be fixed while `held`, a tool or a part, is held.
     fn held_target(&self, held: &str) -> Option<Target> {
         let itself = (PartId::ALL.into_iter()).find(|part| part.as_str() == held);
-        let agents = [self.kind].into_iter().chain(RuntimeKind::ALL);
+        let runs = |part: &PartId| tools_of(*part).contains(&held);
         let others = RUNS_FROM.iter().map(|(part, _)| *part);
-        let mut with_tools = agents.map(PartId::agent).chain(others);
+        let mut others = RuntimeKind::ALL
+            .map(PartId::agent)
+            .into_iter()
+            .chain(others);
+        let in_use = Some(PartId::agent(self.kind)).filter(runs);
+        let browser = || browser_tools().contains(&held).then(server_target);
         (itself.map(Target::Part))
             .or_else(|| self.fixes.handlers.need_of(held))
-            .or_else(|| {
-                let part = with_tools.find(|part| tools_of(*part).contains(&held))?;
-                Some(Target::Part(part))
-            })
+            .or_else(|| in_use.map(Target::Part))
+            .or_else(browser)
+            .or_else(|| others.find(runs).map(Target::Part))
     }
 
     /// What of `target` waits for me: a tool it is fixed with, or itself.
@@ -86,6 +105,7 @@ impl Core {
         let mut names = vec![itself.as_str()];
         match target {
             Target::Part(part) => names.extend(tools_of(*part)),
+            Target::Tool(_) if *target == server_target() => names.extend(browser_tools()),
             Target::Tool(tool) => {
                 let need = self.fixes.handlers.need(tool);
                 if let Some(FixHandler::Tool(installs)) = need.map(|need| &need.handler) {

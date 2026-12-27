@@ -5,6 +5,7 @@ use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::parts::{FixKind, REPAIR_TEXT};
 use evy_host::deps::provider::WentBack;
 use evy_host::runtime::fake::FakeOpen;
+use evy_test_support::processes::kill;
 
 use super::*;
 use crate::fixes::{failed, line, record};
@@ -343,7 +344,7 @@ async fn an_agent_that_is_not_there_is_not_installed_to_judge_an_update() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_browser_server_update_that_fails_its_own_check_is_put_back_and_the_agent_runs() {
+async fn a_failed_update_of_the_browser_server_is_put_back_and_the_agent_stays_ready() {
     let computer = Computer::new();
     let browser = computer.tools[5].clone();
     browser.publish(NEW);
@@ -355,10 +356,41 @@ async fn a_browser_server_update_that_fails_its_own_check_is_put_back_and_the_ag
     assert_eq!(browser.settled(), [put_back()]);
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.messages, []);
+    assert_eq!(browser.installs(), 0, "nothing of it was fixed");
     let view = host.failed("chrome-devtools-mcp").await;
     assert_eq!(view.version.as_deref(), Some(OLD));
     // Pi ran from it: as EVY started, on the update, and on the one put back.
     assert_eq!(computer.host.fakes.pi.starts(), 3);
+    host.shutdown().await;
+}
+
+/// An agent that breaks says nothing about its browser server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_of_an_agent_never_puts_back_the_browser_server() {
+    let computer = Computer::new();
+    let (pi, browser) = (&computer.host.fakes.pi, computer.tools[5].clone());
+    let mut opts = Opts::default();
+    opts.hooks.restart_backoff = Some(Vec::new());
+    let mut host = computer.start_with(opts).await;
+    pi.hold_turns().unwrap();
+    host.streaming(&FX.prompts.greeting).await;
+    // It waits for my task to be put back.
+    browser.leave_pending(OLD, NEW, Source::Found);
+    browser.breaks_at(NEW);
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    pi.fail_next_starts(usize::MAX);
+    kill(pi.agent_pid().unwrap());
+    let told = host.offers(&["try_again"]).await;
+    let no_update = fill(
+        &REPAIR_TEXT.fix.record.skipped,
+        &[("reason", &REPAIR_TEXT.fix.record.no_update)],
+    );
+    let tried = record(&told);
+    assert!(
+        tried.contains(&line(FixKind::PutBack, &no_update)),
+        "{tried:?}"
+    );
+    assert_eq!(browser.settled(), []);
     host.shutdown().await;
 }
 
@@ -380,6 +412,12 @@ async fn an_update_that_no_agent_judges_is_put_back_after_my_task() {
     let reply = host.finish(&chat).await;
     assert!(reply.error.is_none(), "{reply:?}");
     assert_eq!(computer.settled("chrome-devtools-mcp").await, [put_back()]);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    // Going back is all it takes.
+    let fix = |e: &Event| matches!(e, Event::MessageChanged(m) if m.kind == MessageKind::Fix);
+    assert!(!host.seen.iter().any(fix), "{:?}", host.seen);
+    assert_eq!(browser.installs(), 0);
     host.shutdown().await;
 }
 

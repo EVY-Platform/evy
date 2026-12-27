@@ -14,6 +14,8 @@ mod admission;
 mod agent_fixes;
 mod approval;
 pub(crate) mod audit;
+mod browser_state;
+mod browser_tools;
 mod check_session;
 mod checks;
 mod classifier;
@@ -313,6 +315,7 @@ pub(crate) struct Core {
     model_rx: Option<watch::Receiver<crate::api::model::ModelStatus>>,
     /// What the fixes of the model go by.
     model_failure: model_fixes::Failure,
+    browser: browser_state::BrowserState,
 
     events: mpsc::UnboundedSender<Event>,
     snapshot_tx: watch::Sender<HostSnapshot>,

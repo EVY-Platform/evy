@@ -499,15 +499,15 @@ impl Core {
             conn,
             info,
             model,
-            first_step,
+            browser,
         } = started;
         self.settle_model(&model);
         let programs = self.adapter(self.kind).programs();
         if let Some(launched) = self.launched.as_mut() {
             launched.programs = programs;
-            launched.first_step = Some(first_step);
             launched.model = Some(model.model);
         }
+        self.note_browser(browser);
         self.log.info(
             Component::Engine,
             format!(

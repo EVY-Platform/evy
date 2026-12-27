@@ -9,6 +9,9 @@ use evy_host::runtime::fake::FakeOpen;
 use super::waiting::message;
 use super::*;
 
+#[path = "hooks/browser.rs"]
+mod browser;
+
 /// The text the runtime is stopped with, once its stop ended in `stop`.
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
     let stops = &APPROVAL_TEXT["runtime_stops"];

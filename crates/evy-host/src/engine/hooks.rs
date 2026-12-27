@@ -66,7 +66,8 @@ impl Core {
             calls: Vec::new(),
             limits,
             programs: Vec::new(),
-            first_step: None,
+            browser: None,
+            lacked_server: false,
             model: None,
         });
         self.tool_server.issue_launch(number)
@@ -259,7 +260,8 @@ impl Core {
         let Some(step) = self
             .launched
             .as_ref()
-            .and_then(|launched| launched.first_step.clone())
+            .and_then(|launched| launched.browser.as_ref()?.server())
+            .map(|server| server.first_step.clone())
         else {
             return;
         };

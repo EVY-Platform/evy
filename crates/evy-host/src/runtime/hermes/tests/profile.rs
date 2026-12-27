@@ -240,7 +240,7 @@ fn a_server_i_added_stays() {
     let a = adapter(tmp.path());
     launch(&a).unwrap();
     let evys = tree(&a);
-    let browser = a.launch_now().browser.name;
+    let browser = a.launch_now().browser.server().unwrap().name.clone();
     edit(&a, |mine| {
         mine["mcp_servers"]["mine"] = json!({"command": "mine"});
         mine["mcp_servers"][&browser]["command"] = json!("another");
@@ -284,7 +284,10 @@ fn a_toolset_of_a_group_turned_off_is_taken_out() {
     let a = with(&[ToolGroup::Files, ToolGroup::Browser]);
     launch(&a).unwrap();
     let mut toolsets = native_tools::hermes_toolsets(&[ToolGroup::Files]);
-    toolsets.extend([a.launch_now().browser.name, "web".to_owned()]);
+    toolsets.extend([
+        a.launch_now().browser.server().unwrap().name.clone(),
+        "web".to_owned(),
+    ]);
     assert_eq!(tree(&a)["platform_toolsets"]["acp"], json!(toolsets));
 }
 

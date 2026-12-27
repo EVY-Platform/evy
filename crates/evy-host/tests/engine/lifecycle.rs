@@ -2,6 +2,7 @@
 
 use evy_contracts::ACP;
 use evy_contracts::installs::Source;
+use evy_contracts::parts::PartHealth;
 use evy_contracts::runtime_names::{Feature, Features};
 use evy_host::api::{Draft, StartRequest};
 use evy_host::deps::provider::Resolved;
@@ -835,4 +836,51 @@ async fn the_variable_alone_marks_a_process() {
     assert!(!ended.expect("the marked process ends").unwrap().success());
     assert!(alike.try_wait().unwrap().is_none(), "the unmarked one runs");
     assert!(!place.path.exists());
+}
+
+/// EVY says why there are no browser tools once, and each start tries again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_the_browser_server_starts_and_is_ready() {
+    let why = "browser support could not be installed: npm could not install it";
+    for kind in RuntimeKind::ALL {
+        let fixture = HostFixture::new();
+        let fake = match kind {
+            RuntimeKind::Pi => fixture.fakes.pi.clone(),
+            RuntimeKind::Hermes => fixture.fakes.hermes.clone(),
+        };
+        fake.lose_browser_server(why);
+        let mut host = fixture.ready_on(kind).await;
+        let text = format!(
+            "Browser tools are off: {why}. EVY tries again the next time {} starts. Everything else works.",
+            kind.display_name()
+        );
+        let says = |e: &Event| matches!(e, Event::MessageChanged(m) if m.text == text);
+        host.wait_event(says).await;
+        let rows = |s: &HostSnapshot| {
+            let mut parts = s.parts.iter();
+            let agent = parts.find(|part| part.id == PartId::agent(kind)).unwrap();
+            assert_eq!(agent.health, PartHealth::Ready);
+            let rows = agent.sub_checks.iter();
+            rows.map(|row| (row.name.clone(), row.failure.clone()))
+                .collect::<Vec<_>>()
+        };
+        let off = vec![("browser support".to_owned(), Some(why.to_owned()))];
+        assert_eq!(rows(&host.snap()), off);
+        host.prompt(None, &FX.prompts.probe).await.ok();
+
+        for there in [false, true] {
+            if there {
+                fake.find_browser_server();
+            }
+            let before = fake.starts();
+            host.send(Command::RestartRuntime);
+            wait_until("the next start", || fake.starts() == before + 1).await;
+            let snap = host.wait_ready(kind).await;
+            assert_eq!(rows(&snap), if there { vec![] } else { off.clone() });
+        }
+        assert_eq!(fake.browser_server_installs(), 2);
+        host.prompt(None, &FX.prompts.probe).await.ok();
+        assert_eq!(host.seen.iter().filter(|e| says(e)).count(), 1);
+        host.shutdown().await;
+    }
 }

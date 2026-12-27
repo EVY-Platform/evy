@@ -3,16 +3,16 @@
 //!
 //! Everything browser-specific is `config/runtimes/browser.json` (`Catalog`). `choose` picks the
 //! browser, `BrowserServer` is the server that attaches to it, and `FirstStep` is what the owner
-//! does once to let it. EVY never starts a browser.
+//! does to let it. EVY never starts a browser.
 //!
-//! The browser tools are a required part: a browser or a server that cannot be had fails the
-//! runtime's `prepare` or `start`.
+//! An agent starts without either: it has no browser tools when the server cannot be installed
+//! (`BrowserTools::Off`), and a browser is only needed at the first call of one of them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{
     Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
@@ -20,13 +20,15 @@ use evy_contracts::runtime_names::{
 use evy_contracts::{embedded, load};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{HostConfig, InstallSettings};
 use crate::deps::app_install::{AppInstaller, AppRecipe};
 use crate::deps::environment::HostEnvironment;
+use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
 use crate::deps::toolset::Programs;
-use crate::deps::{self, Purpose, command};
+use crate::deps::{self, InstallHolds, Purpose, command};
 use crate::disk::path_text;
 use crate::runtime::native_tools;
 use crate::runtime::programs::{NODE, ToolPrograms};
@@ -244,7 +246,7 @@ impl Catalog {
 }
 
 /// The tool that `config/dependencies.json` chooses for the browser tools.
-fn server_tool() -> &'static str {
+pub(crate) fn server_tool() -> &'static str {
     (deps::registry().ok())
         .and_then(|registry| registry.chosen(Purpose::BrowserTools))
         .expect("the packaged registry has a tool for the browser tools")
@@ -290,10 +292,23 @@ fn choose(
                 .iter()
                 .any(|path| installed(Path::new(&fill(path))))
         })?;
-    Some(BrowserChoice {
+    Some(with_own_folder(browser, os, home))
+}
+
+/// `browser`, with the folder it keeps its user data in.
+fn with_own_folder(browser: Browser, os: Os, home: &str) -> BrowserChoice {
+    let folder = &CATALOG.browsers[&browser].user_data_dir[&os];
+    let home = [(CATALOG.placeholders.home.as_str(), home)];
+    BrowserChoice {
         browser,
-        user_data_dir: PathBuf::from(fill(&CATALOG.browsers[&browser].user_data_dir[&os])),
-    })
+        user_data_dir: evy_contracts::fill(folder, &home).into(),
+    }
+}
+
+/// The browser to come where there is none: the one EVY installs, else the first of the preference.
+fn expected(os: Os, home: &str) -> BrowserChoice {
+    let evys = CATALOG.app_install.get(&os).map(|install| install.browser);
+    with_own_folder(evys.unwrap_or(CATALOG.preference[0]), os, home)
 }
 
 fn default_id(os: Os, reply: &str) -> Option<String> {
@@ -363,45 +378,75 @@ fn none_installed(os: Os) -> &'static str {
     &CATALOG.none_installed[&os]
 }
 
-/// The browser `find` names, or the one EVY installs when it names none. `install` is `None` where
-/// EVY has no browser to install: the runtime then does not start, and says so (`none_installed`).
-async fn find_or_install<F: Future<Output = Result<Option<BrowserChoice>>>>(
+/// Whether any browser the tools can drive is installed for the owner whose home is `home`. Only looks
+/// at paths.
+fn installed(os: Os, home: &str) -> bool {
+    choose(os, home, None, Path::exists).is_some()
+}
+
+/// The browsers of the owner, and the install of the one EVY brings where there is none.
+#[derive(Debug)]
+pub struct OwnersBrowsers {
     os: Os,
-    find: impl Fn() -> F,
+    home: String,
+    apps: AppInstaller,
+}
+
+impl OwnersBrowsers {
+    pub fn new(config: &HostConfig, owner: &HostEnvironment) -> Result<OwnersBrowsers> {
+        Ok(OwnersBrowsers {
+            os: Os::current()?,
+            home: path_text(&owner_home(owner)?)?.to_owned(),
+            apps: AppInstaller::new(
+                config.layout().install_work_dir(),
+                *config.settings.install(),
+                owner.clone(),
+            ),
+        })
+    }
+
+    /// Whether there is one. Only looks at paths.
+    pub fn any(&self) -> bool {
+        installed(self.os, &self.home)
+    }
+
+    /// What I do myself where EVY has none to install.
+    pub fn by_hand(&self) -> Option<&'static str> {
+        let evys = CATALOG.app_install.contains_key(&self.os);
+        (!evys).then(|| none_installed(self.os))
+    }
+
+    /// Installs the one EVY brings. The error says why there is still none.
+    pub async fn install(&self, progress: &ProgressSink) -> Result<()> {
+        let install = CATALOG.app_install.get(&self.os).map(async |install| {
+            let home = [(CATALOG.placeholders.home.as_str(), self.home.as_str())];
+            let destination = evy_contracts::fill(&install.app.destination, &home);
+            let destination = Path::new(&destination);
+            self.apps.clear_app(&install.app, destination).await?;
+            let label = &CATALOG.browsers[&install.browser].label;
+            (self
+                .apps
+                .install_app(&install.app, label, destination, progress))
+            .await
+        });
+        install_browser(self.os, || self.any(), install).await
+    }
+}
+
+/// Has `install` bring a browser, unless `find` finds one. `None`: EVY has none for this `os`.
+async fn install_browser(
+    os: Os,
+    find: impl Fn() -> bool,
     install: Option<impl Future<Output = Result<()>>>,
-) -> Result<BrowserChoice> {
-    if let Some(choice) = find().await? {
-        return Ok(choice);
+) -> Result<()> {
+    if find() {
+        return Ok(());
     }
     if let Some(install) = install {
-        install.await.context(none_installed(os))?;
+        install.await?;
     }
-    find().await?.context(none_installed(os))
-}
-
-impl AppInstall {
-    fn destination(&self, host: &HostEnvironment) -> Result<PathBuf> {
-        let home = owner_home(host)?;
-        let home = [(CATALOG.placeholders.home.as_str(), path_text(&home)?)];
-        Ok(evy_contracts::fill(&self.app.destination, &home).into())
-    }
-}
-
-async fn owners(
-    programs: &ToolPrograms,
-    apps: &AppInstaller,
-    progress: &ProgressSink,
-) -> Result<BrowserChoice> {
-    let os = Os::current()?;
-    let find = || detect(programs);
-    let Some(install) = CATALOG.app_install.get(&os) else {
-        return find_or_install(os, find, None::<std::future::Ready<Result<()>>>).await;
-    };
-    let destination = install.destination(programs.owner())?;
-    apps.clear_app(&install.app, &destination).await?;
-    let label = &CATALOG.browsers[&install.browser].label;
-    let install = apps.install_app(&install.app, label, &destination, progress);
-    find_or_install(os, find, Some(install)).await
+    ensure!(find(), none_installed(os));
+    Ok(())
 }
 
 /// The browser server found on this computer, on the Node.js found. It attaches to the running browser:
@@ -435,12 +480,6 @@ impl FirstStep {
             text: entry.first_step.clone(),
             unreachable: CATALOG.servers[&entry.server].unreachable.clone(),
         }
-    }
-
-    /// The step of the browser tried first when the owner's default is none of them.
-    #[cfg(feature = "test-support")]
-    pub(crate) fn preferred() -> FirstStep {
-        FirstStep::of(CATALOG.preference[0])
     }
 
     /// Whether `reply` says the server could not attach.
@@ -482,10 +521,64 @@ fn server(choice: &BrowserChoice, programs: &Programs, owner_path: &str) -> Resu
     })
 }
 
+/// The browser tools of one launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BrowserTools {
+    On {
+        server: BrowserServer,
+        /// The owner has a browser the tools can drive.
+        installed: bool,
+    },
+    /// The launch has none of them.
+    Off(Off),
+}
+
+/// Why there is no browser server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Off {
+    /// In a sentence, without its full stop.
+    pub reason: String,
+    /// The whole error.
+    pub details: String,
+}
+
+impl BrowserTools {
+    pub(crate) fn server(&self) -> Option<&BrowserServer> {
+        match self {
+            BrowserTools::On { server, .. } => Some(server),
+            BrowserTools::Off(_) => None,
+        }
+    }
+
+    pub(crate) fn off(&self) -> Option<&Off> {
+        match self {
+            BrowserTools::On { .. } => None,
+            BrowserTools::Off(off) => Some(off),
+        }
+    }
+
+    /// Those of a launch that attaches to nothing, with the browser tried first.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preferred(installed: bool) -> BrowserTools {
+        let first_step = FirstStep::of(CATALOG.preference[0]);
+        BrowserTools::On {
+            server: BrowserServer {
+                name: CATALOG.browsers[&CATALOG.preference[0]].server.clone(),
+                command: String::new(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                tools: Vec::new(),
+                first_step,
+            },
+            installed,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct LaunchGroups {
     pub groups: Vec<ToolGroup>,
-    pub browser: BrowserServer,
+    pub browser: BrowserTools,
 }
 
 /// Finds what each launch of one runtime turns on: its groups, and the browser they drive.
@@ -494,10 +587,40 @@ pub(crate) struct NativeLaunch {
     pub(super) groups: Vec<ToolGroup>,
     target: BrowserTarget,
     server: ToolPrograms,
-    apps: AppInstaller,
-    /// The browser the last `prepare` found, for the `start` that follows it, so a launch looks for
-    /// it once.
-    prepared: Mutex<Option<BrowserChoice>>,
+    /// What the last `prepare` found, for the `start` that follows it, so a launch looks once.
+    prepared: Mutex<Option<Prepared>>,
+    /// The last install of the server.
+    install: Mutex<Option<ServerInstall>>,
+}
+
+/// The browser that was found, unless the server could not be had.
+type Prepared = Result<Option<BrowserChoice>, Off>;
+
+/// An install of the browser server, which can be ended while the rest of its `prepare` goes on.
+#[derive(Clone, Debug, Default)]
+pub struct ServerInstall {
+    /// Cancelled once it is over, too.
+    end: CancellationToken,
+    /// Why it was ended.
+    why: Arc<OnceLock<String>>,
+}
+
+impl ServerInstall {
+    /// `work` to its end. The error is why it was ended before.
+    pub(super) async fn run<T>(&self, work: impl Future<Output = T>) -> Result<T, String> {
+        let _over = self.end.clone().drop_guard();
+        let done = self.end.run_until_cancelled(work).await;
+        done.ok_or_else(|| self.why.get().cloned().unwrap_or_default())
+    }
+
+    pub(super) fn runs(&self) -> bool {
+        !self.end.is_cancelled()
+    }
+
+    pub(crate) fn stop(&self, why: String) {
+        self.why.get_or_init(|| why);
+        self.end.cancel();
+    }
 }
 
 impl NativeLaunch {
@@ -505,17 +628,14 @@ impl NativeLaunch {
         kind: RuntimeKind,
         config: &HostConfig,
         owner: HostEnvironment,
+        holds: InstallHolds,
     ) -> NativeLaunch {
         NativeLaunch {
             groups: config.settings.native_tools(kind).to_vec(),
             target: config.browser.clone(),
-            apps: AppInstaller::new(
-                config.layout().install_work_dir(),
-                *config.settings.install(),
-                owner.clone(),
-            ),
-            server: ToolPrograms::new(server_tool(), config, owner),
+            server: ToolPrograms::new(server_tool(), config, owner, holds),
             prepared: Mutex::new(None),
+            install: Mutex::new(None),
         }
     }
 
@@ -524,43 +644,104 @@ impl NativeLaunch {
         self.server.found()
     }
 
+    /// Installs the server where it is missing, and no browser. A server that cannot be had turns the
+    /// tools off for this launch: it fails only when the owner's home or search path is not known.
     pub(crate) async fn ensure(&self, progress: &ProgressSink) -> Result<LaunchGroups> {
-        let choice = match &self.target {
-            BrowserTarget::Owners => owners(&self.server, &self.apps, progress).await?,
-            BrowserTarget::Profile(choice) => choice.clone(),
-        };
-        let programs = self.server.ensure(progress).await?;
-        let launch = self.launch(&choice, &programs)?;
-        *self.prepared() = Some(choice);
+        let programs = self.install_server(progress).await;
+        let browser = self.find().await?;
+        let launch = self.launch(browser.as_ref(), programs.as_ref())?;
+        *self.prepared() = Some(programs.map(|_| browser));
         Ok(launch)
     }
 
-    fn launch(&self, choice: &BrowserChoice, programs: &Programs) -> Result<LaunchGroups> {
+    async fn install_server(&self, progress: &ProgressSink) -> Result<Programs, Off> {
+        let install = ServerInstall::default();
+        *self.last_install() = Some(install.clone());
+        let ended = install.run(self.server.ensure(progress)).await;
+        (ended.unwrap_or_else(|why| Err(anyhow!(why)))).map_err(|error| self.off(&error))
+    }
+
+    /// The install of the server that runs now.
+    pub(super) fn install(&self) -> Option<ServerInstall> {
+        self.last_install().clone().filter(ServerInstall::runs)
+    }
+
+    /// Why there is no server, after `error`: what was not installed says it best.
+    fn off(&self, error: &anyhow::Error) -> Off {
+        let registry = deps::registry().ok();
+        let not_installed = registry.and_then(|registry| {
+            let tools = registry.needed_first(server_tool()).ok()?;
+            tools.into_iter().find_map(|tool| {
+                let why = self.server.holds().why(tool)?;
+                let values = [("tool", registry.label(tool).ok()?), ("reason", &why)];
+                Some(evy_contracts::fill(&MESSAGES.why_not, &values))
+            })
+        });
+        Off {
+            reason: not_installed.unwrap_or_else(|| error.to_string()),
+            details: format!("{error:#}"),
+        }
+    }
+
+    /// The browser the tools drive. `None`: the owner has none of them.
+    async fn find(&self) -> Result<Option<BrowserChoice>> {
+        match &self.target {
+            BrowserTarget::Owners => detect(&self.server).await,
+            BrowserTarget::Profile(choice) => Ok(Some(choice.clone())),
+        }
+    }
+
+    /// Without a browser, the server is given the folder of the one EVY expects to come.
+    fn launch(
+        &self,
+        browser: Option<&BrowserChoice>,
+        programs: Result<&Programs, &Off>,
+    ) -> Result<LaunchGroups> {
         let owner_path = native_tools::owner_path(self.server.owner())
             .context("the owner's search path is not known")?;
+        let tools = match programs {
+            Err(off) => BrowserTools::Off(off.clone()),
+            Ok(programs) => {
+                let expected = match browser {
+                    Some(choice) => choice.clone(),
+                    None => expected(
+                        Os::current()?,
+                        path_text(&owner_home(self.server.owner())?)?,
+                    ),
+                };
+                BrowserTools::On {
+                    server: server(&expected, programs, &owner_path)?,
+                    installed: browser.is_some(),
+                }
+            }
+        };
         Ok(LaunchGroups {
             groups: self.groups.clone(),
-            browser: server(choice, programs, &owner_path)?,
+            browser: tools,
         })
     }
 
-    /// What a start launches. The browser the last `prepare` found serves one start: the next (a
-    /// restart) looks for the browser again.
+    /// What a start launches. What the last `prepare` found serves one start: the next (a restart)
+    /// looks again. Installs nothing.
     pub(crate) async fn for_start(&self) -> Result<LaunchGroups> {
         let kept = self.prepared().take();
-        let programs = self.server.for_start().await?;
-        let choice = match (kept, &self.target) {
-            (Some(choice), _) => choice,
-            (None, BrowserTarget::Owners) => {
-                (detect(&self.server).await?).context(none_installed(Os::current()?))?
-            }
-            (None, BrowserTarget::Profile(choice)) => choice.clone(),
+        let programs = match &kept {
+            Some(Err(off)) => Err(off.clone()),
+            _ => (self.server.now().await).map_err(|error| self.off(&error)),
         };
-        self.launch(&choice, &programs)
+        let browser = match kept {
+            Some(Ok(browser)) => browser,
+            _ => self.find().await?,
+        };
+        self.launch(browser.as_ref(), programs.as_ref())
     }
 
-    fn prepared(&self) -> MutexGuard<'_, Option<BrowserChoice>> {
+    fn prepared(&self) -> MutexGuard<'_, Option<Prepared>> {
         (self.prepared.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn last_install(&self) -> MutexGuard<'_, Option<ServerInstall>> {
+        (self.install.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
@@ -575,7 +756,7 @@ impl NativeLaunch {
             panic!("a test names its own profile");
         };
         let programs = crate::runtime::fake_home::programs(self.home());
-        self.launch(choice, &programs).unwrap()
+        self.launch(Some(choice), Ok(&programs)).unwrap()
     }
 }
 

@@ -112,13 +112,15 @@ impl Core {
         } = self.found(part);
         let subject = self.subject(part);
         let check = (subject.as_ref()).and_then(|subject| self.health.of(subject));
+        let mut sub_checks = check.map_or_default(|check| check.sub_checks.clone());
+        sub_checks.extend((part.id.as_agent()).and_then(|kind| self.browser_row(kind)));
         PartStatus {
             id: part.id,
             name: part.name.clone(),
             health,
             step,
             waits_for,
-            sub_checks: check.map_or_default(|check| check.sub_checks.clone()),
+            sub_checks,
             checked: (subject.as_ref())
                 .filter(|_| check.is_some_and(|check| check.last.is_some()))
                 .map(|subject| self.asked_for(subject)),
@@ -218,7 +220,7 @@ impl Core {
             Runtime::Running(_) => {}
         }
         let kind = self.kind;
-        if let Some(failure) = (self.tools).look_failure(|tool| tool.runtimes.contains(&kind)) {
+        if let Some(failure) = (self.tools).look_failure(|tool| tool.judges.contains(&kind)) {
             return Found::failed(failure);
         }
         let agent = self.last_check(part);
@@ -344,12 +346,7 @@ impl Core {
             },
             Subject::EvysModel => Checked::EvysModel(self.evys_target()),
             Subject::AgentsModel { target, .. } => Checked::Model(target.clone()),
-            Subject::Agent(_) => {
-                let programs = self.adapter(self.kind).programs();
-                Checked::Agent {
-                    programs: programs.into_iter().map(|p| p.program).collect(),
-                }
-            }
+            Subject::Agent(_) => Checked::agent(self.kind, self.adapter(self.kind).programs()),
         }
     }
 
@@ -463,6 +460,14 @@ impl Core {
     pub(super) fn model_check_limit(&self) -> Duration {
         (parts::packaged().iter())
             .find(|part| part.full.check == Check::Model)
+            .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
+    }
+
+    /// How long the full check of the agent in use takes at most.
+    pub(super) fn agent_check_limit(&self) -> Duration {
+        let agent = PartId::agent(self.kind);
+        (parts::packaged().iter())
+            .find(|part| part.id == agent)
             .map_or_default(|part| Limit::total(&part.full.limit, &self.config.settings))
     }
 

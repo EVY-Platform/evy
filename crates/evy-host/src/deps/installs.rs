@@ -33,7 +33,7 @@ pub(crate) static MESSAGES: LazyLock<Messages> =
 #[serde(deny_unknown_fields)]
 pub(crate) struct Messages {
     /// `{tool}` and what its installer does now, as `{step}`.
-    pub(super) installing: String,
+    pub(crate) installing: String,
     /// `{variable}` and the `{program}` it names, which is not the tool.
     pub(super) named: String,
     /// `{tool}`, which is in none of its places.
@@ -83,6 +83,8 @@ pub(crate) struct Messages {
     pub(super) not_removable: String,
     /// Another host installs something.
     waiting: String,
+    /// `{tool}` and the `{reason}`, in a sentence without its full stop.
+    pub(crate) why_not: String,
     /// `{tool}`, `{reason}`, and `{next}`: one of the two below.
     failed: String,
     /// `{minutes}` until the next attempt.
@@ -226,6 +228,12 @@ impl InstallHolds {
             Some(pause) => holds.insert(tool.to_owned(), pause),
             None => holds.remove(tool),
         };
+    }
+
+    /// Why the last install of `tool` was none, in a sentence without its full stop. `None`: nothing holds
+    /// it.
+    pub(crate) fn why(&self, tool: &str) -> Option<String> {
+        self.lock().get(tool).map(|pause| pause.why.clone())
     }
 
     /// Why `tool` is held, for whatever reason. The outer `None`: it is not.

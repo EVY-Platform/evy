@@ -42,7 +42,8 @@ pub(super) struct ToolPrograms {
     /// Made at the first use, whose error then says why there is none. Kept from then on, since it
     /// remembers how long to wait after a failed install.
     toolset: tokio::sync::Mutex<Option<Toolset>>,
-    /// The tools of the toolset that are not installed. Read and set while it installs, too.
+    /// The tools that are not installed, for all that the runtime runs from. Read and set while it
+    /// installs, too.
     holds: InstallHolds,
     found: Mutex<Programs>,
     /// The next start runs what [`Self::ensure`] just found.
@@ -54,13 +55,14 @@ impl ToolPrograms {
         tool: &'static str,
         config: &HostConfig,
         owner: HostEnvironment,
+        holds: InstallHolds,
     ) -> ToolPrograms {
         ToolPrograms {
             tool,
             config: config.clone(),
             owner,
             toolset: tokio::sync::Mutex::new(None),
-            holds: InstallHolds::default(),
+            holds,
             found: Mutex::default(),
             ensured: AtomicBool::new(false),
         }
@@ -126,6 +128,16 @@ impl ToolPrograms {
         };
         ensure!(known(&before) == known(&now), ProgramsChanged);
         Ok(now)
+    }
+
+    /// The programs a start runs, whatever the last one ran: those [`Self::ensure`] just found, else
+    /// those that are there now. Installs nothing.
+    pub(super) async fn now(&self) -> Result<Programs> {
+        if self.ensured.swap(false, Ordering::SeqCst) {
+            self.in_use().await
+        } else {
+            self.look().await
+        }
     }
 
     /// The programs of the last look while all of them are there, else those that are there now.

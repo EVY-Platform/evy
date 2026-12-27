@@ -22,6 +22,7 @@
     "unavailable": "EVY could not check this step, so it did not run.",
     "no_answer": "EVY could not check this step in time, so it did not run.",
     "not_enabled": "This tool is not turned on.",
+    "no_browser_tools": "The browser tools are off, because EVY could not install what they need, so this step did not run. Go on without a browser, or say that this task needs one.",
     "unknown_session": "EVY did not start this session, so this step did not run.",
     "repeated_call": "This step has no tool call id or was already checked, so it did not run.",
     "changed": "The file, or what its path leads to, changed after EVY checked it, so this step did not run.",

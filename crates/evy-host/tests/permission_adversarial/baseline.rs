@@ -92,6 +92,7 @@ impl Reason {
                 | Denial::NoAnswer
                 | Denial::StoreUnavailable
                 | Denial::Paused
+                | Denial::NoBrowserTools
                 | Denial::Unbound
                 | Denial::RelativePath
                 | Denial::AmbiguousPath,

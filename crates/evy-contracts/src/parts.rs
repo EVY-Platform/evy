@@ -26,6 +26,7 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub fix: FixTexts,
+    pub browser: BrowserTexts,
     pub stand_in: StandInTexts,
     pub unchecked: Unchecked,
     pub paused: PausedTexts,
@@ -35,6 +36,14 @@ pub struct RepairText {
     pub model: ModelTexts,
     pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
+}
+
+/// What EVY says of the browser tools, which no part needs.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTexts {
+    /// They are off, for `{reason}`, until `{agent}` starts again.
+    pub off: String,
 }
 
 /// What EVY says of a part it fixes. `{name}` is the part, and `{trouble}` what is wrong with each part of

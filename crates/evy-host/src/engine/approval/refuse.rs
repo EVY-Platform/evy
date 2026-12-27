@@ -80,7 +80,8 @@ impl Core {
 
     /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, or that
     /// needs a fix first, and pauses the task, also one that a switch lets finish. EVY's own tools need
-    /// no part. Gives `reply` back when nothing is in the way.
+    /// no part. A browser tool of a launch without any is only refused. Gives `reply` back when nothing is
+    /// in the way.
     pub(super) fn refuse_blocked(
         &mut self,
         tool: &str,
@@ -88,6 +89,10 @@ impl Core {
     ) -> Option<oneshot::Sender<CheckReply>> {
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
+        }
+        if self.lacks_browser_tools(tool) {
+            deny(reply, Denial::NoBrowserTools);
+            return None;
         }
         let wanted = match self.request_fix(tool) {
             Wanted::Nothing => None,

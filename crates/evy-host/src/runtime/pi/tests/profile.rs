@@ -341,7 +341,7 @@ fn a_server_i_added_stays() {
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
     let evys = tree(&a, mcp)["mcpServers"].clone();
-    let browser = a.launch_now().browser.name;
+    let browser = a.launch_now().browser.server().unwrap().name.clone();
     edit(&a, mcp, |mine| {
         mine["mcpServers"]["mine"] = json!({"command": "mine"});
         mine["mcpServers"][&browser] = json!({"command": "another"});
@@ -364,7 +364,10 @@ fn a_server_evy_does_not_render_this_launch_is_taken_out() {
     launch(&a).unwrap();
     let servers = tree(&a, mcp)["mcpServers"].clone();
     let names: Vec<_> = servers.as_object().unwrap().keys().collect();
-    assert_eq!(names, [&a.launch_now().browser.name]);
+    assert_eq!(
+        names,
+        [&a.launch_now().browser.server().unwrap().name.clone()]
+    );
 }
 
 #[tokio::test]

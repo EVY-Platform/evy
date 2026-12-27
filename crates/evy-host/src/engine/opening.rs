@@ -21,6 +21,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::browser_state::BrowserState;
 use super::data_folder::{self, Folder};
 #[cfg(feature = "test-support")]
 use super::fixes_state::FixHandler;
@@ -593,7 +594,9 @@ fn open<T>(
     let checker = StepChecker::new(parts.classifier.clone());
     let (model_failure, mut own) = model_fixes::open(&parts.model, config.settings.model());
     own.extend(checker.fixes());
-    let fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
+    let mut fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
+    let browser = BrowserState::new();
+    (fixes.handlers).register_need(browser.server_need());
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
@@ -631,6 +634,7 @@ fn open<T>(
         peers_rx: None,
         model_rx: None,
         model_failure,
+        browser,
         events,
         snapshot_tx,
         snap,
