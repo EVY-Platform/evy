@@ -35,14 +35,18 @@ cargo build && cargo run -p evy-desktop
 
 `cargo build` also makes `evy-classifier`, the program that checks each step of an agent. EVY starts it from the folder its own program is in, and says when it is missing. It downloads the program's library the first time it starts.
 
-Wait for **Ready** before you send a message. Press ⌘D (Ctrl+D on Linux) to inspect the runtime, model, peers and logs.
+The status line says **Ready** once every part EVY needs works. A message you send before that waits and goes out by itself. Press ⌘D (Ctrl+D on Linux) to inspect the runtime, model, peers and logs.
 
-The first start needs an internet connection and takes a while. EVY uses the Ollama, Pi, Hermes and Chrome or Edge this computer has, and installs what is missing with the official installers. That can ask for an administrator's password. It also downloads the model:
+The first start needs an internet connection and takes a while. EVY uses the Ollama and the agent (Pi or Hermes) this computer has, and installs what is missing with the official installers. That can ask for an administrator's password. It also downloads the model:
 
 | System | Model | Size |
 | --- | --- | ---: |
 | macOS | `qwen3.5:9b-mlx` | 8.9 GB |
 | Linux | `qwen3.5:9b` | 6.6 GB |
+
+When a [part EVY needs](docs/dev_notes.md#the-parts-evy-needs) is missing or stops working, EVY stops ordinary work and fixes it: your messages and a running task wait until it works. If EVY can't fix it, a message in a chat says why, with **Try again**. If your saved chats or permissions can't open, the start screen says so.
+
+EVY runs without a browser. On a Mac with neither Chrome nor Edge, it installs Chrome when a task first uses the browser. On Linux it asks you to install one then.
 
 ### Configuration
 

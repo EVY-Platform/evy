@@ -1,3 +1,5 @@
+> What EVY does when one of these parts fails is in Step 10 of the repair plan, `docs/plans/2026-12-16-repair-required-parts.md` (kept outside this repository), and in [What a failed check stops](../../../docs/architecture.html#repair-target).
+
 # Host replay 8b53130ffcc6
 
 Measured on 23 December 2026 at `862b36c5` on macOS aarch64 (Apple M4 Pro). Bundle `8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81`, beside its [validation report](8b53130ffcc6-validation.md). The sealed test split was not opened.

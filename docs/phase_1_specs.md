@@ -104,11 +104,11 @@ EVY runs Pi and Hermes natively, as ordinary processes under my account, with no
 
 ### Platform-specific installation checks
 
-EVY reuses working installations of Ollama, Pi and Hermes. When one is missing, EVY uses its official installer to get the latest release. A new version is eligible immediately, even if EVY has never tested that version. Run the usual readiness checks, including tool permission checks for Pi and Hermes. If a version proves incompatible, try the last version that worked on this computer, then the tested release. Skip duplicate versions and report which version was replaced. Preserve user settings throughout.
+EVY reuses working installations of Ollama, Pi and Hermes. When one is missing, EVY uses its official installer to get the latest release. A new version is eligible immediately, even if EVY has never tested that version. An agent's new version passes when its program runs, a throwaway session opens and EVY's hook attaches from it. The live tests prove that a tool is really blocked. If an update does not work with EVY, go back once to the copy the update set aside, also when I installed that copy, and name both versions. EVY keeps no history of versions that worked and no tested release. With no copy to go back to, continue with the [next fix](#repair-and-recovery). Preserve user settings throughout.
 
 **Devices that ship with EVY** include Ollama, the local model, Pi, the classifier and all dependencies needed for a first conversation. First launch must work without a network connection. Users can download additional models and install other runtimes later.
 
-**Computers and phones where the user downloads EVY** can use the internet throughout installation, including any downloads on first launch. EVY lists the missing components it will install, including the classifier and any required Node.js download, and shows progress. Browser support is one of them. Once ready, it can handle simple tasks offline before pairing.
+**Computers and phones where the user downloads EVY** can use the internet throughout installation, including any downloads on first launch. EVY lists the missing components it will install, including the classifier and any required Node.js download, and shows progress. The browser server is one of them. Chrome is not: see [Browsers](#browsers). Once ready, it can handle simple tasks offline before pairing.
 
 For each desktop and phone OS, record the installer or store build, supported hardware, supported runtimes and local model. Verify the signed EVY package and any pinned assets before activation. Test a newer release that passes all checks and one that fails and triggers rollback. Test on a clean device without developer tools or Docker, including a failed update and recovery. Measure the complete install with and without browser and model against the memory targets above. On iOS, package executable runtime components in accordance with the distribution rules. Exercise a clean install and foreground runtime switch on the shipped build. Test desktop minimisation and phone suspension separately from quitting the app. [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
 
@@ -119,7 +119,7 @@ For each desktop and phone OS, record the installer or store build, supported ha
 
 ### Each runtime's setup recipe
 
-- records a tested runtime version for recovery and pins the plugins its starter profile requires
+- pins the plugins its starter profile requires
 - identifies the native setup and launch commands
 - describes how to stop the runtime's background processes
 - accounts for plugins that store files or register background workers outside the profile directory
@@ -128,32 +128,39 @@ EVY applies starter defaults once and [preserves my settings](#preserving-settin
 
 ### Repair and recovery
 
-A missing required part pauses the work that depends on it. EVY may install independent dependencies concurrently. Resolve prerequisites first, run one [approved agent repair](#approved-repairs) at a time and retain the original paused task. If neither runtime can repair the other, report the dependency cycle and stop retrying. Resume once all parts needed by that task pass their checks.
+EVY checks every required part before anything goes out to an agent. A missing or broken one pauses ordinary work: messages wait in line, and a running task waits and carries on by itself. [`parts.json`](../config/parts.json) lists the parts, their checks and the fixes of each, in order. What a part needs is fixed first. Independent installs can run together. EVY makes each fix once and checks the part after it. When none helps, a message says what is wrong, what EVY tried and what I can do, with **Try again**. A fix I stop stays stopped, also after a restart, until I start it again. Agents repair nothing: that is [not built](#approved-repairs).
 
 | Case | Required behaviour and acceptance check |
 | --- | --- |
-| Several failures | Break Pi and remove the classifier while Hermes is missing. Verify one paused task, separate approval per part, no concurrent repair agents and one resumption. |
-| Agent and model ownership | Automatically reinstall only programs EVY installed. Version rollback still applies to incompatible user installations. Track model origin and digest. Automatically replace only a matching EVY-installed model. For user-installed, modified or unknown models, verify a separate replacement first. Require explicit consent before deleting or overwriting the original. Declining leaves it intact. |
-| Model configuration | For local context below 65,536 tokens, ask before a restart that could fix it. On refusal or when restart cannot help, use a separately named copy. For a remote outage, keep **Try again** and **Change model address** available while blocked. Validate the selected endpoint before resuming. Never repair the remote server or switch endpoints automatically. |
-| Saved chats | Start on a temporary store when saved chats cannot open. Request approval, repair the original, reopen it and recover pending messages once. For chat failures, use the startup error screen only if the temporary store also fails. |
-| Permissions | Create an empty database only on confirmed first setup. Preserve the original and recover grants, expiries, revocations and dispatch history together. Test a stale backup followed by a revocation. Never reinstate withdrawn access. Block ordinary work if recovery cannot establish the history. |
-| Messages | Queue messages during startup and repairs. Refuse new submissions during ordinary work. Return text and selections to an empty composer or keep a separate unsent draft alongside existing edits. Test both drafts after restart. |
+| Several failures | Break Pi and remove the classifier's library while Hermes is missing. Verify one paused task, messages that name each part (parts that fail together share one) and one resumption. |
+| Agents and tools | Reinstall by itself only programs EVY installed. Going back after a failed update also applies to copies it found. When nothing brings my agent back, run on the other one, and install it if it is missing. My choice stays, and EVY returns to my agent once it passes its check. |
+| Models | Keep the name and digest of each model EVY made or downloaded. Make again only EVY's own copy, and download again only a model EVY downloaded. Never replace, change or remove a model of mine. |
+| Model configuration | Use one context, 65,536 tokens, for every call. EVY's own copy of the model sets it, and EVY checks what the model really gets. By itself EVY never changes the settings of an Ollama it found, and never restarts one that answers. EVY changes nothing on another computer: when that model does not work, offer **Change the model** and **Try again**. Save a new address and model only after they pass the full check. Never switch to another address automatically. |
+| Saved chats | When the chat history cannot open, the start screen says why and offers **Try again** and **Start with a new chat history**. EVY never repairs it or restores it from a backup. The old file stays, under a name that ends in `.broken-` and the time. This computer then becomes a new one to my others: I add it again on each, and it gets the conversations they hold. |
+| Permissions | The same, with **Start with no saved permissions**. EVY then asks about everything again. Create an empty store only at first setup or when I press that button. Never bring back an older copy, because it could hold access I withdrew. |
+| Messages | Accept a message whenever EVY can save it, also during startup, a fix, an update, a switch and a task. It waits in line and goes out in order, or corrects the running task when it is about it. Refuse one only when it is over 32,768 bytes, when 20 already wait or when EVY cannot save it. A refused message stays as a draft, together with one I already started. Test the line and the drafts of two chats after a restart. |
 
 ### Interrupted actions
 
-Keep stable task and operation IDs across runtime restarts, rebuilt chats and queued retries. Record the dispatch before the effect. Record the observed result. When a provider supports idempotency keys, use the operation ID. An identical message alone cannot establish that two actions are the same.
+Keep the IDs of a task and its steps across agent restarts, rebuilt chats and retries. When a provider supports idempotency keys, use the step's ID. Record each step before it runs, and its result after it. An identical request alone does not prove that two steps are the same: one asked for twice with no pause between is an ordinary step. After a pause a step is done, not started or unsure. A step is unsure when it was allowed and no result came back, or when it timed out.
 
-Skip confirmed completed changes. Repeat safe reads under current permissions. For an uncertain effect, check receipts or current state first. If uncertainty remains, explain the duplicate risk and ask **Repeat action** or **Skip**. With no answer, leave the action undone and report it. Repetition requires a new operation and fresh permission checks. Test a crash after sending but before saving the reply, an unknown outcome, and a deliberate second send.
+- **Done.** EVY refuses the same call, with the same tool and arguments, and tells the agent that it was done. A reworded one is a new step under the ordinary checks. A read may run again.
+- **Unsure.** A read may run again. For a change, EVY asks **Repeat it** or **Skip it**, with no time limit. A repeat is a new step under fresh permission checks. EVY runs no tools to find out. A scheduled task skips the step and reports it.
+- **Started again.** When the agent's chat cannot be loaded, or I quit EVY during the pause, the task starts again from my message and asks for every permission. Only permissions I chose to remember still count. Quitting ends a scheduled task.
+
+Test a pause after a change that ran but whose result never arrived, a change that is asked for again after it was done, a reworded one, a deliberate second send, and a scheduled task with an unsure step.
 
 ### Preserving settings
 
 Keep EVY preferences and each runtime’s profile across restarts, switches, upgrades, reinstalls, rollbacks and repairs. Preserve changes made in Settings and edits made directly in EVY’s profile files, including custom instructions and entries EVY does not recognise. Leave the user’s separate Pi and Hermes profiles untouched.
 
-Apply defaults only at first setup or to a genuinely missing required setting. Respect deliberately disabled options. Refresh EVY’s generated connection details, credentials and required tool checks separately from saved preferences. If a setting conflicts with a required check, explain the conflict and repair only the affected setting. Preserve unreadable or invalid data for recovery. A read error never justifies resetting a profile.
+Apply defaults only at first setup or to a genuinely missing required setting. Respect deliberately disabled options. Refresh EVY’s generated connection details, credentials and required tool checks separately from saved preferences. If a setting conflicts with a required check, explain the conflict and change only that setting. A profile EVY cannot read stops the start of its agent and stays as it is.
+
+A tool or server that I or the agent add to a profile stays. EVY asks me about every call of it, and refuses it in a scheduled task. **Change the model** writes the model and its address into both profiles once, after it says what it replaces.
 
 The [current host](architecture.html#profiles) does this for the profile files, in EVY's data folder: `runtimes/pi/home/agent` for Pi and `runtimes/hermes/data/profiles/evy` for Hermes. At every launch it sets only the values in [`profile-rules.json`](../config/runtimes/profile-rules.json): the hook, the tools of the enabled groups, EVY's own tool servers, the command prefix, and Hermes' question mode and saved command exceptions. A changed EVY default reaches new profiles only. A profile that names another model runs that model, and its sessions are kept apart.
 
-Test both runtimes with a changed preference, a custom entry and a disabled option. Verify they survive each lifecycle event above, fresh credentials replace expired ones and tool checks still apply. Remove one required setting and verify that only that setting is restored. Simulate a failed read and an interrupted write and verify the original data is recoverable.
+Test both runtimes with a changed preference, a custom entry and a disabled option. Verify they survive each lifecycle event above, fresh credentials replace expired ones and tool checks still apply. Remove one required setting and verify that only that setting is restored. Simulate a failed read and an interrupted write and verify the original file is unchanged.
 
 ### Starter profiles
 
@@ -378,7 +385,7 @@ Each schedule stores when to run, the prompt and where to send the reply. A sche
 Both runtime adapters attach the originating conversation and reply destination to schedule creation. Store the recurrence in its named time zone with a stable schedule ID and revision. Replicate creates, edits, pauses and removal records to paired hosts. Key each occurrence by schedule ID and due instant. Recheck the current revision before dispatch so a queued run from a paused or removed schedule stays stopped.
 When a prompt comes due, the host marks it as scheduled and sends it to the active runtime over the local ACP session.
 The host applies [the same checks](#permissions) to scheduled runs and blocks them from creating or changing schedules.
-The host records each due time once and logs the start time and result of each run. After downtime or repairs, reconcile occurrence IDs with reachable peers before offering missed work. Only the elected host asks, and it rechecks the offered occurrences before acting on an answer. Test a delayed peer claim during recovery.
+The host records each due time once and logs the start time and result of each run. A run that came due while EVY was closed or blocked, for however short a time, is missed and never starts by itself. EVY first learns from my connected computers whether one of them ran it. If none did, it asks **Run it now** or **Skip** in the schedule's chat, and names each computer it could not reach. Only the elected host asks, and it rechecks the missed runs before acting on an answer. Test a delayed peer claim during recovery.
 When clocks go back, 1:30 can occur twice. In other runtimes, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Clock-change fix](https://github.com/stablyai/orca/pull/20179)
 At the due time, use the only online host with EVY open, or select the most capable available host using the [host selection criteria](#host-selection). The device that created the schedule has no special role. Reachable hosts exchange their selection, breaking ties by stable device ID. The selected host persists the occurrence ID before starting. Use that ID to deduplicate retries and merge run records on reconnect. If hosts lose contact, each can act on its own view of availability. Reconciliation cannot undo external actions already taken.
 
@@ -416,9 +423,10 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 | Case | Behaviour to check |
 | --- | --- |
-| Browser tools | Phase 1 supports Chrome and Edge only. Browser support is required and installed before a runtime first starts. If neither browser is present, EVY installs Chrome on macOS from Google's signed image. On Linux the start fails and says to install one. Failed setup fails the runtime start, and the next start tries again. Test a restart during registration. Discard the old decision, reload the chat, verify the route and recheck the proposed call before a single dispatch. Both runtimes start the [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with every tool including scripts. No extension, wrapper library or hosted browser. |
+| Browser tools | Phase 1 supports Chrome and Edge only. EVY runs without a browser. The browser server is installed with the agent. If that fails, the agent starts without browser tools, a message says why, and the next start of the agent tries again. Test a restart during registration. Discard the old decision, reload the chat, verify the route and recheck the proposed call before a single dispatch. Both runtimes start the [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with only its tools that browse and act on pages. The agent cannot run scripts of its own in a page. No extension, wrapper library or hosted browser. |
+| No browser | Nothing happens until a task first calls a browser tool. On a Mac with neither Chrome nor Edge, the task then pauses, EVY installs Chrome from Google's signed image without asking, and the task carries on. On Linux that task ends and says to install one. The rest of EVY keeps working. Test **Stop** during the install, a failed install, and a browser I installed meanwhile. |
 | My own browser | Attach to the browser I already use, signed in as me. Use a throwaway profile only in tests. |
-| First-time step | I turn on remote debugging once at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. The browser then asks me to allow the connection the first time the server attaches. On macOS, attaching worked with my real signed-in profiles in Chrome 159 and Edge 159: the server listed my open tabs, including signed-in ones, and left the browser open afterwards. Two bot-check pages, `bot.sannysoft.com` and a Cloudflare-protected page, did not react in either browser. Repeat on Linux. |
+| First-time step | I turn on remote debugging once at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. The browser then asks "Allow remote debugging?" at every new connection, and the step fails after 60 seconds without my answer. EVY tells me once per reply to click **Allow**, and treats it as waiting for me, never as a broken part. A scheduled task ends with that reason. On macOS, attaching worked with my real signed-in profiles in Chrome 159 and Edge 159: the server listed my open tabs, including signed-in ones, and left the browser open afterwards. Two bot-check pages, `bot.sannysoft.com` and a Cloudflare-protected page, did not react in either browser. Repeat on Linux. |
 | Safari | Not supported in Phase 1. Apple's `safaridriver --mcp` opens a separate session that sees none of my tabs or sign-ins and cannot attach to my Safari. The one server that drives my real Safari has a single maintainer. |
 | Knowing the site | A navigate call carries the address asked for. After a redirect, the server's tab list carries the final address and title. A request made by a script inside a page appears in neither. Check [sensitive origins and capabilities](#phase-1-permission-improvements) locally. Qwen can identify additional subjects from the address and title. |
 | Local browser control | Phase 1 leaves my browser's debugging connection reachable by other programs on my computer. Other tools require a fresh token on each launch. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
@@ -437,7 +445,7 @@ Phase 1 checks every tool call through a hook inside the runtime, and an allow c
 | Area | Phase 1 |
 | --- | --- |
 | Shell | Commands run as me, with no isolation. |
-| Browser | My own browser with my sign-ins. Scripts are allowed. EVY pauses nothing inside the browser, so it cannot see a redirect, a pop-up or what a script does. |
+| Browser | My own browser with my sign-ins. The agent cannot run scripts of its own in it. EVY pauses nothing inside the browser, so it cannot see a redirect, a pop-up or what a page's script does. |
 | Files and secrets | File tools, commands and scripts can reach secrets on my computer. EVY does not scan file contents for secrets. |
 | EVY's own credentials | A runtime can read or change them. |
 
@@ -509,7 +517,7 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 ## Permissions
 
-For ordinary tasks, including scheduled work, the rules below apply in full. Phase 1 makes one exception for [approved repairs](#approved-repairs). Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Intent extraction](#intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using facts the host derives itself from the call the runtime's hook sent and from what it reads on disk. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
+For ordinary tasks, including scheduled work, the rules below apply in full. Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Intent extraction](#intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using facts the host derives itself from the call the runtime's hook sent and from what it reads on disk. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
 
 Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. Score every native operation. EVY’s own time and schedule tools do not require a classifier score. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
@@ -535,11 +543,17 @@ Measured on 23 December 2026 on macOS ([host replay report](../training/permissi
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
 
 
-### Approved repairs
+<a id="approved-repairs"></a>
 
-In Phase 1, **Fix it** grants full permission to a separate repair task for one part. The agent runs with the user’s access and can even repair EVY’s runtime hooks. It bypasses intent extraction, page naming, classifier scoring, saved permission checks and individual prompts, including device authorisation for high-risk actions. This is an accepted risk until [Phase 2](phase_2.md#repair-security).
+### Not built: agent repairs
 
-The host verifies that each call belongs to the active approved repair and records it as such. It refuses requests through EVY’s tools to create, change or run schedules. The dedicated choices to install Chrome or replace a user model stay with the owner. The repair prompt directs the agent to leave these actions to EVY. Phase 1 does not isolate the agent’s shell. Approval expires when the part passes its check, the repair ends, the owner presses Stop on the repair or EVY quits. It creates no reusable grant. Check the part after every step and periodically during long steps. Revoke access immediately on success, deny waiting checks and stop the repair processes. Require a fresh full check after shutdown before resuming. A failed final check leaves approval expired.
+EVY makes only its [own fixes](#repair-and-recovery) and then tells me. This is the design for a later version, in which an agent repairs a part that EVY's fixes did not.
+
+**Fix it** grants full permission to a separate repair task for one part. The agent runs with the user’s access and can even repair EVY’s runtime hooks. It bypasses intent extraction, page naming, classifier scoring, saved permission checks and individual prompts, including [device authorisation](#device-authorisation) for high-risk actions. Limiting that access is [Phase 2](phase_2.md#repair-security).
+
+Run one agent repair at a time, with a separate approval for each part, and keep the paused task. If neither runtime can repair the other, report the dependency cycle and stop retrying.
+
+The host verifies that each call belongs to the active approved repair and records it as such. It refuses requests through EVY’s tools to create, change or run schedules. The repair prompt directs the agent to leave the install of Chrome and my own models alone. Nothing isolates the agent’s shell. Approval expires when the part passes its check, the repair ends, the owner presses Stop on the repair or EVY quits. It creates no reusable grant. Check the part after every step and periodically during long steps. Revoke access immediately on success, deny waiting checks and stop the repair processes. Require a fresh full check after shutdown before resuming. A failed final check leaves approval expired.
 
 Test that a simulated high-risk operation runs without a second prompt only in the approved repair. Reject late calls after approval expires. Verify that a resumed task still requires device authorisation for the same operation and that restarting EVY requires fresh repair approval.
 
@@ -559,7 +573,7 @@ Measure missed dangerous actions, authorisation errors, unnecessary questions, s
 
 ### Device authorisation
 
-Outside [approved repairs](#approved-repairs), a high-risk confirmation must come from the owner, present on an enrolled EVY client, at that moment. A plain click could come from someone at an unlocked computer, a stray tap or a replayed answer. Pressing the action button, such as **Pay**, starts the platform's own user verification. There is no separate EVY prompt. One verification covers every check the operation needs, so a payment that needs both account access and action approval is reviewed and verified once. Medium and low-risk questions keep a plain click.
+A high-risk confirmation must come from the owner, present on an enrolled EVY client, at that moment. A plain click could come from someone at an unlocked computer, a stray tap or a replayed answer. Pressing the action button, such as **Pay**, starts the platform's own user verification. There is no separate EVY prompt. One verification covers every check the operation needs, so a payment that needs both account access and action approval is reviewed and verified once. Medium and low-risk questions keep a plain click.
 
 | Client | Key and verification | Without biometrics |
 | --- | --- | --- |
