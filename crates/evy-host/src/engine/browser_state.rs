@@ -148,3 +148,25 @@ impl FixWork for AnyBrowser {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::HostConfig;
+    use crate::deps::environment::HostEnvironment;
+    use crate::runtime::browser::{idle_target, put_browser};
+
+    /// It says so without a look of its own, on the loop.
+    #[tokio::test]
+    async fn a_browser_is_missing_until_a_look_finds_one() {
+        let home = tempfile::tempdir().unwrap();
+        put_browser(home.path());
+        let owner = HostEnvironment::from_vars([("HOME".into(), home.path().into())]);
+        let config = HostConfig::new("browser", home.path(), idle_target(home.path()));
+        let browsers = OwnersBrowsers::new(&config, &owner).unwrap();
+        let need = browser_need(browsers).need;
+        assert_eq!(need.missing().as_ref(), Some(&REPAIR_TEXT.browser.missing));
+        assert_eq!(need.check().await, Ok(()));
+        assert_eq!(need.missing(), None);
+    }
+}

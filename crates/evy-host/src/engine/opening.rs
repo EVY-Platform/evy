@@ -596,12 +596,7 @@ fn open<T>(
     own.extend(checker.fixes());
     let mut fixes = Fixes::open(own, &parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let browser = BrowserState::new();
-    for need in [browser.server_need()]
-        .into_iter()
-        .chain(parts.browser.clone())
-    {
-        fixes.handlers.register_need(need);
-    }
+    fixes.handlers.register_need(browser.server_need());
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();

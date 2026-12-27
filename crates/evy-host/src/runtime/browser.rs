@@ -275,6 +275,15 @@ fn why_not(tool: &str, reason: &str) -> String {
     evy_contracts::fill(&MESSAGES.why_not, &values)
 }
 
+/// Puts a browser that the tools can drive in `home`, as its installer does.
+#[cfg(test)]
+pub(crate) fn put_browser(home: &Path) {
+    let browser = expected(Os::current().unwrap(), "").browser;
+    let mut places = CATALOG.browsers[&browser].installed[&Os::current().unwrap()].iter();
+    let place = places.find_map(|place| place.strip_prefix("{home}/"));
+    std::fs::create_dir_all(home.join(place.unwrap())).unwrap();
+}
+
 #[cfg(test)]
 pub(crate) fn is_server_tool(tool: &str) -> bool {
     CATALOG.is_server_tool(tool)

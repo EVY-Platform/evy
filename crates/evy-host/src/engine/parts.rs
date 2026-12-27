@@ -67,8 +67,6 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
-    /// The browser of the browser tools. `None`: the launches name one, and nothing looks for another.
-    pub(super) browser: Option<Need>,
     /// Makes those three again for another model. `None`: they stay as they are.
     clients: Option<MakeClients>,
     /// Makes [`Self::tools`] again for another pair.
@@ -147,7 +145,6 @@ impl EngineParts {
             pages: local.pages,
             steer: local.steer,
             classifier: ClassifierSource::Packaged,
-            browser: None,
             clients: None,
             make_tools: None,
         }
@@ -212,7 +209,8 @@ impl EngineParts {
         let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
         parts.clients = Some(clients);
         if config.browser == BrowserTarget::Owners {
-            parts.browser = Some(browser_need(OwnersBrowsers::new(config, owner)?));
+            let browsers = OwnersBrowsers::new(config, owner)?;
+            parts.hooks.needs.push(browser_need(browsers));
         }
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
@@ -355,6 +353,7 @@ impl std::fmt::Debug for HookWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::browser_state::BROWSER;
     use crate::runtime::browser::idle_target;
 
     /// Only where the owner's own browsers are meant does EVY look for one, or install it.
@@ -362,15 +361,16 @@ mod tests {
     fn the_browsers_of_the_owner_are_looked_for_only_when_they_are_meant() {
         let home = tempfile::tempdir().unwrap();
         let owner = HostEnvironment::from_vars([("HOME".into(), home.path().into())]);
-        for (target, looks) in [
-            (BrowserTarget::Owners, true),
-            (idle_target(home.path()), false),
+        for (target, expected) in [
+            (BrowserTarget::Owners, &[BROWSER][..]),
+            (idle_target(home.path()), &[]),
         ] {
             let config = HostConfig::new("browsers", home.path(), target);
             let settings = &config.settings.engine().store;
             let store = Arc::new(Store::open(&config.layout().db(), settings).unwrap());
             let parts = EngineParts::for_owner(&config, &store, &owner).unwrap();
-            assert_eq!(parts.browser.is_some(), looks);
+            let needs: Vec<&str> = (parts.hooks.needs.iter()).map(|need| &*need.tool).collect();
+            assert_eq!(needs, *expected);
         }
     }
 }

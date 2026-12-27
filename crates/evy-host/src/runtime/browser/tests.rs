@@ -161,20 +161,10 @@ fn a_browser_i_have_is_found_by_its_paths() {
         browsers.by_hand().is_none(),
         CATALOG.app_install.contains_key(&os)
     );
-    let its = CATALOG.app_install.get(&os).map(|install| install.browser);
-    let place = its.and_then(|browser| {
-        let places = &CATALOG.browsers[&browser].installed[&os];
-        places
-            .iter()
-            .find_map(|place| place.strip_prefix("{home}/"))
-    });
-    let before = browsers.any();
-    if let Some(place) = place {
-        std::fs::create_dir_all(home.path().join(place)).unwrap();
-        assert!(browsers.any());
-    }
     // The browsers of this computer itself are for every home.
-    assert_eq!(before, installed(os, "/nowhere"));
+    assert_eq!(browsers.any(), installed(os, "/nowhere"));
+    put_browser(home.path());
+    assert!(browsers.any());
 }
 
 #[test]
