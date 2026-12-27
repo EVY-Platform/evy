@@ -119,6 +119,33 @@ async fn a_model_of_this_computer_is_checked_as_the_copy_it_will_be_called_by() 
     m.shutdown().await;
 }
 
+/// EVY ends the server it started before an update of it, so it knows it whatever model is used there.
+#[tokio::test]
+async fn the_server_evy_started_stays_managed_under_another_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_binary(tmp.path(), &FX.serve.tails.long);
+    let fake = Fake {
+        up_marker: Some(tmp.path().join(&FX.serve.spawned)),
+        ..fake_with_model()
+    };
+    fake.up.store(false, Ordering::SeqCst);
+    fake.tags.lock().unwrap().push(OTHER.to_owned());
+    let endpoint = serve(Arc::new(fake)).await;
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
+    m.start(LogSink::discard());
+    assert!(ready(&m).await.managed);
+    m.rebind(&host_with(origin(&endpoint), OTHER, tmp.path()))
+        .unwrap();
+    assert!(ready(&m).await.managed);
+
+    // One at another address is not the one it started.
+    let (_, endpoint) = with_both().await;
+    m.rebind(&host_with(origin(&endpoint), OTHER, tmp.path()))
+        .unwrap();
+    assert!(!ready(&m).await.managed);
+    m.shutdown().await;
+}
+
 /// The address I name is the only one that is asked: a server cannot send EVY, or what EVY asks, to
 /// another.
 #[tokio::test]

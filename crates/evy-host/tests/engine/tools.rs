@@ -8,6 +8,7 @@ use evy_host::deps::fake::{FakeFailure, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
+pub(super) use self::pair::elsewhere;
 use super::start::store_file;
 use super::waiting::message;
 use super::*;

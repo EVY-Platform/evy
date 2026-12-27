@@ -18,7 +18,7 @@ use crate::pausing::{Model, stage};
 use crate::steer::reader;
 
 /// The pair of the fixture, on another computer.
-fn elsewhere() -> ModelPair {
+pub(crate) fn elsewhere() -> ModelPair {
     ModelPair {
         address: FX.model_change.remote.clone(),
         model: FX.model_change.model.clone(),
@@ -43,8 +43,8 @@ struct There {
     models: BTreeMap<String, Vec<String>>,
     /// What the full check of a model finds at an address. It passes at any other.
     faults: BTreeMap<String, CheckFault>,
-    /// The next full check of a model at the address waits for this.
-    held: Option<(String, oneshot::Receiver<()>)>,
+    /// What is asked at the address next waits for this, and then finds what was so as it was asked.
+    held: Vec<(String, oneshot::Receiver<()>)>,
     /// The addresses whose models were listed.
     listed: Vec<String>,
 }
@@ -65,11 +65,22 @@ impl Servers {
         self.there().faults.insert(address.to_owned(), fault);
     }
 
-    /// The next full check at `address` ends when the test says so.
+    /// The next full check or list at `address` ends when the test says so.
     fn hold(&self, address: &str) -> oneshot::Sender<()> {
         let (end, ended) = oneshot::channel();
-        self.there().held = Some((address.to_owned(), ended));
+        self.there().held.push((address.to_owned(), ended));
         end
+    }
+
+    async fn wait_at(&self, address: &str) {
+        let held = {
+            let held = &mut self.there().held;
+            let at = held.iter().position(|(of, _)| of == address);
+            at.map(|at| held.remove(at))
+        };
+        if let Some((_, ended)) = held {
+            ended.await.unwrap();
+        }
     }
 }
 
@@ -83,18 +94,18 @@ impl PartChecks for Servers {
         let Checked::EvysModel(target) = of else {
             return Ok(());
         };
-        let held = self.there().held.take_if(|(at, _)| *at == target.address);
-        if let Some((_, ended)) = held {
-            ended.await.unwrap();
-        }
+        self.wait_at(&target.address).await;
         let fault = self.there().faults.get(&target.address).cloned();
         fault.map_or(Ok(()), Err)
     }
 
     async fn models(&self, address: &str) -> Result<Vec<String>, CheckFault> {
-        let mut there = self.there();
-        there.listed.push(address.to_owned());
-        let models = there.models.get(address).cloned();
+        let models = {
+            let mut there = self.there();
+            there.listed.push(address.to_owned());
+            there.models.get(address).cloned()
+        };
+        self.wait_at(address).await;
         models.ok_or_else(|| ModelFailure::silent(address).into())
     }
 }
@@ -169,10 +180,10 @@ impl Host {
             .await;
         let listed = snap.model_use.listed.unwrap();
         if matches!(listed.found, Found::Models { .. }) {
-            // The other computers are named as in their addresses.
-            let named = |host: &String| address.starts_with(&format!("https://{host}"));
-            let is_here = address == packaged().address;
-            assert_eq!(listed.elsewhere.as_ref().is_some_and(named), !is_here);
+            assert_eq!(
+                listed.elsewhere.as_deref(),
+                address.strip_prefix("https://")
+            );
         }
         listed.found
     }
@@ -259,6 +270,46 @@ async fn a_set_variable_wins_and_fixes_the_field() {
     }
 }
 
+/// A variable is of this start of EVY, whatever the form of another window says.
+#[tokio::test]
+async fn a_set_variable_wins_over_what_i_choose() {
+    let case = &FX.model_change;
+    let (address, model) = (case.other_remote.as_str(), "evy-test/named:1b");
+    let by_address = (case.address_variable.as_str(), address);
+    let by_model = (case.variable.as_str(), model);
+    for variables in [vec![by_address], vec![by_model], vec![by_address, by_model]] {
+        let choice = Choice::new();
+        let settings = Settings::resolve(&Environment::from_pairs(variables.clone())).unwrap();
+        let opts = Opts {
+            settings: Some(settings),
+            ..choice.opts()
+        };
+        let mut host = Box::pin(choice.computer.start_with(opts)).await;
+        let set = |by| variables.contains(&by);
+        let mut used = elsewhere();
+        if set(by_address) {
+            address.clone_into(&mut used.address);
+        }
+        if set(by_model) {
+            model.clone_into(&mut used.model);
+        }
+        let refused = host.snap().model_use.no_pair_change;
+        host.choose(&elsewhere());
+        if variables.len() == 2 {
+            let texts = &REPAIR_TEXT.model.no_change;
+            let both = [("address", by_address.0), ("model", by_model.0)];
+            assert_eq!(refused, Some(fill(&texts.set_by, &both)));
+            host.prompt(None, &FX.prompts.probe).await.ok();
+            assert_eq!(host.saved_pair(), None);
+        } else {
+            assert_eq!(refused, None);
+            waits::until("the pair", TIMING.timeout(), || host.saved_pair().is_some()).await;
+            assert_eq!(host.uses(&used).await.model_use.pair, used);
+        }
+        choice.end(host).await;
+    }
+}
+
 #[tokio::test]
 async fn an_address_lists_its_models_and_preselects_evys_default() {
     let choice = Choice::new();
@@ -309,6 +360,42 @@ async fn an_address_lists_its_models_and_preselects_evys_default() {
     };
     assert_eq!(models, [case.model.clone(), used.model.clone()]);
     assert_eq!(proposed, Some(used.model));
+    choice.end(host).await;
+}
+
+/// I name another address before the first one answered.
+#[tokio::test]
+async fn a_late_list_of_the_address_before_is_dropped() {
+    let choice = Choice::new();
+    let mut host = choice.start().await;
+    let case = &FX.model_change;
+    let addresses = [&case.remote, &case.other_remote];
+    let [first, second] = addresses.map(|address| {
+        choice.servers.has(address, &[address]);
+        let end = choice.servers.hold(address);
+        host.send(Command::ListModels {
+            address: address.clone(),
+        });
+        end
+    });
+    let asked = || choice.servers.there().listed.len() == 2;
+    wait_until("both are asked", asked).await;
+    first.send(()).unwrap();
+    waits::never("the late list was shown", || {
+        let listed = host.snap().model_use.listed;
+        listed.is_some_and(|l| l.address != case.other_remote || l.found != Found::Asking)
+    })
+    .await;
+    second.send(()).unwrap();
+    let snap = host
+        .wait_snap("the models", |s| {
+            (s.model_use.listed.as_ref()).is_some_and(|l| l.found != Found::Asking)
+        })
+        .await;
+    let Found::Models { models, .. } = snap.model_use.listed.unwrap().found else {
+        panic!("no models at the second");
+    };
+    assert_eq!(models, std::slice::from_ref(&case.other_remote));
     choice.end(host).await;
 }
 
@@ -371,6 +458,98 @@ async fn a_pair_is_saved_only_after_the_full_check() {
     choice.end(host).await;
 }
 
+/// EVY gave up on the model here, which is over with the change.
+#[tokio::test]
+async fn a_model_that_works_takes_the_place_of_one_that_does_not() {
+    let choice = Choice::new();
+    let small = ModelFailure::ContextTooSmall {
+        got: 32_768,
+        want: 65_536,
+    };
+    choice.servers.fails(&packaged().address, small);
+    let mut host = choice.computer.start_broken(choice.opts()).await;
+    host.wait_snap("what EVY says of it", |s| {
+        !s.messages.is_empty() && s.model_use.no_pair_change.is_none()
+    })
+    .await;
+    let [chosen, used] = [(); 2].map(|()| choice.servers.hold(&elsewhere().address));
+    host.choose(&elsewhere());
+    chosen.send(()).unwrap();
+    let snap = host
+        .wait_snap("the new pair", |s| s.model_use.pair == elsewhere())
+        .await;
+    assert_eq!(snap.messages, [], "they are of the model before it");
+    used.send(()).unwrap();
+    host.uses(&elsewhere()).await;
+    host.prompt(None, &FX.prompts.probe).await.ok();
+    assert_eq!(host.snap().messages, []);
+    choice.end(host).await;
+}
+
+/// The update of a tool that nothing uses now holds nothing up, but it ends before its tools are others.
+#[tokio::test]
+async fn a_pair_that_works_is_used_once_the_tool_that_changes_is_done() {
+    let choice = Choice::new();
+    let hermes = choice.computer.hermes();
+    let mut host = choice.start().await;
+    hermes.publish(NEW);
+    let gate = hermes.hold_updates();
+    host.first_check();
+    wait_until("the update", || hermes.updates() == 1).await;
+    host.choose(&elsewhere());
+    waits::never("the pair was used", || choice.fakes().pi.writes() > 0).await;
+    gate.notify_one();
+    host.uses(&elsewhere()).await;
+    choice.end(host).await;
+}
+
+#[tokio::test]
+async fn an_update_i_asked_for_during_the_check_is_made_after_the_change() {
+    let choice = Choice::new();
+    let folder = choice.computer.host.dir.parent().unwrap().to_owned();
+    let tools = choice.computer.tools.clone();
+    let hooks = EngineHooks {
+        tools: Some(ToolScript(Arc::new(move |_: &HostConfig| {
+            FakeTool::manager(&folder, &tools)
+        }))),
+        ..EngineHooks::default()
+    };
+    let hermes = choice.computer.hermes();
+    let mut host = choice.start_with(hooks).await;
+    hermes.publish(NEW);
+    hermes.fail_updates(Some(FakeFailure::WentBack));
+    host.first_check();
+    host.failed("hermes").await;
+    hermes.fail_updates(None);
+    let end = choice.servers.hold(&elsewhere().address);
+    host.choose(&elsewhere());
+    host.wait_snap("the check", |s| s.blocked == Some(Blocked::ChangingModel))
+        .await;
+    host.change_tool("hermes", ToolAction::Update);
+    host.held_then_withdrawn().await;
+    assert_eq!(hermes.updates(), 1, "nothing changes during the check");
+    end.send(()).unwrap();
+    host.uses(&elsewhere()).await;
+    host.updated("hermes").await;
+    choice.end(host).await;
+}
+
+#[tokio::test]
+async fn quitting_during_the_check_changes_nothing() {
+    let choice = Choice::new();
+    let mut host = choice.start().await;
+    let before = choice.profiles();
+    let end = choice.servers.hold(&elsewhere().address);
+    host.choose(&elsewhere());
+    host.wait_snap("the check", |s| s.blocked == Some(Blocked::ChangingModel))
+        .await;
+    host.shutdown().await;
+    assert!(end.is_closed(), "the check goes on");
+    assert_eq!(choice.profiles(), before);
+    assert_eq!(host.saved_pair(), None);
+    choice.computer.host.assert_intact();
+}
+
 /// Both models may be of one server, which answers one question at a time: beside another the answers
 /// of the one I chose would be late.
 #[tokio::test]
@@ -387,7 +566,7 @@ async fn the_check_of_the_model_in_use_makes_way_for_the_one_of_my_choice() {
     })
     .await;
     wait_until("the check of the model in use", || {
-        choice.servers.there().held.is_none()
+        choice.servers.there().held.is_empty()
     })
     .await;
     let end = choice.servers.hold(&elsewhere().address);
@@ -426,6 +605,10 @@ async fn a_remote_model_with_a_small_context_fails_with_that_reason() {
     assert_eq!(choice.profiles(), before);
     assert_eq!(choice.fakes().pi.starts(), 1);
     host.prompt(None, &FX.prompts.probe).await.ok();
+    // I choose anew, so nothing is said of the last one.
+    choice.servers.has(&wanted.address, &[&wanted.model]);
+    host.lists(&wanted.address).await;
+    assert_eq!(host.snap().model_use.change, None);
     choice.end(host).await;
 }
 

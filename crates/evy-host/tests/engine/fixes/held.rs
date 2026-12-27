@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::start::Window;
-use evy_host::api::model::ModelPair;
+use crate::tools::elsewhere;
 use evy_host::api::{ModelState, StartRequest, StoreName};
 use evy_host::model::ModelStep;
 
@@ -464,17 +464,18 @@ async fn a_stopped_install_of_ollama_is_not_told_while_another_computer_has_the_
     let mut bench = Bench::new(&all_of_ollama());
     bench.checks.breaks(OLLAMA);
     let mut host = bench.start();
+    host.offers(&[STOP]).await;
+    host.wait_snap("the agent runs", |s| s.runtime.state == RuntimeState::Ready)
+        .await;
+    let fixing = Some(REPAIR_TEXT.model.no_change.getting_ready.clone());
+    assert_eq!(host.snap().model_use.no_pair_change, fixing);
     stopped_install(&mut bench, &mut host).await;
     let kept = bench.holds();
-    let elsewhere = ModelPair {
-        address: FX.model_change.remote.clone(),
-        model: FX.model_change.model.clone(),
-    };
     host.wait_snap("I can choose", |s| s.model_use.no_pair_change.is_none())
         .await;
-    host.send(Command::ChangeModel(elsewhere.clone()));
+    host.send(Command::ChangeModel(elsewhere()));
     let quiet = |s: &HostSnapshot| {
-        s.model_use.pair == elsewhere && s.blocked.is_none() && fixes_in(s).is_empty()
+        s.model_use.pair == elsewhere() && s.blocked.is_none() && fixes_in(s).is_empty()
     };
     host.wait_snap("no word of Ollama", quiet).await;
     host.look_now();

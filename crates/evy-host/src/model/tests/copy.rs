@@ -100,8 +100,8 @@ async fn a_copy_with_another_context_is_made_again() {
     assert_eq!(host.made(), [(copy_name(), context() * 2)]);
     // So is one whose model was updated, and one that is gone.
     host.change(&model_name(), "updated");
-    host.run(context()).await;
-    assert_eq!(host.made(), [(copy_name(), context())]);
+    host.run(context() * 2).await;
+    assert_eq!(host.made(), [(copy_name(), context() * 2)]);
     host.fake
         .tags
         .lock()
