@@ -283,7 +283,7 @@ class NotesTools(unittest.TestCase):
         self.assertEqual(request, {"tool": "notes_append", "arguments": arguments, "limits": NOTES["limits"]})
 
     def test_an_error_of_the_script_is_told_in_words_and_failed(self):
-        for word in ("arguments", "no_note", "locked", "attachments", "failed"):
+        for word in ("arguments", "no_note", "locked", "attachments", "shared", "failed"):
             with self.subTest(word):
                 self.assertEqual(self.ends(f"""echo '{{"error":"{word}"}}'"""), (NOTES["errors"][word], "failed"))
 

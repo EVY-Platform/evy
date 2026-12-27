@@ -23,6 +23,16 @@ function run() {
 		const matching = app.notes.whose({ id: given.id })();
 		return matching.length === 1 && !deleted().has(given.id) ? matching[0] : null;
 	};
+	// People see a note that is shared itself, or is in a folder that is, however far up. An account,
+	// where the folders end, has no such property.
+	const shared = (note) => {
+		if (note.shared()) return true;
+		const accounts = app.accounts.id();
+		for (let at = note.container(); !accounts.includes(at.id()); at = at.container()) {
+			if (at.shared()) return true;
+		}
+		return false;
+	};
 	const escaped = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 	const lines = (text) =>
 		text
@@ -78,6 +88,7 @@ function run() {
 		if (note.passwordProtected()) return failed("locked");
 		// Writing a body through the app drops what is attached to the note.
 		if (note.attachments.length > 0) return failed("attachments");
+		if (shared(note)) return failed("shared");
 		note.body = note.body() + lines(given.text);
 		return JSON.stringify({ changed: { id: note.id(), title: note.name() } });
 	}

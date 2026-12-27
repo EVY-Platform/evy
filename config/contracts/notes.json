@@ -69,6 +69,7 @@
     "no_note": "There is no such note. Find its id with notes_search.",
     "locked": "This note is locked with a password, so EVY cannot read or change it.",
     "attachments": "This note has attachments, which it would lose if EVY wrote to it, so EVY left it as it is. Create a new note instead.",
+    "shared": "This note is shared with other people, who would see the text, so EVY left it as it is. Create a new note instead.",
     "not_allowed": "macOS does not let EVY use the Notes app, so nothing was done. The owner can allow it in System Settings, Privacy & Security, Automation.",
     "failed": "The Notes app could not do this, and nothing was changed.",
     "late": "The Notes app gave no answer. macOS may be asking the owner whether EVY may use it.",

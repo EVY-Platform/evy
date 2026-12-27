@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import hook from "./evy-hook.ts";
 
 assert.ok(process.env.EVY_HOOK_FIXTURES, "EVY_HOOK_FIXTURES names config/fixtures/hooks");
@@ -282,7 +283,7 @@ test("the script gets the request on its input, and its answer is the result", a
 });
 
 test("an error of the notes script is told in words, and failed", async () => {
-	for (const word of ["arguments", "no_note", "locked", "attachments", "failed"])
+	for (const word of ["arguments", "no_note", "locked", "attachments", "shared", "failed"])
 		assert.deepEqual(await ends(`echo '{"error":"${word}"}'`), [errors[word], "failed"]);
 });
 
@@ -313,4 +314,46 @@ test("a stopped turn ends the notes script", async () => {
 	const call = tools.get("notes_append").execute("call-1", given, stop.signal);
 	stop.abort();
 	await assert.rejects(call, { message: errors.unsure });
+});
+
+/** Appends to a note through the real script, in a Notes app where only `sharing` is shared. */
+function append(sharing) {
+	const all = (items) => Object.assign(() => items, { id: () => items.map((item) => item.id()) });
+	const account = { id: () => "account", folders: { whose: () => all([]) } };
+	const inside = (id, container) => ({ id: () => id, shared: () => id === sharing, container: () => container });
+	let body = "<div>Milk</div>";
+	const note = Object.defineProperty(
+		{
+			...inside("note", inside("folder", inside("folder above", account))),
+			name: () => "Shopping",
+			passwordProtected: () => false,
+			attachments: [],
+		},
+		"body",
+		{
+			get: () => () => body,
+			set: (html) => {
+				body = html;
+			},
+		},
+	);
+	const request = { tool: "notes_append", arguments: { id: "note", text: "Eggs" }, limits };
+	const mac = {
+		ObjC: { import: () => {}, unwrap: (value) => value },
+		$: Object.assign(() => {}, {
+			NSFileHandle: { fileHandleWithStandardInput: { readDataToEndOfFile: JSON.stringify(request) } },
+			NSString: { alloc: { initWithDataEncoding: (data) => data } },
+			NSBundle: { bundleWithPath: () => ({ localizedStringForKeyValueTable: (key) => key }) },
+		}),
+		Application: () => ({ accounts: all([account]), notes: { whose: () => all([note]) } }),
+	};
+	const script = fs.readFileSync(join(repository, "runtimes/notes/notes.js"), "utf8");
+	return { answer: JSON.parse(runInNewContext(`${script}\nrun();`, mac)), body };
+}
+
+test("a note other people see is not added to, whether it or a folder it is in is shared", () => {
+	const added = { answer: { changed: { id: "note", title: "Shopping" } }, body: "<div>Milk</div><div>Eggs</div>" };
+	assert.deepEqual(append("nothing"), added);
+	for (const sharing of ["note", "folder", "folder above"])
+		assert.deepEqual(append(sharing), { answer: { error: "shared" }, body: "<div>Milk</div>" }, sharing);
 });

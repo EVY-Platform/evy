@@ -87,6 +87,7 @@ impl NotesContract {
             "locked",
             "no_note",
             "not_allowed",
+            "shared",
             "unsure",
         ];
         ensure!(
