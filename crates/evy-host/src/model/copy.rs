@@ -19,9 +19,9 @@ use crate::store::{Store, settings_keys};
 
 /// A model as it was when EVY made or downloaded it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Mark {
-    name: String,
-    digest: String,
+pub(super) struct Mark {
+    pub(super) name: String,
+    pub(super) digest: String,
 }
 
 /// A copy EVY made, and what it was made from.
@@ -103,9 +103,9 @@ impl Worker {
         serde_json::from_slice(&answer).with_context(|| format!("parsing POST {path}"))
     }
 
-    /// Makes sure that EVY's copy of the model is there with the context of the settings, and says
-    /// how it is called. `again`: it is made anew, whatever is there of EVY's.
-    pub(super) async fn ensure_copy(&self, again: bool) -> Result<String> {
+    /// Makes sure that EVY's copy of the model is there with the context of the settings, and returns
+    /// it. `again`: it is made anew, whatever is there of EVY's.
+    pub(super) async fn ensure_copy(&self, again: bool) -> Result<Mark> {
         let (base, context) = (&self.config.model, self.config.context_length);
         let tags = self.tags().await?;
         let from = Mark::of(base, &tags).with_context(|| format!("{base} has no digest"))?;
@@ -119,7 +119,7 @@ impl Worker {
             let ask = json!({ "model": made.copy.name });
             let shown: ShowResponse = self.ask(OLLAMA.paths.show, &ask).await?;
             if shown.context() == Some(context) {
-                return Ok(made.copy.name.clone());
+                return Ok(made.copy.clone());
             }
         }
         let name = known.map_or_else(|| vacant_name(base, &tags), |made| made.copy.name.clone());
@@ -136,9 +136,12 @@ impl Worker {
             format!("made {name} from {base}, with a context of {context}"),
         );
         copies.retain(|made| made.copy.name != name);
-        copies.push(Copied { copy, from });
+        copies.push(Copied {
+            copy: copy.clone(),
+            from,
+        });
         self.save(settings_keys::model_copies(), &copies)?;
-        Ok(name)
+        Ok(copy)
     }
 
     /// EVY downloaded the model that `tags` list, and it did not change since.

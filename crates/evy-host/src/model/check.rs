@@ -89,10 +89,15 @@ impl ModelChecks {
 
     /// The server has the model. Loads nothing.
     pub async fn listed(&self, target: &ModelTarget) -> Result<(), ModelFailure> {
+        self.digest(target).await.map(drop)
+    }
+
+    /// The digest of the model, which the server has.
+    async fn digest(&self, target: &ModelTarget) -> Result<Option<String>, ModelFailure> {
         let address = &target.address;
         let tags: Result<TagsResponse, _> = self.get(address, OLLAMA.paths.tags).await;
         let tags = tags.map_err(|e| e.of_server(address))?;
-        let found = tags.find(&target.model).map(drop);
+        let found = tags.find(&target.model).map(|found| found.digest.clone());
         found.ok_or_else(|| ModelFailure::ModelMissing {
             address: address.clone(),
             model: target.model.clone(),
@@ -109,9 +114,9 @@ impl ModelChecks {
     /// The model is loaded with its context, and answers a plain question in time. The caller bounds the
     /// whole check.
     pub async fn answers(&self, target: &ModelTarget) -> Result<(), ModelFailure> {
-        self.listed(target).await?;
+        let digest = self.digest(target).await?;
         self.warm_up(target).await?;
-        self.has_its_context(target).await?;
+        self.has_its_context(target, digest.as_deref()).await?;
         let ask = || self.ask_plainly(target);
         self.in_time(ModelQuestion::Plain, self.answer_limit, ask)
             .await
@@ -135,10 +140,14 @@ impl ModelChecks {
         })
     }
 
-    async fn has_its_context(&self, target: &ModelTarget) -> Result<(), ModelFailure> {
+    async fn has_its_context(
+        &self,
+        target: &ModelTarget,
+        digest: Option<&str>,
+    ) -> Result<(), ModelFailure> {
         let loaded: Result<PsResponse, _> = self.get(&target.address, OLLAMA.paths.ps).await;
         let loaded = loaded.map_err(|e| e.of_server(&target.address))?;
-        let context = loaded.status_of(&target.model).context_length;
+        let context = loaded.status_of(&target.model, digest).context_length;
         match context {
             Some(got) if got >= target.context => Ok(()),
             Some(got) => Err(ModelFailure::ContextTooSmall {

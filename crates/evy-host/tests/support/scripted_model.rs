@@ -10,7 +10,7 @@
 //! taken: quit Ollama, and run the tests one at a time (`--test-threads=1`).
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::body::Body;
@@ -306,11 +306,12 @@ impl Script for Remembers {
 /// What the fixture answers with (the model and context of the settings under test) and what it
 /// saw.
 pub(crate) struct FixtureState {
-    /// EVY's copy, which is there once EVY made it.
+    /// The copy that the first EVY makes, and the name every copy is loaded under.
     pub model: String,
     /// The model it is made from.
     base: String,
-    made: AtomicBool,
+    /// The names of the copies that were made.
+    copies: Mutex<Vec<String>>,
     pub context: u64,
     pub completions: AtomicUsize,
     /// The tool names of the latest completion request that advertised any: what the runtime
@@ -348,7 +349,7 @@ impl ModelFixture {
         let state = Arc::new(FixtureState {
             model: settings.model().id().to_owned(),
             base: settings.model().base().to_owned(),
-            made: AtomicBool::default(),
+            copies: Mutex::default(),
             context: settings.model().ollama_context(),
             completions: AtomicUsize::default(),
             advertised: Mutex::default(),
@@ -359,11 +360,11 @@ impl ModelFixture {
         let router = Router::new()
             .route(&routes.version, get(|| async { Json(json!({"version": SERVER.ollama.version})) }))
             .route(&routes.tags, get(tags))
-            .route(&routes.create, post(|State(s): State<Arc<FixtureState>>| async move {
-                s.made.store(true, Ordering::SeqCst);
+            .route(&routes.create, post(|State(s): State<Arc<FixtureState>>, Json(asked): Json<Value>| async move {
+                s.copies.lock().unwrap().push(asked["model"].as_str().unwrap().to_owned());
                 Json(json!({"status": "success"}))
             }))
-            .route(&routes.ps, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model, "context_length": s.context}]})) }))
+            .route(&routes.ps, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model, "digest": s.model, "context_length": s.context}]})) }))
             .route(&routes.show, post(|State(s): State<Arc<FixtureState>>| async move {
                 let arch = &SERVER.ollama.architecture;
                 Json(json!({"parameters": format!("num_ctx {}", s.context), "model_info": {"general.architecture": arch, format!("{arch}.context_length"): s.context}}))
@@ -460,10 +461,10 @@ impl Drop for ModelFixture {
 }
 
 async fn tags(State(state): State<Arc<FixtureState>>) -> Json<Value> {
-    let copy = state.made.load(Ordering::SeqCst).then_some(&state.model);
-    let models: Vec<Value> = ([&state.base].into_iter().chain(copy))
-        .map(|name| json!({"name": name, "digest": name}))
-        .collect();
+    let mut models = vec![json!({"name": state.base, "digest": state.base})];
+    // Copies of one model with one context have one digest.
+    let copies = state.copies.lock().unwrap();
+    models.extend((copies.iter()).map(|name| json!({"name": name, "digest": state.model})));
     Json(json!({ "models": models }))
 }
 

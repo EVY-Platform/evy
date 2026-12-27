@@ -4,6 +4,8 @@ use super::*;
 use crate::model::check::{ModelChecks, ModelTarget};
 
 const OTHER: &str = "other:1b";
+/// On no server here, and no system's default.
+const ABSENT: &str = "absent:1b";
 
 /// A host in `dir` with the model `base` of the server at `origin`.
 fn host_with(origin: OllamaOrigin, base: &str, dir: &Path) -> HostConfig {
@@ -105,7 +107,7 @@ async fn a_model_of_this_computer_is_checked_as_the_copy_it_will_be_called_by() 
     );
 
     // One that is not there is not downloaded, and a server that is not there is not started.
-    let absent = host_with(origin(&endpoint), &FX.real.absent_model, tmp.path());
+    let absent = host_with(origin(&endpoint), ABSENT, tmp.path());
     let missing = m.callable(absent.settings.model()).await.unwrap_err();
     assert!(
         matches!(missing, ModelFailure::ModelMissing { .. }),

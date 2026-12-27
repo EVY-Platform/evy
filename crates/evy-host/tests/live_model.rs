@@ -123,24 +123,20 @@ async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
 
-/// What Ollama says of `model` while it is loaded.
+/// The model of what Ollama lists at `path` whose `key` is `value`.
+async fn listed(path: &str, key: &str, value: &serde_json::Value) -> Option<serde_json::Value> {
+    let base = live_settings().model().ollama().base();
+    let answer = reqwest::get(format!("{base}{path}")).await.ok()?;
+    let body: serde_json::Value = answer.json().await.ok()?;
+    let mut models = body["models"].as_array()?.iter();
+    models.find(|model| model[key] == *value).cloned()
+}
+
+/// What Ollama says of `model` while it is loaded, which can be under the name of another copy.
 async fn ollama_ps(model: &str) -> Option<serde_json::Value> {
-    let settings = live_settings();
-    let body: serde_json::Value = reqwest::get(format!(
-        "{}{}",
-        settings.model().ollama().base(),
-        OLLAMA.paths.ps
-    ))
-    .await
-    .ok()?
-    .json()
-    .await
-    .ok()?;
-    body["models"]
-        .as_array()?
-        .iter()
-        .find(|m| m["name"] == model || m["model"] == model)
-        .cloned()
+    let paths = &OLLAMA.paths;
+    let there = listed(paths.tags, "name", &model.into()).await?;
+    listed(paths.ps, "digest", &there["digest"]).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
