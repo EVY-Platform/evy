@@ -261,8 +261,8 @@ pub(crate) fn server_tool() -> &'static str {
         .expect("the packaged registry has a tool for the browser tools")
 }
 
-/// The browser server, after what it runs from.
-fn needed() -> Vec<&'static str> {
+/// The browser server, after what it runs from: the order they are installed in.
+pub(crate) fn server_programs() -> Vec<&'static str> {
     let registry = deps::registry();
     let tools = registry.and_then(|registry| registry.needed_first(server_tool()));
     tools.unwrap_or_default()
@@ -708,7 +708,7 @@ impl NativeLaunch {
 
     /// Tries it each time, however short ago it failed: I am told that the next start does.
     async fn install_server(&self, progress: &ProgressSink) -> Result<Programs, Off> {
-        for tool in needed() {
+        for tool in server_programs() {
             self.server.holds().end_wait(tool);
         }
         let install = ServerInstall::default();
@@ -725,7 +725,7 @@ impl NativeLaunch {
 
     /// Why there is no server, after `error`: what was not installed says it best.
     fn off(&self, error: &anyhow::Error) -> Off {
-        let not_installed = (needed().into_iter())
+        let not_installed = (server_programs().into_iter())
             .find_map(|tool| Some(why_not(tool, &self.server.holds().why(tool)?)));
         Off {
             reason: not_installed.unwrap_or_else(|| error.to_string()),

@@ -16,7 +16,7 @@ use super::local_file::Hold;
 use super::{Core, Exit};
 use crate::config::Component;
 use crate::deps::{self, InstallHolds, Purpose};
-use crate::runtime::browser::server_tool;
+use crate::runtime::browser::server_programs;
 
 /// What each part that is no agent runs from.
 const RUNS_FROM: [(PartId, Purpose); 2] = [
@@ -35,13 +35,6 @@ fn tools_of(part: PartId) -> Vec<&'static str> {
     let its = RUNS_FROM.iter().find(|(of, _)| *of == part);
     let tool = its.and_then(|(_, purpose)| registry.chosen(*purpose));
     tool.map_or_default(|tool| registry.needed_first(tool).unwrap_or_default())
-}
-
-/// What the browser tools need, in the order it is installed.
-fn browser_tools() -> Vec<&'static str> {
-    let registry = deps::registry().ok();
-    let needed = registry.and_then(|registry| registry.needed_first(server_tool()).ok());
-    needed.unwrap_or_default()
 }
 
 /// The preparation of the agent `kind` installs `tool`, for itself or for the browser tools.
@@ -91,7 +84,7 @@ impl Core {
             .into_iter()
             .chain(others);
         let in_use = Some(PartId::agent(self.kind)).filter(runs);
-        let browser = || browser_tools().contains(&held).then(server_target);
+        let browser = || server_programs().contains(&held).then(server_target);
         (itself.map(Target::Part))
             .or_else(|| self.fixes.handlers.need_of(held))
             .or_else(|| in_use.map(Target::Part))
@@ -105,7 +98,7 @@ impl Core {
         let mut names = vec![itself.as_str()];
         match target {
             Target::Part(part) => names.extend(tools_of(*part)),
-            Target::Tool(_) if *target == server_target() => names.extend(browser_tools()),
+            Target::Tool(_) if *target == server_target() => names.extend(server_programs()),
             Target::Tool(tool) => {
                 let need = self.fixes.handlers.need(tool);
                 if let Some(FixHandler::Tool(installs)) = need.map(|need| &need.handler) {

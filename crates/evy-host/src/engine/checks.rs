@@ -18,7 +18,7 @@ use crate::config::Settings;
 use crate::deps;
 use crate::deps::provider::Resolved;
 use crate::model::check::{ModelChecks, ModelTarget, no_answer};
-use crate::runtime::browser::server_tool;
+use crate::runtime::browser::{server_programs, server_tool};
 
 /// What a check is asked of: the part as it is there now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,8 +45,7 @@ impl Checked {
     pub(super) fn agent(kind: RuntimeKind, programs: Vec<Resolved>) -> Checked {
         let registry = deps::registry().ok();
         let agents = (registry.and_then(|it| it.agent_tools(kind).ok())).unwrap_or_default();
-        let browsers =
-            (registry.and_then(|it| it.needed_first(server_tool()).ok())).unwrap_or_default();
+        let browsers = server_programs();
         let (mut browser, programs): (Vec<Resolved>, _) =
             programs.into_iter().partition(|program| {
                 let tool = program.tool.as_str();
