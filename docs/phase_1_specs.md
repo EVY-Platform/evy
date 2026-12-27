@@ -132,13 +132,13 @@ EVY checks every required part before anything goes out to an agent. A missing o
 
 | Case | Required behaviour and acceptance check |
 | --- | --- |
-| Several failures | Break Pi and remove the classifier's library while Hermes is missing. Verify one paused task, a message for each part, one install at a time and one resumption. |
+| Several failures | Break Pi and remove the classifier's library while Hermes is missing. Verify one paused task, messages that name each part (parts that fail together share one), one install at a time and one resumption. |
 | Agents and tools | Reinstall by itself only programs EVY installed. Going back after a failed update also applies to copies it found. When nothing brings my agent back, run on the other one, and install it if it is missing. My choice stays, and EVY returns to my agent once it passes its check. |
 | Models | Keep the name and digest of each model EVY made or downloaded. Make again only EVY's own copy, and download again only a model EVY downloaded. Never replace, change or remove a model of mine. |
 | Model configuration | Check the context the model really gets. EVY's own copy of the model sets it, and EVY sets no context on Ollama itself. EVY changes nothing on another computer: when that model does not work, offer **Change the model** and **Try again**. Save a new address and model only after they pass the full check. Never switch to another address automatically. |
 | Saved chats | When the chat history cannot open, the start screen says why and offers **Try again** and **Start with a new chat history**. EVY never repairs it or restores it from a backup. The old file stays, under a name that ends in `.broken-` and the time. This computer then becomes a new one to my others: I add it again on each, and it gets the conversations they hold. |
 | Permissions | The same, with **Start with no saved permissions**. EVY then asks about everything again. Create an empty store only at first setup. Never bring back an older copy, because it could hold access I withdrew. |
-| Messages | Accept a message whenever EVY can save it, and send it in order: during startup, a fix, an update, a switch and a task. Refuse one only when it is over 32,768 bytes, when 20 already wait or when EVY cannot save it. A refused message stays as a draft. Test the line and the drafts of two chats after a restart. |
+| Messages | Accept a message whenever EVY can save it, also during startup, a fix, an update, a switch and a task. It waits in line and goes out in order, or corrects the running task when it is about it. Refuse one only when it is over 32,768 bytes, when 20 already wait or when EVY cannot save it. A refused message stays as a draft. Test the line and the drafts of two chats after a restart. |
 
 ### Interrupted actions
 
