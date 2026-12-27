@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use evy_contracts::model_failure::ModelFailure;
 use tokio::sync::{mpsc, watch};
 
-use crate::api::{ModelStatus, StartFailure};
+use crate::api::StartFailure;
+use crate::api::model::ModelStatus;
 use crate::config::{HostConfig, ModelSettings};
 use crate::deps::InstallHolds;
 use crate::deps::manager::FailedChange;

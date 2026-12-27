@@ -3,8 +3,9 @@
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
+use evy_host::api::model::ModelStatus;
 use evy_host::api::model::ModelUse;
-use evy_host::api::{Command, Commands, HostSnapshot, ModelStatus};
+use evy_host::api::{Command, Commands, HostSnapshot};
 use gpui::{
     AnyElement, AppContext as _, Context, DismissEvent, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,

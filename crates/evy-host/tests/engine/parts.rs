@@ -8,7 +8,7 @@ use evy_contracts::MCP;
 use evy_contracts::model_failure::ModelQuestion;
 use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, Reasons, SubCheck};
 use evy_contracts::runtime_names::mcp_tool_name;
-use evy_host::api::ModelState;
+use evy_host::api::model::ModelState;
 use evy_host::config::Settings;
 use evy_host::config::parts::{Limit, packaged};
 use evy_host::engine::{CheckFault, Checked};

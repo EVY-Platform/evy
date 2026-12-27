@@ -10,7 +10,8 @@ use evy_contracts::model_failure::ModelFailure;
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::manager::{ModelManager, ModelRepairs, lock};
-use crate::api::{ModelState, ModelStatus, StartFailure};
+use crate::api::StartFailure;
+use crate::api::model::{ModelState, ModelStatus};
 use crate::config::{HostConfig, ModelSettings, Settings};
 use crate::deps::InstallHolds;
 use crate::log::LogSink;

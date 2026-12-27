@@ -42,9 +42,9 @@ use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
 use super::{Clock, Core, Engine, EngineHandle, approval, panic_message};
+use crate::api::model::ModelStatus;
 use crate::api::{
-    Commands, Draft, HostSnapshot, ModelStatus, StartCause, StartFailure, StartPart, StartRequest,
-    StoreName,
+    Commands, Draft, HostSnapshot, StartCause, StartFailure, StartPart, StartRequest, StoreName,
 };
 use crate::channel;
 use crate::config::{EngineSettings, HostConfig, InUse, NoHomeFolder, host_id as host_id_of};

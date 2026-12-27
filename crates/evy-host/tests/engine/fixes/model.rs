@@ -3,7 +3,7 @@
 
 use evy_contracts::messages::SettingsPage;
 use evy_contracts::model_failure::ModelQuestion;
-use evy_host::api::ModelState;
+use evy_host::api::model::ModelState;
 use evy_host::config::Environment;
 use evy_host::deps::manager::FailedChange;
 use evy_host::model::{ModelRepairs, Program};
@@ -289,7 +289,7 @@ async fn the_button_clears_a_refused_password_and_asks_again() {
 async fn stopped_download(scene: &mut Scene, host: &mut Host) -> EvyMessage {
     let (made, end) = scene.repair().await;
     assert_eq!(made, Repair::Download);
-    let pulls = |s: &mut evy_host::api::ModelStatus| {
+    let pulls = |s: &mut evy_host::api::model::ModelStatus| {
         s.state = ModelState::Pulling {
             status: String::new(),
             completed: Some(3_149_000_000),

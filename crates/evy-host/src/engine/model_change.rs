@@ -10,7 +10,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use super::fixes_state::{Mend, Target};
 use super::switch_state::Held;
 use super::{Core, Runtime};
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::config::{Component, ModelSettings, server_of};
 use crate::runtime::{PutBack, profiles};
 

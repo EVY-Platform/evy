@@ -24,7 +24,7 @@ use super::switch_state::SwitchBy;
 use super::tools_state::{ChangeBy, Running};
 use super::turn_state::{FixRequest, PauseCause, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::channel;
 use crate::config::{Component, parts};
 use crate::deps;

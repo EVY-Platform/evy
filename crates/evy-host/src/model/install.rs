@@ -6,7 +6,8 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Result, anyhow};
 use tokio::sync::{mpsc, watch};
 
-use crate::api::{ModelState, ModelStatus, StartFailure, StartPart};
+use crate::api::model::{ModelState, ModelStatus};
+use crate::api::{StartFailure, StartPart};
 use crate::channel;
 use crate::config::Component;
 use crate::deps::environment::HostEnvironment;

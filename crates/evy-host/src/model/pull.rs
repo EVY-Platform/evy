@@ -7,7 +7,7 @@ use futures::StreamExt as _;
 
 use super::Worker;
 use super::answers::PullProgress;
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::config::Component;
 use crate::deps::progress::ProgressSink;
 

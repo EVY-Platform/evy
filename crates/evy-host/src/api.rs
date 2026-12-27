@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT, StandIn};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
@@ -23,13 +22,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
 use crate::channel;
-use crate::config::Settings;
-use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
-use model::{ModelPair, ModelUse};
+use model::{ModelPair, ModelStatus, ModelUse};
 
 /// Where the app sends its [`Command`]s. The engine runs while a clone is left.
 #[derive(Clone, Debug)]
@@ -794,82 +791,6 @@ pub enum RuntimeState {
     Failed {
         error: String,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ModelStatus {
-    /// e.g. `http://127.0.0.1:11434`.
-    pub endpoint: String,
-    pub state: ModelState,
-    /// True when this host started `ollama serve` itself (EVY stops it only to update it).
-    pub managed: bool,
-    /// From `/api/version`.
-    pub version: Option<String>,
-    /// e.g. `qwen3.5:9b-mlx`.
-    pub model: String,
-    /// Whether the model is loaded (from `/api/ps`).
-    pub loaded: bool,
-    /// Runner reported by `/api/ps`, e.g. `mlx`.
-    pub runner: Option<String>,
-    /// Served context length reported by `/api/ps`.
-    pub context_length: Option<u64>,
-    /// The server is on this computer: EVY installs it, starts it and downloads into it. It changes
-    /// nothing on another computer.
-    pub local: bool,
-}
-
-impl ModelStatus {
-    pub fn new(origin: &OllamaOrigin, model: impl Into<String>) -> Self {
-        ModelStatus {
-            endpoint: origin.base(),
-            local: origin.management() == OllamaManagement::Local,
-            state: ModelState::Checking,
-            managed: false,
-            version: None,
-            model: model.into(),
-            loaded: false,
-            runner: None,
-            context_length: None,
-        }
-    }
-
-    pub fn for_settings(settings: &Settings) -> Self {
-        let model = settings.model();
-        ModelStatus::new(model.ollama(), model.id())
-    }
-}
-
-impl Default for ModelStatus {
-    fn default() -> Self {
-        ModelStatus::for_settings(&Settings::defaults())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
-#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
-pub enum ModelState {
-    #[default]
-    Checking,
-    /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
-    /// now, e.g. "downloading".
-    Installing {
-        step: String,
-    },
-    /// Its program is updated: nothing answers until that is done.
-    Updating {
-        step: String,
-    },
-    /// Spawned `ollama serve`, waiting for `/api/version`.
-    Starting,
-    /// `POST /api/pull` in progress (`status` is Ollama's own status text).
-    Pulling {
-        status: String,
-        completed: Option<u64>,
-        total: Option<u64>,
-    },
-    Ready,
-    /// The app still opens.
-    Failed(ModelFailure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

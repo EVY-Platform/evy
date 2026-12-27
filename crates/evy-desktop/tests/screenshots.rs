@@ -20,11 +20,11 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
+use evy_host::api::model::ModelState;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
-    HostSnapshot, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal,
-    RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus,
-    ToolView,
+    HostSnapshot, PeerPath, PeerPathKind, PeerState, PeerStatus, PromptRefusal, RuntimeState,
+    ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;

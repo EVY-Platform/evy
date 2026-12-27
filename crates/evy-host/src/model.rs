@@ -32,7 +32,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::api::{ModelState, ModelStatus, StartFailure};
+use crate::api::StartFailure;
+use crate::api::model::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, HostConfig, ModelSettings, ModelTiming, Settings};
 use crate::deps::InstallHolds;

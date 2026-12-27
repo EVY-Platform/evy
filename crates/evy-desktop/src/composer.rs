@@ -2,7 +2,7 @@
 //! the window looks the same before and after EVY has started, except that only an EVY that has
 //! started says where its model is.
 
-use evy_host::api::ModelStatus;
+use evy_host::api::model::ModelStatus;
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,

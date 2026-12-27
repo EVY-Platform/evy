@@ -167,6 +167,13 @@ fn name(profiles: &[ModelBinding; 2], pair: &ModelPair) -> bool {
 }
 
 impl Host {
+    /// EVY does not update an agent it does not use until I say so.
+    async fn asks_for_the_update_of_hermes(&mut self) {
+        self.wait_tool("hermes", |tool| tool.update == UpdateState::Available)
+            .await;
+        self.change_tool("hermes", ToolAction::Update);
+    }
+
     /// The list for `address`, once it is there.
     async fn lists(&mut self, address: &str) -> Found {
         self.send(Command::ListModels {
@@ -495,6 +502,7 @@ async fn a_pair_that_works_is_used_once_the_tool_that_changes_is_done() {
     hermes.publish(NEW);
     let gate = hermes.hold_updates();
     host.first_check();
+    host.asks_for_the_update_of_hermes().await;
     wait_until("the update", || hermes.updates() == 1).await;
     host.choose(&elsewhere());
     waits::never("the pair was used", || choice.fakes().pi.writes() > 0).await;
@@ -519,6 +527,7 @@ async fn an_update_i_asked_for_during_the_check_is_made_after_the_change() {
     hermes.publish(NEW);
     hermes.fail_updates(Some(FakeFailure::WentBack));
     host.first_check();
+    host.asks_for_the_update_of_hermes().await;
     host.failed("hermes").await;
     hermes.fail_updates(None);
     let end = choice.servers.hold(&elsewhere().address);

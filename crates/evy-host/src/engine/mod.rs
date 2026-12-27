@@ -310,7 +310,7 @@ pub(crate) struct Core {
     log_rx: mpsc::UnboundedReceiver<LogLine>,
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
     /// `None` until the model manager is started.
-    model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
+    model_rx: Option<watch::Receiver<crate::api::model::ModelStatus>>,
     /// What the fixes of the model go by.
     model_failure: model_fixes::Failure,
 

@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_contracts::OLLAMA as SERVER;
-use evy_host::api::ModelState;
+use evy_host::api::model::ModelState;
 use evy_host::config::Environment;
 use evy_host::model::OllamaManager;
 use evy_host::store::Store;

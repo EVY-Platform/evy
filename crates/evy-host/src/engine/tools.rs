@@ -18,7 +18,7 @@ use evy_contracts::messages::HoldReason;
 use super::fixes_state::Stopper;
 use super::tools_state::{Answer, Change, ChangeBy, Job, Running, ToolMsg, Uses};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
-use crate::api::ModelState;
+use crate::api::model::ModelState;
 use crate::channel;
 use crate::config::Component;
 use crate::deps::installs::MESSAGES;

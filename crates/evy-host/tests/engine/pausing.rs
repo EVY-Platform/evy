@@ -2,7 +2,8 @@
 
 use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, troubles};
-use evy_host::api::{ClassifierStatus, ModelState, TurnStage};
+use evy_host::api::model::ModelState;
+use evy_host::api::{ClassifierStatus, TurnStage};
 
 use super::waiting::message;
 use super::*;

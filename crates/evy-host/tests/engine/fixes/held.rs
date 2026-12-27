@@ -3,7 +3,8 @@
 use super::*;
 use crate::start::Window;
 use crate::tools::elsewhere;
-use evy_host::api::{ModelState, StartRequest, StoreName};
+use evy_host::api::model::ModelState;
+use evy_host::api::{StartRequest, StoreName};
 use evy_host::model::ModelStep;
 
 fn stopped(kind: FixKind, name: &str) -> String {

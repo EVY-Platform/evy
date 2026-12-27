@@ -1,11 +1,89 @@
-//! What the app sees of the model the agents use.
+//! What the app sees of EVY's model, and of the one the agents use.
 
 use std::collections::BTreeMap;
 
+use evy_contracts::model_failure::ModelFailure;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ModelSettings, SetBy};
+use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::config::{ModelSettings, SetBy, Settings};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelStatus {
+    /// e.g. `http://127.0.0.1:11434`.
+    pub endpoint: String,
+    pub state: ModelState,
+    /// True when this host started `ollama serve` itself (EVY stops it only to update it).
+    pub managed: bool,
+    /// From `/api/version`.
+    pub version: Option<String>,
+    /// e.g. `qwen3.5:9b-mlx`.
+    pub model: String,
+    /// Whether the model is loaded (from `/api/ps`).
+    pub loaded: bool,
+    /// Runner reported by `/api/ps`, e.g. `mlx`.
+    pub runner: Option<String>,
+    /// Served context length reported by `/api/ps`.
+    pub context_length: Option<u64>,
+    /// The server is on this computer: EVY installs it, starts it and downloads into it. It changes
+    /// nothing on another computer.
+    pub local: bool,
+}
+
+impl ModelStatus {
+    pub fn new(origin: &OllamaOrigin, model: impl Into<String>) -> Self {
+        ModelStatus {
+            endpoint: origin.base(),
+            local: origin.management() == OllamaManagement::Local,
+            state: ModelState::Checking,
+            managed: false,
+            version: None,
+            model: model.into(),
+            loaded: false,
+            runner: None,
+            context_length: None,
+        }
+    }
+
+    pub fn for_settings(settings: &Settings) -> Self {
+        let model = settings.model();
+        ModelStatus::new(model.ollama(), model.id())
+    }
+}
+
+impl Default for ModelStatus {
+    fn default() -> Self {
+        ModelStatus::for_settings(&Settings::defaults())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum ModelState {
+    #[default]
+    Checking,
+    /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
+    /// now, e.g. "downloading".
+    Installing {
+        step: String,
+    },
+    /// Its program is updated: nothing answers until that is done.
+    Updating {
+        step: String,
+    },
+    /// Spawned `ollama serve`, waiting for `/api/version`.
+    Starting,
+    /// `POST /api/pull` in progress (`status` is Ollama's own status text).
+    Pulling {
+        status: String,
+        completed: Option<u64>,
+        total: Option<u64>,
+    },
+    Ready,
+    /// The app still opens.
+    Failed(ModelFailure),
+}
 
 /// A model and the server it is on. `Default`: no engine said which yet.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

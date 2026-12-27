@@ -2,7 +2,7 @@
 //! and removes them around what it does otherwise.
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
-use evy_host::api::ModelState;
+use evy_host::api::model::ModelState;
 use evy_host::config::Settings;
 use evy_host::deps::fake::{FakeFailure, FakeSettled, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
