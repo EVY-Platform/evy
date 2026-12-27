@@ -170,8 +170,7 @@ impl Core {
     /// The local model answered what the owner asked for. An answer for another turn or an earlier
     /// reading is dropped. After a failure the message is read once more, if that can end before the
     /// deadline of every step that waits; otherwise no step runs unread ([`Core::refuse_unchecked`]). A
-    /// request that cannot be built, or whose model is not on this computer, would fail again, so it is
-    /// not tried again.
+    /// request that cannot be built would fail again, so it is not tried again.
     pub(in crate::engine) fn on_intent(&mut self, answer: Reading) {
         let retry_ends = self.clock.now() + self.config.settings.engine().intent.timeout;
         let Some(turn) = self.turn_of(answer.generation, answer.conn_id) else {

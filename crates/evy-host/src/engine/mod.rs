@@ -455,8 +455,8 @@ impl Core {
         }
         self.start_checker();
 
-        // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
-        // refuses must not reach it. The launch below fails on them and says why.
+        // EVY's copy of the model is made with the runtime's context, so no copy is made with settings the
+        // runtime refuses. The launch below fails on them and says why.
         if self.adapter(self.selected).check_settings().is_ok() {
             self.start_model();
         }

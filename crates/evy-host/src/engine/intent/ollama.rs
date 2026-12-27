@@ -3,8 +3,8 @@
 //! sent during a task is about that task.
 //!
 //! All use the model EVY calls (`settings.model().id()`), on this computer or on the one I named, so
-//! nothing is downloaded or loaded twice. The model manager pulls it, this never does: with the model missing a call
-//! fails as [`Failure::MissingWeights`].
+//! nothing is downloaded or loaded twice. A fix downloads it, this never does: with the model missing a
+//! call fails as [`Failure::MissingWeights`].
 //!
 //! Every call is a new conversation with a versioned prompt and reply schema
 //! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,

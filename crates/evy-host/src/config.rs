@@ -253,9 +253,10 @@ impl ModelSettings {
         &self.base
     }
 
-    /// `base` as EVY's copy of it is named when nothing else has the name.
-    fn copy_of(base: &str) -> String {
-        format!("{}{base}", MODEL.model.copy_prefix)
+    /// EVY's copy of `base` on the server at `ollama`, as it is named when nothing else has the name.
+    fn copy_at(ollama: &OllamaOrigin, base: &str) -> Option<String> {
+        let copied = ollama.management() == OllamaManagement::Local;
+        copied.then(|| format!("{}{base}", MODEL.model.copy_prefix))
     }
 
     /// The same settings, whose copy has this name. Without a copy they stay as they are.
@@ -270,8 +271,7 @@ impl ModelSettings {
     /// The same settings with the model `base` of the server at `ollama`.
     #[must_use]
     pub(crate) fn with_pair(mut self, ollama: OllamaOrigin, base: String) -> ModelSettings {
-        let copied = ollama.management() == OllamaManagement::Local;
-        self.copy = copied.then(|| ModelSettings::copy_of(&base));
+        self.copy = ModelSettings::copy_at(&ollama, &base);
         self.runtime_base = endpoints::runtime_base(&ollama, &MODEL.runtime_api_path);
         self.ollama = ollama;
         self.base = base;
@@ -404,14 +404,13 @@ impl Settings {
             model: (named.is_some()).then(|| environment::name(EnvTarget::Model)),
         };
         let base = named.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
-        let copied = ollama.management() == OllamaManagement::Local;
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = operational.timing.model;
         let model = ModelSettings {
-            copy: copied.then(|| ModelSettings::copy_of(&base)),
+            copy: ModelSettings::copy_at(&ollama, &base),
             base,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
             ollama,

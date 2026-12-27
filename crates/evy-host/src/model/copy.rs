@@ -53,17 +53,22 @@ fn saved<T: DeserializeOwned>(store: &Store, key: &str) -> Result<Vec<T>> {
     serde_json::from_str(&text).with_context(|| format!("reading the setting {key}"))
 }
 
+/// The copies EVY made, the last one at the end.
+fn copies(store: &Store) -> Result<Vec<Copied>> {
+    saved(store, settings_keys::model_copies())
+}
+
 /// The name of the last copy EVY made of `base`.
 pub(crate) fn last_name(store: &Store, base: &str) -> Result<Option<String>> {
-    let copies: Vec<Copied> = saved(store, settings_keys::model_copies())?;
-    let last = copies.into_iter().rfind(|made| made.from.name == base);
+    let mut made = copies(store)?.into_iter();
+    let last = made.rfind(|made| same_model(&made.from.name, base));
     Ok(last.map(|made| made.copy.name))
 }
 
 /// The names of the copies EVY made.
 pub(crate) fn names(store: &Store) -> Result<Vec<String>> {
-    let copies: Vec<Copied> = saved(store, settings_keys::model_copies())?;
-    Ok(copies.into_iter().map(|made| made.copy.name).collect())
+    let made = copies(store)?.into_iter();
+    Ok(made.map(|made| made.copy.name).collect())
 }
 
 /// The first name for a copy of `base` that no model on the server has.
@@ -104,7 +109,7 @@ impl Worker {
         let (base, context) = (&self.config.model, self.config.context_length);
         let tags = self.tags().await?;
         let from = Mark::of(base, &tags).with_context(|| format!("{base} has no digest"))?;
-        let copies: Vec<Copied> = saved(&self.tool.store, settings_keys::model_copies())?;
+        let mut copies = copies(&self.tool.store)?;
         let known = (copies.iter().rev())
             .find(|made| same_model(&made.from.name, base) && made.copy.is_there(&tags));
         if let Some(made) = known
@@ -130,7 +135,6 @@ impl Worker {
             Component::Model,
             format!("made {name} from {base}, with a context of {context}"),
         );
-        let mut copies = copies;
         copies.retain(|made| made.copy.name != name);
         copies.push(Copied { copy, from });
         self.save(settings_keys::model_copies(), &copies)?;
