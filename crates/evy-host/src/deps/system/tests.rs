@@ -351,7 +351,8 @@ async fn a_server_that_restarts_is_waited_for() {
 #[tokio::test]
 async fn a_server_that_never_answers_fails_the_install() {
     let computer = Computer::new(Os::Macos).await;
-    computer.put_tool("usr/bin/open", "exit 0");
+    // More often than it is asked.
+    *computer.site.answers.lock().unwrap() = [false; 1000].into();
     let mut settings = quick();
     settings.server_timeout = settings.server_settle;
     let error = failed(&computer.tool_with(None, Vec::new(), settings)).await;

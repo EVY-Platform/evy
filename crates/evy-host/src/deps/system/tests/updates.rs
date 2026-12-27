@@ -158,10 +158,11 @@ async fn the_linux_script_installs_a_version_and_leaves_the_settings() {
     assert!(!computer.path("settings").exists());
 }
 
-/// The packaged script `name`, with `arguments`.
+/// The packaged script `name` in the shell it is written for, with `arguments`.
 async fn run_packaged(name: &str, arguments: &[&str]) -> Result<()> {
     let script = packaged_script(&format!("config/install/{name}.sh")).unwrap();
-    let argv: Vec<String> = (["/bin/sh", "-c", script, name].iter())
+    let shell = script.lines().next().unwrap().strip_prefix("#!").unwrap();
+    let argv: Vec<String> = ([shell, "-c", script, name].iter())
         .chain(arguments)
         .map(|word| (*word).to_owned())
         .collect();

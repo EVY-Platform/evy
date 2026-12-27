@@ -100,7 +100,7 @@
           "do": {
             "run": {
               "command": [
-                "/bin/sh", "-c", "{script}", "evy-start-server",
+                "/bin/bash", "-c", "{script}", "evy-start-server",
                 "{root}/Applications/Ollama.app/Contents/Resources/ollama",
                 "{log}",
                 "{host_variable}={host}",
