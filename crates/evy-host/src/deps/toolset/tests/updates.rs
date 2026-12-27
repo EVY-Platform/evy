@@ -534,6 +534,21 @@ async fn no_update_begins_on_a_tool_with_a_pending_one() {
     assert_eq!(computer.calls().len(), 1, "one installer ran");
 }
 
+/// The official copy is found before Homebrew's, which the update was of.
+#[tokio::test]
+async fn a_pending_update_of_another_copy_is_none_of_the_one_that_is_found() {
+    let computer = Computer::new().await;
+    put_brew(&computer, "echo v26.15.1");
+    let updated = update(&computer, "node").await.unwrap();
+    assert_eq!(pending(&computer, "node").await.version, "26.15.1");
+    let official = computer.put_node(&FX.newest);
+    let current = located(&computer, "node").await;
+    assert_eq!(current.program, official);
+    let node = computer.tool("node");
+    assert_eq!(node.pending(Some(&current)).unwrap(), None);
+    assert!(node.pending(Some(&updated)).unwrap().is_some());
+}
+
 /// The new version took something away that the one before it needs and EVY did not keep.
 #[tokio::test]
 async fn a_version_that_cannot_be_put_back_is_an_error_until_one_works() {
@@ -701,6 +716,20 @@ async fn only_what_evy_installed_is_removed() {
     let mut installs = Installs::new(("hermes", "Hermes"), hermes, settings, &holds);
     assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
     computer.ensure("hermes").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_removed_tool_leaves_nothing_to_go_back_to() {
+    let computer = Computer::new().await;
+    computer.ensure("hermes").await.unwrap();
+    computer.put(&format!("{CHECKOUT}/.git/HEAD"), "");
+    serve_hermes(&computer, "echo Hermes Agent v1.1.2");
+    let updated = update(&computer, "hermes").await.unwrap();
+    assert_eq!(kept(&computer, "hermes"), PENDING);
+    computer.tool("hermes").remove(&updated).await.unwrap();
+    assert_eq!(kept(&computer, "hermes"), [false; 3]);
+    let hermes = computer.tool("hermes");
+    assert_eq!(hermes.locate(&[]).await.unwrap(), None);
 }
 
 /// Everything npm runs on Node.js, and it is always in use.
