@@ -20,7 +20,8 @@ use crate::engine::operations::Event as Audit;
 use crate::engine::policy::Category;
 use crate::engine::texts::TEXT;
 use crate::engine::turn::Turn;
-use crate::tools::permissions::CheckReply;
+use crate::engine::turn_state::PauseCause;
+use crate::tools::permissions::{CheckReply, CheckRequest};
 
 impl Core {
     /// The one way to refuse a step because a check of it could not be made. When the part behind the
@@ -65,7 +66,7 @@ impl Core {
     }
 
     /// Why a call of the turn `generation` in `session` is not of the live turn. `None`: it is.
-    pub(super) fn not_live(&self, generation: u64, session: &str) -> Option<Denial> {
+    pub(in crate::engine) fn not_live(&self, generation: u64, session: &str) -> Option<Denial> {
         if self.live_context(generation, session).is_some() {
             return None;
         }
@@ -81,33 +82,59 @@ impl Core {
 
     /// Refuses a call of `tool` that arrives while a part EVY needs is failed or being checked, or that
     /// needs a fix first, and pauses the task, also one that a switch lets finish. EVY's own tools need
-    /// no part. Gives `reply` back when nothing is in the way.
+    /// no part. A browser tool of a launch without any is only refused, and one of a launch without a
+    /// browser is answered once EVY looked for that. Gives `reply` back when nothing is in the way.
     pub(super) fn refuse_blocked(
         &mut self,
-        tool: &str,
+        request: &CheckRequest,
         reply: oneshot::Sender<CheckReply>,
     ) -> Option<oneshot::Sender<CheckReply>> {
+        let tool = &*request.tool;
         if OWN_TOOLS.contains(tool) {
             return Some(reply);
+        }
+        if self.lacks_browser_tools(tool) {
+            deny(reply, Denial::NoBrowserTools);
+            return None;
         }
         let wanted = match self.request_fix(tool) {
             Wanted::Nothing => None,
             Wanted::Waits(cause) => Some(cause),
             Wanted::Refused(told) => {
-                deny(reply, Denial::Unavailable);
-                self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
+                self.refuse_and_stop(reply, &told, Denial::Unavailable);
                 return None;
             }
         };
         let Some(cause) = wanted.or_else(|| self.part_in_the_way()) else {
-            return Some(reply);
+            return self.look_for_browser(&request.session_id, tool, reply);
         };
+        self.refuse_and_pause(reply, tool, cause);
+        None
+    }
+
+    /// Refuses a call, for `reason`, and ends its task with `told`.
+    pub(in crate::engine) fn refuse_and_stop(
+        &mut self,
+        reply: oneshot::Sender<CheckReply>,
+        told: &str,
+        reason: Denial,
+    ) {
+        deny(reply, reason);
+        self.stop_turn(told, reason, reason);
+    }
+
+    /// Refuses a call of `tool`, which counts as not started, and pauses its task for `cause`.
+    pub(in crate::engine) fn refuse_and_pause(
+        &mut self,
+        reply: oneshot::Sender<CheckReply>,
+        tool: &str,
+        cause: PauseCause,
+    ) {
         if let Some(turn) = self.turn.as_mut() {
             turn.life.not_started.push(tool.to_owned());
         }
         deny(reply, Denial::Paused);
         self.pause_turn(cause, None);
-        None
     }
 
     pub(in crate::engine) fn overflow(&mut self) {
@@ -146,7 +173,12 @@ impl Core {
 
     /// Ends the turn with `error` in its chat, scheduled turns included. Every waiting check is denied
     /// for `reason` before the runtime is told to stop, and none is allowed afterwards.
-    fn stop_turn(&mut self, error: &str, reason: Denial, audited: impl Into<AuditReason>) {
+    pub(in crate::engine) fn stop_turn(
+        &mut self,
+        error: &str,
+        reason: Denial,
+        audited: impl Into<AuditReason>,
+    ) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
             turn.approvals

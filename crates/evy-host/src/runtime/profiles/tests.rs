@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{Environment, Settings};
+use crate::runtime::browser::{BrowserTools, Off};
 use crate::runtime::profile_files::{Launches, Managed, Owns, apply};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::ToolGroup;
@@ -81,8 +82,16 @@ fn parse_yaml(text: &str) -> Value {
 fn launch(groups: &[ToolGroup]) -> LaunchGroups {
     LaunchGroups {
         groups: groups.to_vec(),
-        browser: crate::runtime::browser::fixture_server(Path::new("installs")),
+        browser: BrowserTools::On {
+            server: crate::runtime::browser::fixture_server(Path::new("installs")),
+            installed: true,
+        },
     }
+}
+
+/// The name of the browser server in both.
+fn browser_name() -> String {
+    launch(&[]).browser.server().unwrap().name.clone()
 }
 
 fn plain_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiProfile> {
@@ -117,7 +126,7 @@ fn both_profiles_name_their_provider_and_the_browser_alone() {
     assert_eq!(pi_settings["defaultProvider"], json!(TEMPLATES.pi_provider));
     assert_eq!(pi_settings["defaultTools"], json!([]));
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
-    let browser = launch(&[]).browser.name;
+    let browser = browser_name();
     let servers = mcp["mcpServers"].as_object().unwrap();
     assert_eq!(servers.keys().collect::<Vec<_>>(), [&browser]);
 
@@ -193,7 +202,7 @@ fn writes_the_tool_server_into_both_profiles() {
     let settings = Settings::defaults();
     let pi = plain_pi(settings.model(), Some(&tools)).unwrap();
     let mut mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
-    let browser = launch(&[]).browser.name;
+    let browser = browser_name();
     let others = |servers: &mut Value| {
         let taken = servers.as_object_mut().unwrap().remove(&browser);
         assert!(taken.is_some(), "the browser server is beside it");
@@ -225,7 +234,7 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
     let timing = settings.tools();
     let hook = fixture().hook;
     let on = launch(&[ToolGroup::Files, ToolGroup::Browser]);
-    let server = &on.browser;
+    let server = on.browser.server().unwrap();
     let group = native_tools::tools(RuntimeKind::Pi, &[ToolGroup::Browser]);
     assert_eq!(server.tools.len(), group.len());
     let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), &on, &timing).unwrap());
@@ -255,6 +264,30 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
     let direct = (server.tools.iter()).map(|tool| (tool.clone(), json!("direct")));
     assert_eq!(entry["toolExposure"], direct.collect::<Value>());
     assert!(mcp["mcpServers"][tools.server_name()].is_object());
+
+    let off = LaunchGroups {
+        browser: BrowserTools::Off(Off {
+            reason: String::new(),
+            details: String::new(),
+        }),
+        ..on
+    };
+    let pi = render_pi(
+        settings.model(),
+        Some(&tools),
+        &off,
+        std::slice::from_ref(&hook),
+        None,
+    )
+    .unwrap();
+    let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+    let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), &off, &timing).unwrap());
+    for servers in [&mcp["mcpServers"], &hermes["mcp_servers"]] {
+        let names: Vec<_> = servers.as_object().unwrap().keys().collect();
+        assert_eq!(names, [tools.server_name()]);
+    }
+    let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
+    assert!(!acp.contains(&json!(browser_name())), "{acp:?}");
 }
 
 /// Every profile loads EVY's hook, whatever is on: Pi names the extension and discovers no

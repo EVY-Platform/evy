@@ -34,7 +34,7 @@ use crate::deps::toolset::Programs;
 use crate::disk::{path_text, write_atomic};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
-use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
+use crate::runtime::browser::{BrowserTools, LaunchGroups, NativeLaunch, ServerInstall};
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
@@ -78,7 +78,7 @@ struct PiLaunch {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     spec: LaunchSpec,
-    first_step: FirstStep,
+    browser: BrowserTools,
     model: ModelBinding,
 }
 
@@ -116,10 +116,11 @@ impl PiAdapter {
 
     pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
+        let holds = InstallHolds::default();
         PiAdapter {
-            programs: ToolPrograms::new(PI_ACP, config, host.clone()),
+            programs: ToolPrograms::new(PI_ACP, config, host.clone(), holds.clone()),
             features: FoundFeatures::new(RuntimeKind::Pi),
-            native: NativeLaunch::new(RuntimeKind::Pi, config, host),
+            native: NativeLaunch::new(RuntimeKind::Pi, config, host, holds),
             layout,
             model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
@@ -153,7 +154,7 @@ impl PiAdapter {
         )?;
         Ok(Launch {
             spec: self.spec(programs, &owner_path, Some((&endpoints.hook, &mark)))?,
-            first_step: groups.browser.first_step.clone(),
+            browser: groups.browser.clone(),
             model,
         })
     }
@@ -539,6 +540,10 @@ impl RuntimeAdapter for PiAdapter {
         own.all().iter().chain(browser.all()).cloned().collect()
     }
 
+    fn browser_install(&self) -> Option<ServerInstall> {
+        self.native.install()
+    }
+
     async fn condemn_install(&self) -> Result<()> {
         self.programs.condemn().await
     }
@@ -582,7 +587,7 @@ impl RuntimeAdapter for PiAdapter {
             conn,
             info,
             model: launch.model,
-            first_step: launch.first_step,
+            browser: launch.browser,
         })
     }
 

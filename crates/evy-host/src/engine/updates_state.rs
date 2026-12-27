@@ -74,9 +74,8 @@ impl Trying {
     }
 
     async fn prove(&mut self, started: &StartedRuntime, ran: &[Resolved]) -> Result<()> {
-        let programs = ran.iter().map(|program| program.program.clone()).collect();
-        (self.checks.check(&Checked::Agent { programs }).await)
-            .map_err(|fault| anyhow::Error::msg(fault.reason()))?;
+        let agent = Checked::agent(self.adapter.kind(), ran.to_vec());
+        (self.checks.check(&agent).await).map_err(|fault| anyhow::Error::msg(fault.reason()))?;
         let cwd = self.adapter.describe().session_cwd;
         let session = started.conn.new_session(&cwd).await?;
         let line = format!("the try of {} waits for its hook", self.adapter.kind());

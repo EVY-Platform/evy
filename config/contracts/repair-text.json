@@ -108,6 +108,11 @@
       "repeated": "it broke again soon after EVY fixed it"
     }
   },
+  "browser": {
+    "off": "Browser tools are off: {reason}. EVY tries again the next time {agent} starts. Everything else works.",
+    "missing": "The browser tools need Chrome or Edge, and neither is installed",
+    "there": "There is a browser by now, and {agent} starts again to use it"
+  },
   "stand_in": {
     "notice": "{agent} stopped working ({reason}), and EVY could not fix it. EVY is running on {other} until {agent} works again. Your choice is still {agent}, and EVY returns to it when {agent} passes its check.",
     "status": "EVY is running on {other} until {agent} works again.",

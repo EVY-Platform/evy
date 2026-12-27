@@ -40,6 +40,7 @@ use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
+use crate::runtime::browser::ServerInstall;
 use crate::runtime::process::LeftRunning;
 pub use profile_files::PutBack;
 pub(crate) use programs::ProgramsChanged;
@@ -158,7 +159,7 @@ pub struct StartedRuntime {
     pub info: AgentInfo,
     /// Read from the profile this start left on disk, before the agent did.
     pub model: ModelBinding,
-    pub(crate) first_step: browser::FirstStep,
+    pub(crate) browser: browser::BrowserTools,
 }
 
 #[async_trait]
@@ -181,7 +182,8 @@ pub trait RuntimeAdapter: Send + Sync {
     fn check_settings(&self) -> Result<()>;
 
     /// Install the runtime if missing, work out which features its version has and write config
-    /// files. Safe while another runtime is serving.
+    /// files. Safe while another runtime is serving. The runtime does without the browser tools when
+    /// what they need cannot be installed.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
     /// `model` is EVY's from now on: the next profile that is not there yet names it.
@@ -205,6 +207,10 @@ pub trait RuntimeAdapter: Send + Sync {
 
     /// The tools its `prepare` does not install, whatever is missing.
     fn install_holds(&self) -> InstallHolds;
+
+    /// The install of what the browser tools need, while a [`RuntimeAdapter::prepare`] is at it. One that
+    /// is ended leaves the rest of it to go on.
+    fn browser_install(&self) -> Option<ServerInstall>;
 
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
     /// agent that `prepare` or `start` found to be none EVY can use

@@ -96,11 +96,12 @@ impl Core {
     }
 
     /// The tool the agent `kind` runs from whose pending update can be put back: of several, the one that
-    /// needs the others.
+    /// needs the others. One that no agent is judged by is not at fault.
     pub(super) fn to_put_back(&self, kind: RuntimeKind) -> Option<usize> {
         let its = |tool: &usize| {
             let managed = &self.tools.all()[*tool];
-            managed.runtimes.contains(&kind) && self.tools.entry(*tool).pending().is_some()
+            let its = managed.runtimes.contains(&kind) && !managed.judges.is_empty();
+            its && self.tools.entry(*tool).pending().is_some()
         };
         (0..self.tools.all().len()).rfind(its)
     }

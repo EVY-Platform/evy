@@ -278,9 +278,14 @@ impl Tools {
 
     /// Not every tool was looked at once, and they are about to be: an update of one can be pending.
     pub(super) fn is_first_look_due(&self) -> bool {
+        !self.looked() && self.is_look_due()
+    }
+
+    /// They are looked at, or are about to be.
+    pub(super) fn is_look_due(&self) -> bool {
         let running = self.running.iter().map(|running| &running.job);
         let mut jobs = running.chain(&self.queue);
-        !self.looked() && jobs.any(|job| matches!(job, Job::Look | Job::Check))
+        jobs.any(|job| matches!(job, Job::Look | Job::Check))
     }
 
     /// The tool whose update holds my messages back.

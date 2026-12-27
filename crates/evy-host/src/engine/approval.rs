@@ -326,7 +326,7 @@ pub(super) fn recover_permissions(
     Ok(())
 }
 
-fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
+pub(super) fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
     channel::answer(reply, CheckReply::denied(&why.into().word()));
 }
 
@@ -411,7 +411,7 @@ impl Core {
         if let Some(reason) = self.not_live(generation, &request.session_id) {
             return deny(reply, reason);
         }
-        let Some(reply) = self.refuse_blocked(&request.tool, reply) else {
+        let Some(reply) = self.refuse_blocked(&request, reply) else {
             return;
         };
         // Each call id is checked once in a turn, whatever was answered, and not again in its

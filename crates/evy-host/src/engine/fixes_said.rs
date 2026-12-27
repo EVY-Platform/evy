@@ -46,6 +46,9 @@ impl Core {
             Some(State::Working(hand)) => Some(hand.by.clone()),
             _ => self.launch_of(target).then_some(By::Launch),
         };
+        if matches!(by, Some(By::Launch)) && self.stop_browser_install_of_launch() {
+            return;
+        }
         let agent = match target {
             Target::Part(part) => part.as_agent(),
             Target::Tool(_) | Target::Update(_) => None,

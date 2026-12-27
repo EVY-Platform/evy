@@ -15,6 +15,7 @@ use anyhow::Result;
 use evy_contracts::messages::{EvyMessage, HoldReason, MessageKind};
 use evy_contracts::parts::{FixKind, PartHealth, PartId, PartStatus, REPAIR_TEXT};
 
+use super::checks::CheckFault;
 use super::fixes_state::{
     AfterHand, Applies, By, End, Fix, FixFailed, FixHandler, FixMsg, FixWork, Fixes, Hand, How,
     Mend, State, Stopper, Target, silent,
@@ -115,6 +116,7 @@ impl Core {
             self.take_failed_parts();
         }
         self.note_model_failure();
+        self.tend_browser_server();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
         }
@@ -304,7 +306,7 @@ impl Core {
     }
 
     /// Whether `handler` can help now.
-    fn applies(&self, handler: &FixHandler) -> Applies {
+    pub(super) fn applies(&self, handler: &FixHandler) -> Applies {
         let or_not = |may: Result<(), String>| may.map_or_else(Applies::Skip, |()| Applies::Yes);
         match handler {
             FixHandler::TellMe => Applies::Yes,
@@ -692,10 +694,16 @@ impl Core {
     fn check_need(&mut self, tool: &str) -> Option<u64> {
         let need = self.fixes.handlers.need(tool)?.need.clone();
         let op = self.next_op();
+        let mut clock = self.clock.clone();
+        let late = clock.now() + self.agent_check_limit();
         let judged = move |result| TaskMsg::Fix(FixMsg::Judged { op, result });
-        self.spawn_task(async move { judged(need.check().await) }, move |panic| {
-            judged(Err(panic))
-        });
+        let check = async move {
+            tokio::select! {
+                checked = need.check() => judged(checked),
+                () = clock.wait(Some(late)) => judged(Err(CheckFault::Late.reason())),
+            }
+        };
+        self.spawn_task(check, move |panic| judged(Err(panic)));
         Some(op)
     }
 
@@ -923,20 +931,26 @@ impl Core {
         };
         let missing = need.need.missing();
         if missing.is_none() {
-            // I may have brought it myself since EVY gave up.
-            let gave_up = (self.fixes.mend(&target).and_then(Mend::end)).cloned();
-            if let Some(end) = gave_up {
-                if let End::Held { tool, reason, .. } = end
-                    && !self.clear_hold(&tool, &reason)
-                {
-                    return Wanted::Nothing;
-                }
-                self.set_state(&target, State::Ended(End::Ready(None)));
-            }
+            self.works_after_all(&target);
         } else if self.fixes.mend(&target).is_none() {
             self.add_mend(target, State::Waiting);
         }
         self.wanted_fix(tool)
+    }
+
+    /// `target` works, though I may have brought it myself since EVY gave up: nothing of it waits for me.
+    pub(super) fn works_after_all(&mut self, target: &Target) {
+        let Some(end) = self.fixes.mend(target).and_then(Mend::end).cloned() else {
+            return;
+        };
+        if let End::Held { tool, reason, .. } = &end
+            && !self.clear_hold(tool, reason)
+        {
+            return;
+        }
+        if !end.works() {
+            self.set_state(target, State::Ended(End::Ready(None)));
+        }
     }
 
     /// How the fix is that a call of `tool` asked for.

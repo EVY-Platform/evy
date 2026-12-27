@@ -15,10 +15,11 @@ use std::sync::Arc;
 use agent_client_protocol_schema::v1::ToolCallStatus;
 use evy_contracts::record::ToolActivity;
 use evy_contracts::runtime_names::{ResultEnvelope, RuntimeKind};
-use evy_contracts::{Outcome, fill, wire_name};
+use evy_contracts::{Denial, Outcome, fill, wire_name};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::audit::Code;
 use super::facts;
 use super::facts::contract::ToolRule;
 use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening};
@@ -26,6 +27,7 @@ use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::channel;
 use crate::config::Component;
+use crate::runtime::browser::Hint;
 use crate::tools::ingress::Stamp;
 use crate::tools::permissions::{AttachReply, ReportReply, ReportRequest};
 
@@ -66,7 +68,8 @@ impl Core {
             calls: Vec::new(),
             limits,
             programs: Vec::new(),
-            first_step: None,
+            browser: None,
+            lacked_server: false,
             model: None,
         });
         self.tool_server.issue_launch(number)
@@ -246,37 +249,44 @@ impl Core {
                     Some(result) => failure_text(stream.result_envelope.as_ref(), result),
                     None => None,
                 };
-                self.show_first_step(call.generation, text.as_deref());
+                self.show_browser_step(call.generation, text.as_deref());
             }
         }
         channel::answer(reply, ReportReply::Recorded);
     }
 
-    /// Shows the owner the browser's first-time step, once in the turn `generation`, when a
-    /// failed browser step's result `text` says the server could not reach the browser. The
-    /// step is an entry of the turn's tool activity of its own, so it is saved with the turn.
-    fn show_first_step(&mut self, generation: u64, text: Option<&str>) {
-        let Some(step) = self
-            .launched
-            .as_ref()
-            .and_then(|launched| launched.first_step.clone())
-        else {
+    /// Shows the owner what the browser needs of them, once in the turn `generation`, when a failed
+    /// browser step's result `text` says the server could not attach. Each step is an entry of the
+    /// turn's tool activity of its own, so it is saved with the turn. Nobody is at the browser of a
+    /// scheduled turn to answer its prompt, so that ends.
+    fn show_browser_step(&mut self, generation: u64, text: Option<&str>) {
+        let server = (self.launched.as_ref())
+            .and_then(|launched| launched.browser.as_ref()?.server())
+            .cloned();
+        let hint = (server.as_ref().zip(text))
+            .and_then(|(server, text)| server.first_step.needed_for(text));
+        let (Some(hint), Some(turn)) = (hint, self.turn.as_ref()) else {
             return;
         };
-        let Some(turn) = self.turn.as_mut() else {
-            return;
+        let (id, step) = match hint {
+            Hint::First(step) => (FIRST_STEP_ACTIVITY, step),
+            Hint::Waiting(step) => (WAITING_ACTIVITY, step),
         };
-        let shown = (turn.tool_activity.iter()).any(|shown| shown.id == FIRST_STEP_ACTIVITY);
-        if turn.generation != generation || shown || !text.is_some_and(|t| step.needed_for(t)) {
+        let shown = (turn.tool_activity.iter()).any(|shown| shown.id == id);
+        if turn.generation != generation || shown {
             return;
         }
+        let ends = matches!(hint, Hint::Waiting(_)) && turn.scheduled.is_some();
         self.show_tool_activity(ToolActivity {
-            id: FIRST_STEP_ACTIVITY.to_owned(),
-            title: Some(step.text),
+            id: id.to_owned(),
+            title: Some(step.to_owned()),
             status: Some(wire_name(&ToolCallStatus::Failed)),
             input: None,
             output: None,
         });
+        if ends {
+            self.stop_turn(step, Denial::Cancelled, Code::Cancelled);
+        }
     }
 
     /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
@@ -367,9 +377,10 @@ impl Core {
     }
 }
 
-/// The id of the tool activity entry that shows the owner the browser's first-time step. No
+/// The ids of the tool activity entries that show the owner what the browser needs of them. No
 /// runtime's tool call id has this form.
 const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
+const WAITING_ACTIVITY: &str = "evy:browser-waiting";
 
 /// The text of a failed browser step's result: as it is without an envelope, else the error
 /// from inside the envelope, or its result when there is none.

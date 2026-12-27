@@ -41,7 +41,7 @@ use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
 use crate::disk::path_text;
 use crate::log::LogSink;
-use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
+use crate::runtime::browser::{BrowserTools, LaunchGroups, NativeLaunch, ServerInstall};
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
@@ -103,7 +103,7 @@ struct HermesLaunchSpecs {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     specs: HermesLaunchSpecs,
-    first_step: FirstStep,
+    browser: BrowserTools,
     model: ModelBinding,
 }
 
@@ -142,10 +142,11 @@ impl HermesAdapter {
 
     pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
+        let holds = InstallHolds::default();
         HermesAdapter {
-            programs: ToolPrograms::new(HERMES, config, host.clone()),
+            programs: ToolPrograms::new(HERMES, config, host.clone(), holds.clone()),
             features: FoundFeatures::new(RuntimeKind::Hermes),
-            native: NativeLaunch::new(RuntimeKind::Hermes, config, host),
+            native: NativeLaunch::new(RuntimeKind::Hermes, config, host, holds),
             layout,
             model: RwLock::new(config.settings.model().clone()),
             acp: config.settings.engine().acp.clone(),
@@ -175,7 +176,7 @@ impl HermesAdapter {
         let model = self.write_files(groups, endpoints.tools.as_ref())?;
         Ok(Launch {
             specs: self.specs(programs, Some((&endpoints.hook, &mark)))?,
-            first_step: groups.browser.first_step.clone(),
+            browser: groups.browser.clone(),
             model,
         })
     }
@@ -709,6 +710,10 @@ impl RuntimeAdapter for HermesAdapter {
         own.all().iter().chain(browser.all()).cloned().collect()
     }
 
+    fn browser_install(&self) -> Option<ServerInstall> {
+        self.native.install()
+    }
+
     async fn condemn_install(&self) -> Result<()> {
         self.programs.condemn().await
     }
@@ -749,7 +754,7 @@ impl RuntimeAdapter for HermesAdapter {
             conn,
             info,
             model: launch.model,
-            first_step: launch.first_step,
+            browser: launch.browser,
         })
     }
 

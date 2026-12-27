@@ -503,15 +503,15 @@ impl Core {
             conn,
             info,
             model,
-            first_step,
+            browser,
         } = started;
         self.settle_model(&model);
         let programs = self.adapter(self.kind).programs();
         if let Some(launched) = self.launched.as_mut() {
             launched.programs = programs;
-            launched.first_step = Some(first_step);
             launched.model = Some(model.model);
         }
+        self.note_browser(browser);
         self.log.info(
             Component::Engine,
             format!(
@@ -731,7 +731,7 @@ pub(super) fn still_running(left: &LeftRunning, error: Option<String>) -> anyhow
 }
 
 /// The step the owner is shown until `kind`'s own preparation names one.
-fn preparing(kind: RuntimeKind) -> String {
+pub(super) fn preparing(kind: RuntimeKind) -> String {
     format!("preparing {kind}…")
 }
 

@@ -466,18 +466,25 @@ fn every_launch_passes_this_launchs_address_and_token() {
     }
 }
 
+/// Also with a server that an earlier launch left in the profile.
 #[tokio::test]
-async fn a_start_without_the_browser_server_runs_nothing() {
+async fn a_start_without_the_browser_server_has_no_browser_tools() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, _) = launching(tmp.path());
-    fake_home::put_pi(a.programs.home(), &FX.launch.bare_program);
-    let error = a
-        .start(LogSink::discard(), HookEndpoint::fixture().into())
-        .await
-        .unwrap_err();
-    let missing = a.native.for_start().await.unwrap_err();
-    assert_eq!(format!("{error:#}"), format!("{missing:#}"));
-    assert!(a.group.lock().unwrap().is_none());
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    let home = a.programs.home();
+    let mut names = Vec::new();
+    for there in [true, false] {
+        if !there {
+            std::fs::remove_file(home.join(&HOME.chrome_server)).unwrap();
+        }
+        let (result, _group, _) = started(&a).await;
+        assert_eq!(result.unwrap().browser.server().is_some(), there);
+        let mcp = std::fs::read(a.agent_dir().join(&PI_SESSION.layout.mcp)).unwrap();
+        let mcp: Value = serde_json::from_slice(&mcp).unwrap();
+        names.push(mcp["mcpServers"].as_object().unwrap().len());
+        a.stop().await.unwrap();
+    }
+    assert_eq!(names[0], names[1] + 1);
 }
 
 /// Without its record a crashed host's pi-acp could not be ended, so the start fails and
