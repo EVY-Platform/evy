@@ -534,20 +534,20 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Settings</th><th>What they control</th></tr></thead>
       <tbody>
-        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>The runtime of a new host (<code>default_runtime</code>), native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
-        <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes, and the arguments and variables <code>ollama serve</code> starts with.</td></tr>
+        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>The runtime of a new host (<code>default_runtime</code>), native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder, its program and its limits).</td></tr>
+        <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), the prefix of <a href="#model">EVY's own copy</a>, reasoning effort, context sizes, the plain question of the model's check, and the arguments and the address variable <code>ollama serve</code> starts with.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, the texts of the Tools panel, formatting, worker threads and shutdown limits.</td></tr>
         <tr><td><a href="../config/parts.json"><code>config/parts.json</code></a></td><td>The parts EVY needs before anything goes out to an agent: when each is required, what it needs, its quick look and its full check with their limits (named settings of <code>timing.json</code>), and its fixes in order.</td></tr>
         <tr><td><a href="../config/dependencies.json"><code>config/dependencies.json</code></a></td><td>The tool that fills each purpose (the model server, the agent runtimes, the browser tools, the step checker), the tool each runtime runs from, and each tool's name, provider, spec, what it needs and the variable that names a copy.</td></tr>
-        <tr><td><a href="../config/install/ollama.json"><code>config/install/ollama.json</code></a></td><td>The name of Ollama's program and where it can be on each system, the steps that install it, update it and go back, where its latest version is published and the check it has to pass. Beside it are the specs of Node.js, Pi, pi-acp, Hermes and the browser server. <code>messages.json</code> has what I am told when the install of any tool fails, <code>elevate.json</code> the programs that ask for a password, and <code>evy-install-ollama.sh</code> is the Linux install.</td></tr>
+        <tr><td><a href="../config/install/ollama.json"><code>config/install/ollama.json</code></a></td><td>The name of Ollama's program and where it can be on each system, the steps that install it, update it and go back, where its latest version is published and the check it has to pass. Beside it are the specs of Node.js, Pi, pi-acp, Hermes, the browser server and the step checker's library. <code>messages.json</code> has what I am told when the install of any tool fails, <code>elevate.json</code> the programs that ask for a password, and <code>evy-install-ollama.sh</code> is the Linux install.</td></tr>
         <tr><td><a href="../config/env.json"><code>config/env.json</code></a></td><td>Allowed environment names, their targets and help text. The resolver selects a parser for each target.</td></tr>
         <tr><td><a href="../config/dev.json"><code>config/dev.json</code></a></td><td>Two-host launcher defaults, including data root, port range and startup runtimes.</td></tr>
       </tbody>
     </table>
   </div>
-  <p><code>config/contracts/</code> holds the contracts that something besides Rust reads (the training scripts, SQL and owner-facing text), including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema and the classifier pins. <code>config/runtimes/</code> holds what each runtime and the browser server is started with (<code>launch.json</code> in <code>pi/</code>, <code>hermes/</code> and <code>browser/</code>), the variables that reach them (<a href="../config/runtimes/environment.json"><code>environment.json</code></a>) and profile templates, and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the browser server's tools, the hook files and the environment a command runs with. Names and constants only Rust uses (JSON-RPC codes, ACP methods, the sync wire format, record limits, Unix modes, enum spellings) are typed constants in <a href="../crates/evy-contracts/src/lib.rs"><code>evy-contracts/src/lib.rs</code></a>. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
+  <p><code>config/contracts/</code> holds the contracts that something besides Rust reads (the training scripts, SQL and owner-facing text), including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema, the classifier pins and what EVY says about its parts and their fixes (<a href="../config/contracts/repair-text.json"><code>repair-text.json</code></a>). <code>config/runtimes/</code> holds what each runtime and the browser server is started with (<code>launch.json</code> in <code>pi/</code>, <code>hermes/</code> and <code>browser/</code>), the variables that reach them (<a href="../config/runtimes/environment.json"><code>environment.json</code></a>), profile templates, the values EVY sets again in a <a href="#profiles">profile</a> (<a href="../config/runtimes/profile-rules.json"><code>profile-rules.json</code></a>) and the browsers (<a href="../config/runtimes/browser.json"><code>browser.json</code></a>), and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the browser server's tools, the hook files and the environment a command runs with. Names and constants only Rust uses (JSON-RPC codes, ACP methods, the sync wire format, record limits, Unix modes, enum spellings) are typed constants in <a href="../crates/evy-contracts/src/lib.rs"><code>evy-contracts/src/lib.rs</code></a>. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
 </section>
 
 <section id="data">
@@ -563,7 +563,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_attempts</code></td><td>Tracks each host’s attempt by occurrence and version, so restart can find unfinished local dispatches.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_results</code>, <code>visible_turns</code></td><td>Maps completed turn IDs to occurrences. Chat reads and session history use the view to hide competing replies after sync.</td><td>Derived</td></tr>
-        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code> (the agent I chose), <code>standing_in</code> (the agent EVY uses while that one does not work, and why), <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
+        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code> (the agent I chose), <code>standing_in</code> (the agent EVY uses while that one does not work, and why), <code>model_pair</code> (the address and model I chose), <code>model_copies</code> and <code>model_downloads</code> (the name and digest of each model EVY made or downloaded), <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
         <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
         <tr><td class="k"><code>task_operations</code></td><td>What each task that has not ended asked to do, in order: the operation, its tool, a digest of the call, whether it only reads, my answer when it may have happened, and for EVY's own tools what they answered. The rows are removed with the task's waiting messages.</td><td>No</td></tr>
@@ -601,7 +601,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 ├── permissions/               owner-only
 │   └── permissions.sqlite3    grants, operations and permission history
 ├── hooks/                     EVY's Pi hook, written at every launch
+├── classifier/                the CatBoost library
 ├── install/&lt;tool&gt;/            downloads of an official installer, while it runs
+├── install/browser-app/       Chrome's disk image, while EVY installs it
+├── install/&lt;tool&gt;.condemned.json   an install of EVY's that has to be made again
 └── runtimes/
     ├── pi/home/               pi-acp's HOME; Pi's settings and sessions in agent/
     ├── pi/workspace/          pi-acp's working folder and every session's cwd
@@ -610,14 +613,18 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     ├── pi/process.json        the running pi-acp, for cleanup after a crash
     ├── hermes/data/           HERMES_HOME, profile at profiles/evy/ with EVY's hook in plugins/evy/
     ├── hermes/workspace/      the processes' working folder and every session's cwd
+    ├── hermes/dependencies.version   the Hermes whose dependencies are in hermes/data/
     ├── hermes/gateway-locks/  the gateway's lock files, instead of ~/.local/state/hermes
-    └── hermes/gateway.json    the running gateway, for cleanup after a crash</pre>
+    ├── hermes/gateway.json    the running gateway, for cleanup after a crash
+    └── &lt;runtime&gt;/commands.mark   marks the processes its commands start</pre>
   </div>
+  <p>A store is created only while <code>local.json</code> has no record of it. One that is missing or cannot open after that stops the start. EVY never repairs it or restores a backup. The start screen offers <strong>Start with a new chat history</strong> or <strong>Start with no saved permissions</strong>, which renames the old file to end in <code>.broken-</code> and the time. A new chat history also needs a new <code>secret.key</code>, so this computer is a new one to my others and I add it again on each.</p>
+  <p>Outside the data folder, <code>~/Library/Application Support/EVY</code> (<code>~/.local/share/EVY</code> on Linux) has the lock every install takes and, in <code>kept/</code>, the version an <a href="#tool-updates">update</a> replaced, until the new one works.</p>
 </section>
 
 <section id="startup">
   <h2>Startup</h2>
-  <p><code>main.rs</code> starts a starter on a four-worker Tokio runtime, and GPUI opens the window on the main thread. The starter then opens the stores and starts the engine. I can type from the first moment. Sending becomes available when the runtime reports <code>Ready</code>.</p>
+  <p><code>main.rs</code> starts a starter on a four-worker Tokio runtime, and GPUI opens the window on the main thread. The starter then opens the stores and starts the engine. I can type from the first moment, and send once the engine runs. A message waits in <a href="#steering">line</a> until every part has passed its check.</p>
   <p><code>--runtime</code> overrides the saved selection. A new host uses Pi and saves that. For <code>--print-id</code>, the app loads or creates the host key, prints the host ID and exits before starting the engine or window, so it checks no runtime’s settings.</p>
   <figure>
     <div class="scroll">
@@ -634,12 +641,13 @@ sequenceDiagram
     M->>UI: open the window, with the box and no engine
     UI->>E: StartRequest Start to the starter
     E->>E: resolve and validate settings, resolve the data folder and take host.lock
-    E->>S: open evy.db
-    E->>E: open the permission store and recover interrupted operations
-    E->>H: start the history worker with access to the recovered store
+    E->>S: open evy.db and read the saved address and model
+    E->>E: open the permission store
+    E->>S: read selected runtime
     E->>E: load or create secret.key
     E->>E: bind the tool server on loopback and configure each adapter
-    E->>S: read selected runtime
+    E->>E: recover the permission store. Dispatched operations without an outcome become unknown
+    E->>H: start the history worker with access to the recovered store
     E-->>UI: EngineHandle, or a StartFailure for the start screen
     UI->>H: HistoryRequest List for the sidebar
     H->>S: read conversations on a blocking thread
@@ -647,14 +655,16 @@ sequenceDiagram
     Note over E,O: the rest runs inside the engine task
     E->>Y: start with my saved computers plus the peer flags
     E->>D: cleanup on both adapters ends recorded runtime processes
-    E->>E: open permissions.sqlite3. Dispatched operations without an outcome become unknown
-    E->>O: start, look for Ollama
+    E->>E: start evy-classifier, after its library is installed
+    E->>O: start, look for Ollama and EVY's copy of the model
     E->>D: launch preparation and startup of the selected runtime
     Note over E,D: prepare and start write the runtime's hook from EVY's own copy
     E->>S: mark unfinished local dispatches Interrupted
     D-->>E: ACP connection, agent info and the model it runs
     E->>S: save that model, and mark the sessions of another one dirty
-    E-->>UI: snapshot says Ready
+    E->>O: full check of Ollama and the model
+    E->>D: full check of the agent, in a session that is closed again
+    E-->>UI: every part is ready, and the messages in line go out
 </pre>
     </div>
     <figcaption>If the settings are wrong, the folder is locked, a store cannot open or the tool server cannot bind, the window shows the start screen: which part failed, <strong>Try again</strong>, <strong>Copy the details</strong> and, for a store, a button that moves its file aside and starts with a new one. The same screen returns when a required part fails while EVY runs. The starter keeps the lock of the folder until the window closes. <code>open</code> in <code>engine/opening.rs</code> spawns the history worker before <code>Core::startup</code>, so the sidebar fills while sync, adapter cleanup and the runtime are still starting.</figcaption>
