@@ -153,7 +153,8 @@ pub(super) enum SessionPlan {
     },
     Reuse(String),
     Load(String),
-    /// `session/load` of the chat a paused task goes on in, and nothing else if that fails.
+    /// `session/load` of the chat a paused task goes on in, once the agent gave up the turn that was
+    /// cut in it, and nothing else if that fails.
     Resume(String),
     Import {
         old: Option<String>,
@@ -253,6 +254,7 @@ impl SessionJob {
                 discarded: None,
             }),
             SessionPlan::Resume(session_id) => {
+                self.adapter.give_up_lost_turn(&session_id).await?;
                 (self.conn.load_session(&session_id, &self.cwd).await)
                     .map_err(|e| OpenFailed::open(e.context(format!("loading {session_id}"))))?;
                 Ok(SessionReady {

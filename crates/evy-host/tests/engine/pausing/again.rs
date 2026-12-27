@@ -119,11 +119,25 @@ async fn a_prohibition_still_counts_in_a_task_started_again() {
 
 #[tokio::test]
 async fn a_task_whose_chat_is_gone_starts_again_and_says_so() {
+    starts_again_and_says_so(true).await;
+}
+
+#[tokio::test]
+async fn a_task_whose_chat_takes_no_prompt_starts_again_and_says_so() {
+    starts_again_and_says_so(false).await;
+}
+
+async fn starts_again_and_says_so(refused: bool) {
     let (fixture, model, mut host, chat, _) = asked_for("taxes").await;
     host.break_for(&model, &chat).await;
     host.wait_snap("the new launch runs", |s| s.runtime.agent.is_some())
         .await;
-    fixture.fakes.pi.script_opens(&[FakeOpen::Refuse]).unwrap();
+    // It does not load, or the agent does not give up the turn that was cut in it.
+    if refused {
+        fixture.fakes.pi.script_opens(&[FakeOpen::Refuse]).unwrap();
+    } else {
+        fixture.fakes.pi.fail_next_lost_turn();
+    }
     let hook = host.go_on_with(&model, &chat).await;
     let said = host.said_in(&chat).await;
     assert_eq!(said.last(), Some(&REPAIR_TEXT.paused.again), "{said:?}");

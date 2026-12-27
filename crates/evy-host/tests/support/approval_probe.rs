@@ -222,6 +222,10 @@ impl RuntimeAdapter for Hooked {
         self.inner.import_history(session_id, turns).await
     }
 
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()> {
+        self.inner.give_up_lost_turn(session_id).await
+    }
+
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.inner.discard_session(conn, session_id).await;
     }

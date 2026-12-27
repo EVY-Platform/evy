@@ -51,7 +51,7 @@ use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
     valid_session_id,
 };
-use cli::{Cli, Dependencies, ImportSources};
+use cli::{Cli, Dependencies, ImportSources, LostTurn};
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/hermes/launch.json");
 
@@ -84,6 +84,7 @@ struct HermesLaunch {
     /// In `runtimes/hermes/`: the running gateway, for cleanup after a crash.
     record: String,
     dependencies: Dependencies,
+    lost_turn: LostTurn,
     import: ImportSources,
 }
 
@@ -691,6 +692,20 @@ impl RuntimeAdapter for HermesAdapter {
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         self.import_with(&self.programs.in_use().await?, session_id, turns)
             .await
+    }
+
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()> {
+        ensure!(
+            valid_session_id(session_id, self.lifecycle.session_id_bytes),
+            "unsupported Hermes session id {session_id:?}"
+        );
+        let programs = self.programs.in_use().await?;
+        let version = programs.get(HERMES)?.version.as_deref();
+        let version = version.context("the Hermes found has no version")?;
+        self.cli(&programs)?
+            .discard_lost_turn(&LAUNCH.lost_turn, version, &LAUNCH.profile, session_id)
+            .await
+            .context("discarding the turn Hermes lost")
     }
 
     /// Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
