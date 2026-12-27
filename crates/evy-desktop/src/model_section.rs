@@ -6,15 +6,12 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::model::ModelUse;
 use evy_host::api::{Command, Commands, HostSnapshot, ModelStatus};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, DismissEvent, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{
-    Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _, button::Button, h_flex, v_flex};
 
 use crate::model_form::ModelForm;
 use crate::panel::line;
@@ -26,8 +23,8 @@ pub(crate) struct ModelSection {
     commands: Commands,
     status: ModelStatus,
     agents: ModelUse,
-    /// Open while I choose another pair.
-    form: Option<Entity<ModelForm>>,
+    /// Open while I choose another pair, with what tells that I close it.
+    form: Option<(Entity<ModelForm>, Subscription)>,
 }
 
 impl ModelSection {
@@ -46,7 +43,7 @@ impl ModelSection {
             self.status = snapshot.model.clone();
             self.agents = snapshot.model_use.clone();
             let agents = &self.agents;
-            self.form.take_if(|form| {
+            self.form.take_if(|(form, _)| {
                 form.update(cx, |form, cx| {
                     form.set_agents(agents, cx);
                     form.is_done()
@@ -60,14 +57,19 @@ impl ModelSection {
     pub(crate) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.is_none() {
             let (commands, agents) = (self.commands.clone(), self.agents.clone());
-            self.form = Some(cx.new(|cx| ModelForm::new(commands, agents, window, cx)));
+            let form = cx.new(|cx| ModelForm::new(commands, agents, window, cx));
+            let closed = cx.subscribe(&form, |this, _, _: &DismissEvent, cx| {
+                this.form = None;
+                cx.notify();
+            });
+            self.form = Some((form, closed));
             cx.notify();
         }
     }
 
     /// Takes back **Check and save**, until I confirm it.
     pub(crate) fn cancel(&self, cx: &mut Context<Self>) {
-        if let Some(form) = &self.form {
+        if let Some((form, _)) = &self.form {
             form.update(cx, ModelForm::cancel);
         }
     }
@@ -91,28 +93,6 @@ impl ModelSection {
             }
         };
         Some(shown.into_any_element())
-    }
-
-    fn render_toggle(&self, cx: &Context<Self>) -> Button {
-        let texts = &self.settings.tools_panel.model.choose;
-        let is_open = self.form.is_some();
-        let (id, label) = if is_open {
-            ("close-model-form", &texts.close)
-        } else {
-            ("change-model", &texts.open)
-        };
-        Button::new(id)
-            .small()
-            .when(is_open, ButtonVariants::ghost)
-            .label(label.as_str())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if is_open {
-                    this.form = None;
-                    cx.notify();
-                } else {
-                    this.choose(window, cx);
-                }
-            }))
     }
 
     /// What the agents use, when it is not EVY's model.
@@ -182,14 +162,20 @@ impl Render for ModelSection {
                     t.palette.secondary_foreground,
                 ))
                 .children(why.map(|why| line("model-no-change", why, muted)))
-                .child(button)
+                .child(h_flex().child(button))
             })
             .children(
                 (self.agents.failed.as_deref())
                     .map(|failed| line("model-failed", failed, t.palette.red)),
             )
-            .children(self.form.clone())
+            .children(self.form.as_ref().map(|(form, _)| form.clone()))
             .children(self.render_change())
-            .child(h_flex().child(self.render_toggle(cx)))
+            .when(self.form.is_none(), |el| {
+                let open = Button::new("change-model")
+                    .small()
+                    .label(texts.choose.open.as_str())
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)));
+                el.child(h_flex().child(open))
+            })
     }
 }

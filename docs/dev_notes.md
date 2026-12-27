@@ -63,7 +63,7 @@ EVY and new agent profiles call EVY's own copy of the model, `evy-qwen3.5:9b-mlx
 
 ## Another model, or one on another computer
 
-**Change the model**, in the Tools panel and on the message about a model that is too slow or on another computer, takes an address and lists the models there. An address that isn't on this computer must be `https`, and EVY follows no redirect to another address. EVY proposes its default model for this computer, or else the one for another system. **Check and save** says what each profile names now; **Change** then runs the [full check](#the-parts-evy-needs) of the model. A model that fails it changes nothing.
+**Change the model**, in the Tools panel and on the message about a model that is too slow or on another computer, takes an address and lists the models there. An address that isn't on this computer must be `https`, and EVY follows no redirect to another address. EVY proposes its default model for this computer, or else the one for another system. **Check and save** says what each profile names now; **Change** then runs the [full check](#the-parts-evy-needs) of the model. A model that fails it changes nothing. From then on the other computer gets all that EVY, Pi and Hermes ask the model, and the form says so.
 
 When it passes, EVY writes both profiles, saves the pair as the setting `model_pair` in `evy.db`, and starts the agent again on a new session. If one of these writes fails, EVY puts the profiles back. You can do this while a task waits because its model doesn't work: the task then starts again from your message. EVY refuses it while a task runs or while it is fixing the model: press **Stop** on that fix first.
 

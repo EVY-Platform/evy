@@ -200,6 +200,7 @@ pub(super) fn scene_model(scene: &mut Scene) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub(super) struct OtherModel {
     address: String,
+    host: String,
     models: Vec<String>,
     default: String,
 }
@@ -217,7 +218,7 @@ pub(super) fn scene_model_form(scene: &mut Scene) -> Result<()> {
         s.model_use.listed = Some(ListedModels {
             asked: there.address.clone(),
             address: there.address.clone(),
-            elsewhere: true,
+            elsewhere: Some(there.host.clone()),
             found: Found::Models {
                 models: there.models.clone(),
                 defaults: vec![there.default.clone()],

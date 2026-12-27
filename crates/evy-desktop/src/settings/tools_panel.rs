@@ -71,7 +71,7 @@ pub struct ChooseTexts {
     pub none: String,
     /// `{model}`, in the list.
     pub default: String,
-    /// What a model on another computer gets to see.
+    /// What a model on another computer gets to see. `{host}`: its name.
     pub sent_there: String,
     pub measured: String,
     /// The button that starts a change.
@@ -99,7 +99,6 @@ impl ChooseTexts {
             ("close", &self.close),
             ("address", &self.address),
             ("list", &self.list),
-            ("sent there", &self.sent_there),
             ("measured", &self.measured),
             ("check", &self.check),
             ("replaces", &self.replaces),
@@ -110,12 +109,13 @@ impl ChooseTexts {
             ensure!(!text.is_empty(), "the model form {what} text is empty");
         }
         let pair = &["model", "address"];
-        let templates: [(&str, &String, &[&str]); 10] = [
+        let templates: [(&str, &String, &[&str]); 11] = [
             ("address set", &self.address_set, &["address", "variable"]),
             ("model set", &self.model_set, &["model", "variable"]),
             ("asking", &self.asking, &["address"]),
             ("none", &self.none, &["address"]),
             ("default", &self.default, &["model"]),
+            ("sent there", &self.sent_there, &["host"]),
             ("checking", &self.checking, pair),
             ("failed", &self.failed, &["model", "address", "reason"]),
             ("uses at", &self.uses_at, &["agent", "model", "address"]),

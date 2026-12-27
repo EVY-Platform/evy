@@ -169,7 +169,10 @@ impl Host {
             .await;
         let listed = snap.model_use.listed.unwrap();
         if matches!(listed.found, Found::Models { .. }) {
-            assert_eq!(listed.elsewhere, address != packaged().address);
+            // The other computers are named as in their addresses.
+            let named = |host: &String| address.starts_with(&format!("https://{host}"));
+            let is_here = address == packaged().address;
+            assert_eq!(listed.elsewhere.as_ref().is_some_and(named), !is_here);
         }
         listed.found
     }

@@ -35,6 +35,12 @@ impl OllamaOrigin {
         self.management
     }
 
+    /// The host of an origin that is not this computer's.
+    pub fn other_computer(&self) -> Option<String> {
+        let host = self.url.host_str();
+        (host.filter(|_| self.management != OllamaManagement::Local)).map(ToOwned::to_owned)
+    }
+
     /// The same URL treated as externally managed (lets a test serve plain http on loopback
     /// while exercising the external path).
     #[doc(hidden)]
@@ -113,17 +119,20 @@ fn normalise_localhost(url: &mut Url) {
 }
 
 pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
-    let shape = format!("an origin such as {}", MODEL.ollama_url);
+    let shape = format!(
+        "like {} for this computer, and with https for another",
+        MODEL.ollama_url
+    );
     let mut url = parse_http(name, value, &shape)?;
     if url.path() != "/" {
-        bail!("{name} must be an origin without a path ({shape})");
+        bail!("{name} must have nothing after the computer and the port ({shape})");
     }
     let local = is_loopback(&url.host().expect("checked"));
     normalise_localhost(&mut url);
     let management = match (local, url.scheme()) {
         (true, "http") => OllamaManagement::Local,
         (true, _) | (false, "https") => OllamaManagement::External,
-        (false, _) => bail!("{name} must use https for a host other than this machine ({shape})"),
+        (false, _) => bail!("{name} must use https for another computer"),
     };
     Ok(OllamaOrigin { url, management })
 }

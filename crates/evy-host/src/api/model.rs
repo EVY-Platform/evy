@@ -46,8 +46,8 @@ pub struct ListedModels {
     pub asked: String,
     /// The one EVY asks, and uses if I choose it.
     pub address: String,
-    /// It is of another computer, so what EVY asks of a model there leaves this one.
-    pub elsewhere: bool,
+    /// The host in `address`, when that is another computer: what a model there is asked leaves this one.
+    pub elsewhere: Option<String>,
     pub found: Found,
 }
 

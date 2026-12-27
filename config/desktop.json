@@ -228,7 +228,7 @@
         "asking": "Asking {address} for its models",
         "none": "There is no model at {address}",
         "default": "{model} (matches EVY’s default)",
-        "sent_there": "My messages, and the addresses and titles of the pages EVY names, are sent to this computer. EVY installs and changes nothing there.",
+        "sent_there": "My messages, the files and web pages Pi and Hermes read, the results of their commands, and the addresses and titles of the pages EVY names are sent to {host}. EVY installs and changes nothing there.",
         "measured": "Accuracy was measured only with EVY’s default model. A model I choose is checked for its answers’ shape and speed.",
         "check": "Check and save",
         "checking": "Checking {model} at {address}",

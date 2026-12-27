@@ -44,6 +44,7 @@
   "model": "qwen3.5:9b-mlx",
   "other_model": {
     "address": "https://studio.local:11434",
+    "host": "studio.local",
     "models": ["gemma4:12b", "qwen3.5:9b", "qwen3.5:27b"],
     "default": "qwen3.5:9b"
   }

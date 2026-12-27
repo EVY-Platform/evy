@@ -6,8 +6,9 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_host::api::model::{Found, ListedModels, ModelPair, ModelUse};
 use evy_host::api::{Command, Commands};
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, DismissEvent, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -38,6 +39,9 @@ pub(crate) struct ModelForm {
     sent: Option<ModelPair>,
     _subscription: Subscription,
 }
+
+/// I close it.
+impl EventEmitter<DismissEvent> for ModelForm {}
 
 impl ModelForm {
     /// The form of the pair in use, whose models are asked for at once.
@@ -134,11 +138,7 @@ impl ModelForm {
         })
     }
 
-    fn confirm(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
-        // The second click of a double-click on Check and save, which this button replaces.
-        if event.click_count() > 1 || !self.confirming {
-            return;
-        }
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(pair) = self.choice() {
             self.sent = Some(pair.clone());
             self.commands.tell(Command::ChangeModel(pair));
@@ -255,7 +255,8 @@ impl ModelForm {
         shown
     }
 
-    /// The button that starts the change, or what it replaces and my yes or no to that.
+    /// The button that starts the change beside the one that closes the form, or what the change replaces
+    /// and my yes or no to that.
     fn render_change(&self, cx: &Context<Self>) -> AnyElement {
         let t = &self.settings.theme;
         let texts = self.texts();
@@ -270,13 +271,19 @@ impl ModelForm {
                     this.confirming = true;
                     cx.notify();
                 }));
-            return h_flex().child(check).into_any_element();
+            let close = Button::new("close-model-form")
+                .small()
+                .ghost()
+                .label(texts.close.as_str())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
+            let buttons = h_flex().gap(t.spacing.md).child(check).child(close);
+            return buttons.into_any_element();
         }
         let confirm = Button::new("confirm-model")
             .small()
             .primary()
             .label(texts.confirm.as_str())
-            .on_click(cx.listener(|this, event, _, cx| this.confirm(event, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)));
         let cancel = Button::new("cancel-model")
             .small()
             .ghost()
@@ -325,7 +332,8 @@ impl Render for ModelForm {
         let t = &self.settings.theme;
         let texts = self.texts();
         let muted = t.palette.muted_foreground;
-        let elsewhere = self.listed().is_some_and(|listed| listed.elsewhere);
+        let elsewhere = (self.listed()).and_then(|listed| listed.elsewhere.as_deref());
+        let sent_there = elsewhere.map(|host| fill(&texts.sent_there, &[("host", host)]));
         let agents = &self.agents;
         let checking = (agents.change.as_ref()).is_some_and(|change| change.failed.is_none());
         let refused = agents.no_pair_change.as_deref().filter(|_| !checking);
@@ -336,7 +344,7 @@ impl Render for ModelForm {
             .gap(t.spacing.md)
             .child(self.render_address(cx))
             .children(self.render_models(cx))
-            .children(elsewhere.then(|| line("model-sent-there", &texts.sent_there, muted)))
+            .children(sent_there.map(|said| line("model-sent-there", &said, muted)))
             .child(line("model-measured", &texts.measured, muted))
             .children(refused.map(|why| line("model-no-pair-change", why, muted)))
             .child(self.render_change(cx))

@@ -33,7 +33,7 @@ impl Core {
         let mut listed = ListedModels {
             asked: typed.to_owned(),
             address: typed.trim().to_owned(),
-            elsewhere: false,
+            elsewhere: None,
             found: Found::Asking,
         };
         let origin = match self.address_of(typed) {
@@ -47,7 +47,7 @@ impl Core {
         let op = self.next_op();
         let (checks, address) = (self.health.checks.clone(), origin.base());
         listed.address.clone_from(&address);
-        listed.elsewhere = origin.management() != OllamaManagement::Local;
+        listed.elsewhere = origin.other_computer();
         self.snap.model_use.listed = Some(listed);
         self.choosing.listing = Some((op, origin));
         let listed = move |result| TaskMsg::Pair(PairMsg::Listed { op, result });

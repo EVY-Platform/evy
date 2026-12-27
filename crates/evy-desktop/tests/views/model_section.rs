@@ -5,6 +5,7 @@ use evy_desktop::settings::{AppAction, desktop};
 use evy_host::api::model::{Found, ListedModels, ModelPair, PairChange};
 use evy_host::api::{Command, HostSnapshot};
 use gpui::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
 
 use crate::harness::{Harness, binding, click, disabled, has, label, open_app, ready_snapshot};
 
@@ -109,12 +110,17 @@ impl Form<'_> {
         self.cx.run_until_parked();
     }
 
-    /// EVY's answer to the address `asked`.
-    fn finds(&mut self, asked: &str, elsewhere: bool, found: Found) {
+    /// EVY's answer to the address `asked`, which is of this computer.
+    fn finds(&mut self, asked: &str, found: Found) {
+        self.finds_on(None, asked, found);
+    }
+
+    /// Its answer to one that is of the computer `host`.
+    fn finds_on(&mut self, host: Option<&str>, asked: &str, found: Found) {
         let listed = ListedModels {
             asked: asked.into(),
             address: format!("{asked}!"),
-            elsewhere,
+            elsewhere: host.map(Into::into),
             found,
         };
         self.set(|s| s.model_use.listed = Some(listed));
@@ -159,18 +165,21 @@ fn i_confirm_what_a_change_replaces_before_it_is_made(cx: &mut TestAppContext) {
         s.model_use.profiles = RuntimeKind::ALL.map(|kind| (kind, its_own(kind))).into();
     });
     assert!(disabled(form.cx, "check-model"), "nothing is listed");
-    form.finds("here", false, Found::Asking);
+    form.finds("here", Found::Asking);
     let asking = form.label("models-asked");
     assert_eq!(asking.as_deref(), Some("Asking here! for its models"));
 
-    form.finds("here", false, two_models());
+    form.finds("here", two_models());
     assert!(!has(form.cx, "model-sent-there"), "it is on this computer");
     let replies = form.label("empty-replies");
     let here = "Replies come from a model running on this computer.";
     assert_eq!(replies.as_deref(), Some(here));
     let default = form.label("model-choice-evys");
     assert_eq!(default.as_deref(), Some("evys (matches EVY’s default)"));
-    click(form.cx, "check-model");
+    (form.cx).update(|window, cx| window.double_click("check-model", cx));
+    form.cx.run_until_parked();
+    assert_eq!(form.fx.commands(), [], "a second click confirms nothing");
+    assert!(!has(form.cx, "close-model-form"), "Cancel is the way out");
     let replaces = form.label("model-replaces");
     assert_eq!(
         replaces.as_deref(),
@@ -198,8 +207,9 @@ fn i_confirm_what_a_change_replaces_before_it_is_made(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_form_closes_once_evy_uses_what_i_chose(cx: &mut TestAppContext) {
     let mut form = form_open(cx, |_| {});
-    form.finds("here", true, two_models());
-    assert!(has(form.cx, "model-sent-there"));
+    form.finds_on(Some("studio"), "here", two_models());
+    let sent = form.label("model-sent-there").unwrap_or_default();
+    assert!(sent.contains("are sent to studio."), "{sent}");
     click(form.cx, "check-model");
     click(form.cx, "confirm-model");
     let chosen = pair("here!", "evys");
@@ -241,7 +251,7 @@ fn the_form_closes_once_evy_uses_what_i_chose(cx: &mut TestAppContext) {
 #[gpui::test]
 fn another_address_is_asked_for_its_own_models(cx: &mut TestAppContext) {
     let mut form = form_open(cx, |_| {});
-    form.finds("here", false, two_models());
+    form.finds("here", two_models());
     click(form.cx, "check-model");
     click(form.cx, "model-address");
     form.cx.simulate_keystrokes("end");
@@ -252,7 +262,7 @@ fn another_address_is_asked_for_its_own_models(cx: &mut TestAppContext) {
     assert_eq!(form.fx.commands(), [list("here2")]);
     assert!(!has(form.cx, "model-choice-evys"), "those are of `here`");
 
-    form.finds("here2", false, Found::Failed("It must be https".into()));
+    form.finds("here2", Found::Failed("It must be https".into()));
     let failed = form.label("models-failed");
     assert_eq!(failed.as_deref(), Some("It must be https"));
     let none = Found::Models {
@@ -260,7 +270,7 @@ fn another_address_is_asked_for_its_own_models(cx: &mut TestAppContext) {
         defaults: Vec::new(),
         proposed: None,
     };
-    form.finds("here2", false, none);
+    form.finds("here2", none);
     let none = form.label("models-none");
     assert_eq!(none.as_deref(), Some("There is no model at here2!"));
     assert!(disabled(form.cx, "check-model"));
@@ -277,7 +287,7 @@ fn a_field_a_variable_sets_is_fixed(cx: &mut TestAppContext) {
     let fixed = "Address here · set by ITS_ADDRESS, change it there";
     assert_eq!(address.as_deref(), Some(fixed));
     assert!(!has(form.cx, "model-address") && !has(form.cx, "list-models"));
-    form.finds("here", false, two_models());
+    form.finds("here", two_models());
     assert!(has(form.cx, "model-choice-evys"));
 
     form.set(|s| {
@@ -297,7 +307,7 @@ fn a_field_a_variable_sets_is_fixed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_change_that_is_refused_says_why(cx: &mut TestAppContext) {
     let mut form = form_open(cx, |_| {});
-    form.finds("here", false, two_models());
+    form.finds("here", two_models());
     click(form.cx, "check-model");
     form.set(|s| s.model_use.no_pair_change = Some("A task is running.".into()));
     let why = form.label("model-no-pair-change");
