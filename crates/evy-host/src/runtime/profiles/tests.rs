@@ -2,6 +2,7 @@ use super::*;
 use crate::config::{Environment, Settings};
 use crate::runtime::browser::{BrowserTools, Off};
 use crate::runtime::profile_files::{Launches, Managed, Owns, apply};
+use evy_contracts::notes::NOTES;
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::ToolGroup;
 
@@ -34,6 +35,8 @@ struct NativeCase {
 struct Fixture {
     /// Where the Pi profiles load EVY's hook from.
     hook: PathBuf,
+    /// Where, on a Mac, the tools of the Notes app.
+    notes: PathBuf,
     /// Where one that chats with Claude loads that from.
     bridge: PathBuf,
     native_tools: NativeCase,
@@ -86,6 +89,7 @@ fn launch(groups: &[ToolGroup]) -> LaunchGroups {
             server: crate::runtime::browser::fixture_server(Path::new("installs")),
             installed: true,
         },
+        os: Os::Macos,
     }
 }
 
@@ -114,7 +118,7 @@ fn plain_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<S
 }
 
 #[test]
-fn both_profiles_name_their_provider_and_the_browser_alone() {
+fn both_profiles_name_their_provider_and_only_the_browser_as_a_server() {
     let settings = Settings::defaults();
     let model = settings.model();
     let pi = plain_pi(model, None).unwrap();
@@ -135,7 +139,10 @@ fn both_profiles_name_their_provider_and_the_browser_alone() {
         hermes["model"]["provider"],
         json!(TEMPLATES.hermes_provider)
     );
-    assert_eq!(hermes["platform_toolsets"]["acp"], json!([browser]));
+    assert_eq!(
+        hermes["platform_toolsets"]["acp"],
+        json!([NOTES.hermes_toolset, browser])
+    );
     let servers = hermes["mcp_servers"].as_object().unwrap();
     assert_eq!(servers.keys().collect::<Vec<_>>(), [&browser]);
 }
@@ -569,7 +576,7 @@ fn rendered(
     let settings = Settings::defaults();
     let claude = chats_with_claude();
     let launch = launch(groups);
-    let extensions = [fixture().bridge, fixture().hook];
+    let extensions = [fixture().bridge, fixture().hook, fixture().notes];
     let pi = render_pi(claude.model(), tools, &launch, &extensions, prefix).unwrap();
     let hermes = |settings: &Settings| {
         let config = render_hermes(settings.model(), tools, &launch, &settings.tools());

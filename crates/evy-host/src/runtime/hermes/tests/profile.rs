@@ -283,7 +283,7 @@ fn a_toolset_of_a_group_turned_off_is_taken_out() {
     });
     let a = with(&[ToolGroup::Files, ToolGroup::Browser]);
     launch(&a).unwrap();
-    let mut toolsets = native_tools::hermes_toolsets(&[ToolGroup::Files]);
+    let mut toolsets = native_tools::hermes_toolsets(&[ToolGroup::Files], a.launch_now().os);
     toolsets.extend([
         a.launch_now().browser.server().unwrap().name.clone(),
         "web".to_owned(),

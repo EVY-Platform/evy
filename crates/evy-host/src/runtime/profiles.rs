@@ -608,7 +608,7 @@ pub(crate) fn render_hermes(
         .as_array_mut()
         .expect("checked at load")
         .extend(
-            native_tools::hermes_toolsets(&launch.groups)
+            native_tools::hermes_toolsets(&launch.groups, launch.os)
                 .into_iter()
                 .map(Value::from),
         );

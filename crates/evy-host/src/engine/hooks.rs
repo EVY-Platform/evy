@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use agent_client_protocol_schema::v1::ToolCallStatus;
+use evy_contracts::os::Os;
 use evy_contracts::record::ToolActivity;
 use evy_contracts::runtime_names::{ResultEnvelope, RuntimeKind};
 use evy_contracts::{Denial, Outcome, fill, wire_name};
@@ -28,6 +29,7 @@ use super::{AfterStop, Core};
 use crate::channel;
 use crate::config::Component;
 use crate::runtime::browser::Hint;
+use crate::runtime::native_tools;
 use crate::tools::ingress::Stamp;
 use crate::tools::permissions::{AttachReply, ReportReply, ReportRequest};
 
@@ -56,12 +58,14 @@ impl Core {
         };
         let number = self.next_op();
         let groups = self.config.settings.native_tools(kind);
+        // A system EVY does not know has no Notes app either.
+        let notes = Os::current().map(native_tools::notes_tools);
         self.launched = Some(Launched {
             number,
             stream: adapter.stream(),
             paths: Arc::new(paths),
-            enabled: crate::runtime::native_tools::tools(kind, groups)
-                .into_iter()
+            enabled: (native_tools::tools(kind, groups).into_iter())
+                .chain(notes.into_iter().flatten())
                 .collect(),
             sessions: Vec::new(),
             opening: None,

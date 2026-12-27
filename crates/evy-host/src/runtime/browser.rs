@@ -640,6 +640,8 @@ impl BrowserTools {
 pub(crate) struct LaunchGroups {
     pub groups: Vec<ToolGroup>,
     pub browser: BrowserTools,
+    /// Which decides whether there is a Notes app.
+    pub os: Os,
 }
 
 /// Finds what each launch of one runtime turns on: its groups, and the browser they drive.
@@ -777,6 +779,7 @@ impl NativeLaunch {
         Ok(LaunchGroups {
             groups: self.groups.clone(),
             browser: tools,
+            os: Os::current()?,
         })
     }
 

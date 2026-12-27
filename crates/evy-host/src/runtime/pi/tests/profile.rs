@@ -45,8 +45,10 @@ fn push_value(list: &mut Value, entry: Value) {
 }
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
-    let hook = [native_tools::write_pi_hook(&a.layout).unwrap()];
-    profiles::render_pi(&a.model(), tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
+    let launch = a.launch_now();
+    let mut evys = vec![native_tools::write_pi_hook(&a.layout).unwrap()];
+    evys.extend(native_tools::write_pi_notes(&a.layout, launch.os).unwrap());
+    profiles::render_pi(&a.model(), tools, &launch, &evys, Some("prefix")).unwrap()
 }
 
 #[test]

@@ -1,5 +1,6 @@
 {
   "hook": "/evy-fixture/hooks/evy-hook.ts",
+  "notes": "/evy-fixture/hooks/evy-notes.ts",
   "bridge": "/evy-fixture/runtimes/pi/claude-bridge/node_modules/pi-claude-bridge",
   "overridden": {
     "env": {
@@ -35,6 +36,7 @@
       }
     },
     "hermes_acp": [
+      "evy-notes",
       "evy-schedule",
       "chrome-devtools"
     ],
@@ -66,6 +68,7 @@
     ],
     "hermes_acp": [
       "file",
+      "evy-notes",
       "evy-schedule",
       "chrome-devtools"
     ]

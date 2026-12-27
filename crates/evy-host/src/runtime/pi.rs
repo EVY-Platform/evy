@@ -310,9 +310,9 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`,
-    /// `!skills/**` keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from
-    /// loading what is in its own extensions folder, and `defaultTools` turns on the built-in
+    /// Writes EVY's hook, on a Mac the tools of the Notes app, and what EVY owns of Pi's profile
+    /// ([`ProfileSet`]). In `settings.json`, `!skills/**` keeps the owner's `~/.agents/skills` out,
+    /// `!extensions/**` keeps Pi from loading what is in its own extensions folder, and `defaultTools` turns on the built-in
     /// tools of the enabled groups; an extension or a tool the owner named there stays. `mcp.json`
     /// supplies EVY's tools and the browser's server. In a new profile,
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
@@ -331,6 +331,7 @@ impl PiAdapter {
         let bridge = self.bridge();
         let extensions: Vec<PathBuf> = (bridge.iter().map(Bridge::extension))
             .chain([native_tools::write_pi_hook(&self.layout)?])
+            .chain(native_tools::write_pi_notes(&self.layout, launch.os)?)
             .collect();
         let profile =
             profiles::render_pi(&self.model(), tools, launch, &extensions, command_prefix)?;

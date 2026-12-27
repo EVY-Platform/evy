@@ -48,7 +48,8 @@
             "-builtin:tool-search",
             "!extensions/**",
             "*/claude-bridge/node_modules/pi-claude-bridge",
-            "*/hooks/evy-hook.ts"
+            "*/hooks/evy-hook.ts",
+            "*/hooks/evy-notes.ts"
           ]
         },
         {
@@ -144,6 +145,7 @@
           "entries": [
             "file",
             "terminal",
+            "evy-notes",
             "evy-schedule",
             "chrome-devtools"
           ]
