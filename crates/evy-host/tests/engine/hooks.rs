@@ -503,7 +503,8 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     }
 }
 
-/// What the browser needs of the owner, its server's text that says so and how a runtime's hook carries a browser step's failure (Hermes inside its envelope).
+/// What the browser needs of the owner, its server's text that says so and how a runtime's hook carries a
+/// browser step's failure (Hermes inside its envelope).
 struct FirstStep {
     text: String,
     marker: String,

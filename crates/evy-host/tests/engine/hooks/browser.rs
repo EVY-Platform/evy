@@ -119,7 +119,12 @@ impl Bare {
         .await
     }
 
-    async fn ready_with(&self, mut opts: Opts) -> Host {
+    async fn ready_with(&self, opts: Opts) -> Host {
+        let opts = self.needing_one(opts);
+        Box::pin(Host::ready(&self.fixture.dir, &self.fixture.fakes, opts)).await
+    }
+
+    fn needing_one(&self, mut opts: Opts) -> Opts {
         opts.hooks.needs = vec![Need {
             tool: "browser".to_owned(),
             name: "Chrome".to_owned(),
@@ -127,7 +132,7 @@ impl Bare {
             handler: FixHandler::Work(self.shelf.clone()),
             need: self.shelf.clone(),
         }];
-        Box::pin(Host::ready(&self.fixture.dir, &self.fixture.fakes, opts)).await
+        opts
     }
 
     fn installs(&self) -> usize {
@@ -396,17 +401,22 @@ async fn hooks_a_stopped_chrome_install_ends_its_task_and_is_not_tried_again() {
     host.shutdown().await;
 }
 
-/// The browser I install by hand after my Stop ends what waits for me: at the next start of the agent, or
-/// at the next call that needs one.
+/// The browser I install by hand after my Stop or a failed install ends what waits for me: at the next
+/// start of the agent, or at the next call that needs one.
 #[tokio::test]
-async fn hooks_a_browser_i_installed_after_my_stop_ends_the_hold() {
-    for restarts in [true, false] {
+async fn hooks_a_browser_i_installed_afterwards_ends_what_waits_for_me() {
+    for (restarts, stops) in [(true, true), (false, true), (true, false), (false, false)] {
         let bare = Bare::new(Shelf::default());
         let mut host = bare.ready_on(RuntimeKind::Pi).await;
         let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
         refused(&hook, "paused").await;
         let message = host.installing_chrome().await;
-        host.press(&message, STOP);
+        if stops {
+            host.press(&message, STOP);
+        } else {
+            *bare.shelf.fails.lock().unwrap() = Some("the disk is full");
+            bare.shelf.gate.notify_one();
+        }
         host.finish(&chat).await;
         if restarts {
             bare.i_install_one();
@@ -440,6 +450,58 @@ async fn hooks_a_chrome_install_that_fails_ends_its_task_and_says_why() {
     assert!(details.contains("the disk is full"), "{details}");
     assert_eq!(host.finish(&chat).await.error, Some(told.text));
     assert_eq!(host.wait_ready(RuntimeKind::Pi).await.blocked, None);
+    host.shutdown().await;
+}
+
+/// The task I stop needs no browser any more, and the next one does: the install goes on, once.
+#[tokio::test]
+async fn hooks_a_chrome_install_goes_on_after_i_stop_its_task_and_change_the_agent() {
+    let bare = Bare::new(Shelf::default());
+    let mut host = bare.ready_on(RuntimeKind::Pi).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    refused(&hook, "paused").await;
+    host.installing_chrome().await;
+    host.agent_is_up().await;
+    assert!(host.stop(&chat).await.cancelled);
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_ready(RuntimeKind::Hermes).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    refused(&hook, "paused").await;
+    host.paused(&chat).await;
+    bare.install_ends();
+    assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Chrome"));
+    host.browses(&chat).await;
+    assert_eq!(bare.installs(), 1);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// The task starts again with EVY, and ends with the reason: what was in hand is not tried twice without
+/// my word.
+#[tokio::test]
+async fn hooks_an_evy_that_closed_during_the_chrome_install_says_so() {
+    let bare = Bare::new(Shelf::default());
+    let mut host = bare.ready_on(RuntimeKind::Pi).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    refused(&hook, "paused").await;
+    host.installing_chrome().await;
+    host.shutdown().await;
+    drop(host);
+
+    let opts = bare.needing_one(Opts::default());
+    let mut host = Host::start(&bare.fixture.dir, &bare.fixture.fakes, opts);
+    assert_eq!(host.wait_started().await.0, chat);
+    host.goes_on(&chat).await;
+    let hook = host.hook(host.snap().runtime.session_id.unwrap());
+    refused(&hook, "unavailable").await;
+    bare.release_turns();
+    let told = host.offers(&["try_again"]).await;
+    assert_eq!(host.finish(&chat).await.error, Some(told.text.clone()));
+    assert_eq!(bare.installs(), 1);
+    host.press(&told, "try_again");
+    host.installing_chrome().await;
+    bare.install_ends();
+    assert_eq!(host.fixed().await.text, fixed(FixKind::Install, "Chrome"));
     host.shutdown().await;
 }
 
