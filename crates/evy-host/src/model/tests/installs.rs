@@ -193,6 +193,8 @@ async fn a_running_server_is_used_without_looking_for_a_program() {
     m.start(LogSink::discard());
     wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     assert_eq!(saved_source(tmp.path()), None);
+    // So a check that the server answers too late installs nothing over it.
+    assert_eq!(m.program(), Program::Found);
     m.shutdown().await;
     assert_eq!(provider.counts(), (0, 0));
 }
