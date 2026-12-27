@@ -11,7 +11,8 @@
     "agent": "runtimes/pi/home/agent",
     "sessions": "sessions/evy",
     "workspace": "runtimes/pi/workspace",
-    "mcp": "mcp.json",
+    "mcp": "mcp-adapter.json",
+    "builtin_mcp": "mcp.json",
     "system": "SYSTEM.md",
     "settings": "settings.json",
     "models": "models.json"
@@ -78,6 +79,7 @@
     "agent": "runtimes/pi/home/agent",
     "workspace": "runtimes/pi/workspace",
     "env": {
+      "PI_MCP_CONFIG_MODE": "exclusive",
       "PI_OFFLINE": "1",
       "PI_SKIP_VERSION_CHECK": "1",
       "NPM_CONFIG_OFFLINE": "true",

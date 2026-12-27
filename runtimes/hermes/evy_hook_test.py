@@ -1,4 +1,5 @@
-"""Every case in ``config/fixtures/hooks/wire.json`` against the real Hermes hook in ``evy/``.
+"""Every case in ``config/fixtures/hooks/wire.json`` against the real Hermes hook in ``evy/``, and its
+tools of the Notes app against a scripted ``osascript``.
 
 The plugin is imported as Hermes imports it, registered through a stand-in for Hermes' plugin
 context, and called as Hermes calls its hooks, against a stub of EVY's permission route. Needs no
@@ -11,13 +12,19 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import sys
+import tempfile
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 WIRE = json.loads((Path(os.environ["EVY_HOOK_FIXTURES"]) / "wire.json").read_text())
-PLUGIN = Path(__file__).resolve().parent / "evy"
+SOURCE = Path(__file__).resolve().parent / "evy"
+NOTES = json.loads((SOURCE.parents[2] / "config/contracts/notes.json").read_text())
 KNOWN = {
     "wire": {"about", "path", "environment", "token", "headers", "structured_content", "cases"},
     "case": {"name", "unset", "load", "steps"},
@@ -64,31 +71,41 @@ class Context:
 
     def __init__(self):
         self.hooks = {}
+        self.tools = {}
 
     def register_hook(self, name, callback):
         assert name not in self.hooks, f"{name} registered twice"
         self.hooks[name] = callback
 
+    def register_tool(self, name, toolset, schema, handler):
+        assert name not in self.tools, f"{name} registered twice"
+        self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
 
-def load(unset):
-    """Imports the plugin as Hermes' loader does, under the launch environment, and registers it."""
+
+def load(unset, folder=SOURCE, platform="linux"):
+    """Imports the plugin in ``folder`` as Hermes' loader does, under the launch environment and on
+    ``platform``, and registers it."""
     os.environ[WIRE["environment"]["url"]] = URL
     os.environ[WIRE["environment"]["token"]] = WIRE["token"]
     for name in unset:
         del os.environ[name]
     spec = importlib.util.spec_from_file_location(
-        "hermes_plugins.evy", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)]
+        "hermes_plugins.evy", folder / "__init__.py", submodule_search_locations=[str(folder)]
     )
     module = importlib.util.module_from_spec(spec)
+    parent = types.ModuleType("hermes_plugins")
+    parent.__path__ = []
+    modules = {parent.__name__: parent, spec.name: module}
     try:
-        spec.loader.exec_module(module)
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(sys, "platform", platform):
+            spec.loader.exec_module(module)
     finally:
         for name in WIRE["environment"].values():
             assert name not in os.environ, f"{name} is still in the environment"
     ctx = Context()
     module.register(ctx)
     assert sorted(ctx.hooks) == ["on_session_open", "post_tool_call", "pre_tool_call"], ctx.hooks
-    return ctx.hooks
+    return ctx
 
 
 def obeyed(arguments, returned):
@@ -171,7 +188,7 @@ class HermesOutcomes(unittest.TestCase):
     def setUp(self):
         environment = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(environment)))
-        self.hooks = load([])
+        self.hooks = load([]).hooks
         ROUTE.answer = {"status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0}}
         self.assertIsNone(
             self.hooks["pre_tool_call"](tool_name="read", args={}, session_id="ses-1", tool_call_id="call-1", **IDS)
@@ -209,6 +226,92 @@ class HermesOutcomes(unittest.TestCase):
         self.assertEqual(self.result("ok", None), [completed])
 
 
+class NotesTools(unittest.TestCase):
+    """The tools of the Notes app, in a folder with the files the host writes there on a Mac."""
+
+    def setUp(self):
+        environment = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(environment)))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for source in SOURCE.glob("*.*"):
+            shutil.copy(source, self.folder)
+
+    def osascript(self, script, **limits):
+        """The plugin with an ``osascript`` that runs ``script`` (of ``sh``)."""
+        program = self.folder / "osascript"
+        program.write_text(f"#!/bin/sh\ncd '{self.folder}'\n{script}\n")
+        program.chmod(0o755)
+        contract = {**NOTES, "program": str(program), "limits": {**NOTES["limits"], **limits}}
+        (self.folder / "notes.json").write_text(json.dumps(contract))
+        return load([], self.folder, "darwin")
+
+    def ends(self, script, tool="notes_append", **limits):
+        """What the model is told of a call that ``osascript`` answered so, and the outcome EVY is told."""
+        plugin = self.osascript(script, **limits)
+        call = {"tool_name": tool, "args": {"id": "n1", "text": "x"}, "session_id": "ses-1", "tool_call_id": "call-1"}
+        ROUTE.answer = {"status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0}}
+        self.assertIsNone(plugin.hooks["pre_tool_call"](**call, **IDS))
+        result = plugin.tools[tool]["handler"](call["args"], task_id="t1")
+        # As Hermes reads the result of a tool (tools/calls.py, _tool_result_observer_fields).
+        error = json.loads(result).get("error")
+        ended = ("error", "tool_error", error) if error else ("ok", None, None)
+        ROUTE.answer, ROUTE.seen = {"status": 200, "body": {}}, []
+        plugin.hooks["post_tool_call"](
+            **call, result=result, duration_ms=1, **dict(zip(("status", "error_type", "error_message"), ended)), **IDS
+        )
+        [sent] = ROUTE.seen
+        return error or json.loads(result), sent["body"]["outcome"]
+
+    def test_the_tools_are_those_of_the_contract_and_only_a_mac_has_them(self):
+        tools = self.osascript("").tools
+        self.assertEqual(list(tools), list(NOTES["tools"]))
+        for name, tool in NOTES["tools"].items():
+            schema = {"name": name, "description": tool["description"], "parameters": tool["input_schema"]}
+            self.assertEqual((tools[name]["toolset"], tools[name]["schema"]), (NOTES["hermes_toolset"], schema))
+        self.assertEqual(load([]).tools, {})
+
+    def test_the_script_gets_the_request_on_its_input_and_its_answer_is_the_result(self):
+        answer = {"changed": {"id": "n1", "title": "Été"}}
+        script = f"""printf '%s\\n' "$@" > given; cat > request; echo '{json.dumps(answer, ensure_ascii=False)}'"""
+        self.assertEqual(self.ends(script), (answer, "completed"))
+        given = (self.folder / "given").read_text().splitlines()
+        self.assertEqual(given, [*NOTES["arguments"], str(self.folder.resolve() / "notes.js")])
+        request = json.loads((self.folder / "request").read_text())
+        arguments = {"id": "n1", "text": "x"}
+        self.assertEqual(request, {"tool": "notes_append", "arguments": arguments, "limits": NOTES["limits"]})
+
+    def test_an_error_of_the_script_is_told_in_words_and_failed(self):
+        for word in ("arguments", "no_note", "locked", "attachments", "shared", "failed"):
+            with self.subTest(word):
+                self.assertEqual(self.ends(f"""echo '{{"error":"{word}"}}'"""), (NOTES["errors"][word], "failed"))
+
+    def test_a_mac_that_does_not_allow_it_says_where_the_owner_can(self):
+        script = f"echo 'execution error: Not authorized ({NOTES['not_allowed']})' >&2; exit 1"
+        self.assertEqual(self.ends(script), (NOTES["errors"]["not_allowed"], "failed"))
+
+    def test_a_change_that_did_not_say_how_it_ended_may_have_happened(self):
+        unclear = {
+            "slow": "exec sleep 30",
+            "broke": "exit 1",
+            "odd": "echo oops",
+            "long": """printf '{"id":"%0200d"}' 1""",
+        }
+        for name, script in unclear.items():
+            limits = {"wait_s": 0.5} if name == "slow" else {"result_bytes": 100}
+            with self.subTest(name):
+                self.assertEqual(self.ends(script, **limits), (NOTES["errors"]["unsure"], "unknown"))
+                error = NOTES["errors"]["late" if name == "slow" else "failed"]
+                self.assertEqual(self.ends(script, "notes_read", **limits), (error, "failed"))
+
+    def test_a_script_that_never_started_changed_nothing(self):
+        plugin = self.osascript("")
+        (self.folder / "osascript").unlink()
+        result = plugin.tools["notes_create"]["handler"]({"title": "a", "text": "b"})
+        self.assertEqual(json.loads(result), {"error": NOTES["errors"]["failed"]})
+
+
 def case_test(case):
     def test(self):
         self.assertLessEqual(set(case), KNOWN["case"])
@@ -219,7 +322,7 @@ def case_test(case):
             self.assertEqual(case["steps"], [])
             return
         self.assertNotIn("load", case)
-        hooks = load(case.get("unset") or [])
+        hooks = load(case.get("unset") or []).hooks
         for step in case["steps"]:
             self.step(hooks, step)
 

@@ -1,0 +1,8 @@
+{
+	"name": "evy-mcp-adapter",
+	"private": true,
+	"description": "Pi's client for MCP servers. EVY installs it as the lock file has it.",
+	"dependencies": {
+		"pi-mcp-adapter": "7.0.1"
+	}
+}

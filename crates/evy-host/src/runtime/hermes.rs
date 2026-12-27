@@ -357,7 +357,8 @@ impl HermesAdapter {
             evys: profiles::hermes_env(tools),
         };
         self.settle(&self.profile_set(&rules.config, config, Some(env)), || {
-            native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
+            let profile = profile_dir(&self.layout.hermes_data());
+            native_tools::write_hermes_plugin(&profile, launch.os).map(drop)
         })
     }
 

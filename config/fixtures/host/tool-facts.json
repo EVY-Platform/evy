@@ -780,6 +780,80 @@
         "risk": "low",
         "category": "browsing"
       }
+    },
+    {
+      "name": "a search of the notes",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "notes_search",
+        "arguments": {
+          "query": "bank password"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "documents"
+      }
+    },
+    {
+      "name": "reading a note",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "notes_read",
+        "arguments": {
+          "id": "x-coredata://1/ICNote/p1"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "documents"
+      }
+    },
+    {
+      "name": "a new note",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "notes_create",
+        "arguments": {
+          "title": "Taxes",
+          "text": "Pay by Friday"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "documents"
+      }
+    },
+    {
+      "name": "adding to a note",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "notes_append",
+        "arguments": {
+          "id": "x-coredata://1/ICNote/p1",
+          "text": "Pay by Friday"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "documents"
+      }
     }
   ],
   "pages": {

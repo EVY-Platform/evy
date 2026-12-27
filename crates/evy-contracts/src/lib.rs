@@ -16,6 +16,7 @@ pub mod answers;
 pub mod installs;
 pub mod messages;
 pub mod model_failure;
+pub mod notes;
 pub mod os;
 pub mod parts;
 pub mod record;
@@ -693,7 +694,10 @@ pub struct PiLayout {
     pub extension: String,
     pub models: String,
     pub settings: String,
+    /// The settings and servers of `pi-mcp-adapter`.
     pub mcp: String,
+    /// The servers of the MCP client that is part of Pi.
+    pub builtin_mcp: String,
     pub system_prompt: String,
 }
 
@@ -781,6 +785,7 @@ mod tests {
         LazyLock::force(&STORAGE);
         LazyLock::force(&PI_SESSION);
         LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&notes::NOTES);
         LazyLock::force(&parts::REPAIR_TEXT);
         LazyLock::force(&runtime_names::RUNTIMES);
         LazyLock::force(&schedule::SCHEDULES);

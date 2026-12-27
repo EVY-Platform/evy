@@ -10,7 +10,7 @@
 //! To stop a turn, send `session/cancel` and wait for `stopReason: "cancelled"` before closing
 //! stdin: closing it mid-turn leaves an unanswered user message in Pi's file.
 
-mod bridge;
+mod extension;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ use crate::runtime::{
     HistoryTurn, ProgramsChanged, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime,
     native_tools, pi_session, profiles, valid_session_id,
 };
-use bridge::Bridge;
+use extension::Extension;
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.json");
 
@@ -55,7 +55,8 @@ const PI_ACP: &str = "pi-acp";
 
 /// `config/runtimes/pi/launch.json`. Its templates name the programs found, `{pi}` and `{pi_acp}`, the
 /// folder of the Node.js found, `{node_bin}`, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent
-/// directory), `{launcher}` (what pi-acp runs as Pi), `{owner_home}` and `{owner_path}`.
+/// directory), `{launcher}` (what pi-acp runs as Pi), `{direct_tools}` (see
+/// [`profiles::direct_tools`]), `{owner_home}` and `{owner_path}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PiLaunch {
@@ -152,8 +153,12 @@ impl PiAdapter {
             &self.launcher_path(),
             &self.data_home().join(&LAUNCH.node),
         )?;
+        let servers = self.agent_dir().join(&PI_SESSION.layout.mcp);
+        let servers = read_tree(&servers, Format::Json)?.context("Pi has no MCP servers")?;
+        let direct_tools = profiles::direct_tools(&servers);
+        let launched = Some((&endpoints.hook, &mark, direct_tools.as_str()));
         Ok(Launch {
-            spec: self.spec(programs, &owner_path, Some((&endpoints.hook, &mark)))?,
+            spec: self.spec(programs, &owner_path, launched)?,
             browser: groups.browser.clone(),
             model,
         })
@@ -176,7 +181,7 @@ impl PiAdapter {
         &self,
         programs: &Programs,
         owner_path: &str,
-        launch: Option<(&HookEndpoint, &CommandMark)>,
+        launch: Option<(&HookEndpoint, &CommandMark, &str)>,
     ) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
@@ -191,6 +196,7 @@ impl PiAdapter {
             ("agent", path_text(&agent)?),
             ("launcher", path_text(&launcher)?),
             ("data_home", path_text(&data_home)?),
+            ("direct_tools", launch.map_or("", |(_, _, tools)| tools)),
             ("owner_home", path_text(&owner_home)?),
             ("owner_path", owner_path),
         ];
@@ -203,8 +209,8 @@ impl PiAdapter {
         let claude = profiles::chats_with_claude(&self.model());
         let pass: &[String] = if claude { &CLAUDE.pi.pass } else { &[] };
         let mut env = self.programs.owner().child(pass, &path, &set)?;
-        env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
-        env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
+        env.extend(HookEndpoint::launch_env(launch.map(|(hook, ..)| hook)));
+        env.extend(launch.map(|(_, mark, _)| ((&mark.variable).into(), (&mark.value).into())));
         Ok(LaunchSpec {
             program: fill(&LAUNCH.program, &values).into(),
             args: Vec::new(),
@@ -241,14 +247,24 @@ impl PiAdapter {
     }
 
     /// What Pi chats with Claude through, when I chose Claude for the chat.
-    fn bridge(&self) -> Option<Bridge> {
+    fn bridge(&self) -> Option<Extension> {
         self.bridge_for(&self.model())
     }
 
     /// What Pi chats with `model` through.
-    fn bridge_for(&self, model: &ModelSettings) -> Option<Bridge> {
+    fn bridge_for(&self, model: &ModelSettings) -> Option<Extension> {
         let folder = self.layout.runtime_dir(RuntimeKind::Pi);
-        profiles::chats_with_claude(model).then(|| Bridge::in_folder(&folder))
+        profiles::chats_with_claude(model).then(|| Extension::claude_bridge(&folder))
+    }
+
+    /// What Pi reaches every MCP server through.
+    fn mcp_adapter(&self) -> Extension {
+        Extension::mcp_adapter(&self.layout.runtime_dir(RuntimeKind::Pi))
+    }
+
+    /// The extensions this Pi needs besides EVY's hook.
+    fn extensions(&self) -> impl Iterator<Item = Extension> + use<> {
+        [self.mcp_adapter()].into_iter().chain(self.bridge())
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -310,11 +326,12 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`,
-    /// `!skills/**` keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from
-    /// loading what is in its own extensions folder, and `defaultTools` turns on the built-in
-    /// tools of the enabled groups; an extension or a tool the owner named there stays. `mcp.json`
-    /// supplies EVY's tools and the browser's server. In a new profile,
+    /// Writes EVY's hook, on a Mac the tools of the Notes app, and what EVY owns of Pi's profile
+    /// ([`ProfileSet`]). In `settings.json`, `!skills/**` keeps the owner's `~/.agents/skills` out,
+    /// `!extensions/**` keeps Pi from loading what is in its own extensions folder, `-builtin:mcp`
+    /// turns off the MCP client that is part of Pi, and `defaultTools` turns on the built-in tools of
+    /// the enabled groups; an extension or a tool the owner named there stays. `mcp-adapter.json`
+    /// supplies EVY's tools and the browser's server to `pi-mcp-adapter`. In a new profile,
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
     /// placeholder `apiKey`.
     ///
@@ -328,9 +345,9 @@ impl PiAdapter {
         let mut written = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
         let agent = self.agent_dir();
         create_folder(&self.workspace())?;
-        let bridge = self.bridge();
-        let extensions: Vec<PathBuf> = (bridge.iter().map(Bridge::extension))
+        let extensions: Vec<PathBuf> = (self.extensions().map(|extension| extension.path()))
             .chain([native_tools::write_pi_hook(&self.layout)?])
+            .chain(native_tools::write_pi_notes(&self.layout, launch.os)?)
             .collect();
         let profile =
             profiles::render_pi(&self.model(), tools, launch, &extensions, command_prefix)?;
@@ -340,10 +357,13 @@ impl PiAdapter {
             rules,
             evys,
         };
-        let bridge_settings = bridge.map(|_| {
+        let bridge_settings = self.bridge().map(|_| {
             let settings = profiles::PI_CLAUDE_BRIDGE_JSON.to_owned();
-            file(&CLAUDE.pi.bridge.settings, &rules.claude_bridge, settings)
+            file(&CLAUDE.pi.bridge_settings, &rules.claude_bridge, settings)
         });
+        // Nothing reads it now, and an earlier EVY left its servers and a token there.
+        let builtin_mcp = file(&names.builtin_mcp, &rules.builtin_mcp, "{}".to_owned());
+        let builtin_mcp = builtin_mcp.path.exists().then_some(builtin_mcp);
         // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile.
         let set = ProfileSet {
@@ -360,6 +380,7 @@ impl PiAdapter {
             ]
             .into_iter()
             .chain(bridge_settings)
+            .chain(builtin_mcp)
             .collect(),
         };
         let model = settle(&self.model(), &set)?;
@@ -475,8 +496,8 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.ensure(progress).await?;
         self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.ensure(progress).await?;
-        if let Some(bridge) = self.bridge() {
-            (bridge.ensure(programs.folder(NODE)?, &self.programs, progress)).await?;
+        for extension in self.extensions() {
+            (extension.ensure(programs.folder(NODE)?, &self.programs, progress)).await?;
         }
         progress.report("writing Pi settings…");
         self.write_config(&groups, Some(&ToolEndpoint::unissued()), None)
@@ -533,7 +554,7 @@ impl RuntimeAdapter for PiAdapter {
         if !path.exists() {
             return Ok(());
         }
-        let rules = (profiles::PROFILE_RULES.pi.mcp).of_entries(&profiles::google::NAMES);
+        let rules = (profiles::PROFILE_RULES.pi.mcp).of_entries(&profiles::google::PI_NAMES);
         let servers = if connected {
             profiles::google::pi_servers(&ToolEndpoint::unissued())
         } else {
@@ -583,8 +604,8 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.for_start().await?;
         let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start().await?;
-        if let Some(bridge) = self.bridge() {
-            ensure!(bridge.is_installed()?, ProgramsChanged);
+        for extension in self.extensions() {
+            ensure!(extension.is_installed()?, ProgramsChanged);
         }
         // `prepare` has no command prefix, and the owner may have edited the profile since.
         let launch = self.launch_from(&programs, &endpoints, &groups)?;

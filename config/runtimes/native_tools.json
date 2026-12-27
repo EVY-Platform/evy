@@ -45,7 +45,8 @@
   },
   "commands": {
     "pi_prefixes": [
-      "PI_"
+      "PI_",
+      "MCP_DIRECT_TOOLS"
     ],
     "pi_setting": "shellCommandPrefix",
     "mark": {
@@ -70,14 +71,20 @@
   },
   "hooks": {
     "pi": {
-      "file": "evy-hook.ts"
+      "file": "evy-hook.ts",
+      "notes": "evy-notes.ts"
     },
     "hermes": {
       "plugins_dir": "plugins",
       "plugin": "evy",
       "manifest": "plugin.yaml",
       "module": "__init__.py",
+      "notes": "notes.py",
       "max_hook_timeout_s": 600
+    },
+    "notes": {
+      "contract": "notes.json",
+      "script": "notes.js"
     }
   }
 }

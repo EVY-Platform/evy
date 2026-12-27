@@ -15,6 +15,7 @@ mod error;
 mod handshake;
 mod permission;
 mod steering;
+mod text;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -1213,30 +1214,7 @@ impl Dispatcher {
                     TurnEvent::ToolActivity(activity)
                 })
             }
-            "agent_message_chunk" | "agent_thought_chunk" => {
-                let content = &update["content"];
-                let is_text = content
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_none_or(|t| t == "text");
-                match content.get("text").and_then(Value::as_str) {
-                    Some(text) if is_text => Some(if kind == "agent_message_chunk" {
-                        TurnEvent::MessageChunk(text.to_owned())
-                    } else {
-                        TurnEvent::ThoughtChunk(text.to_owned())
-                    }),
-                    _ => {
-                        self.log.debug(
-                            Component::Acp,
-                            format!(
-                                "non-text {kind} ignored: {}",
-                                clip(&content.to_string(), self.shared.settings.limits.clip_bytes)
-                            ),
-                        );
-                        None
-                    }
-                }
-            }
+            "agent_message_chunk" | "agent_thought_chunk" => self.text_chunk(kind, update),
             "usage_update" => {
                 if let (Some(used), Some(size)) = (
                     update.get("used").and_then(Value::as_u64),

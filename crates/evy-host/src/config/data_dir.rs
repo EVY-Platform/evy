@@ -83,6 +83,8 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// permissions/                  owner-only (0700), never inside a runtime folder
 /// permissions/permissions.sqlite3   grants, operation records and audit history
 /// hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
+/// hooks/evy-notes.ts            on a Mac, the tools of the Notes app for Pi, with their notes.json and
+///                               notes.js
 /// classifier/                   the pinned `CatBoost` library
 /// install/<tool>/               downloads of an official installer while it runs (see `deps::system`)
 /// install/browser-app/          the disk image of a browser while EVY installs it
@@ -186,7 +188,7 @@ impl DataLayout {
         self.permissions_dir().join(LAYOUT.permissions_db)
     }
 
-    /// `hooks/`: EVY's Pi hook, written at every launch.
+    /// `hooks/`: EVY's Pi extensions, written at every launch.
     pub fn hooks_dir(&self) -> PathBuf {
         self.root.join(LAYOUT.hooks)
     }

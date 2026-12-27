@@ -643,6 +643,8 @@ pub(crate) struct LaunchGroups {
     pub browser: BrowserTools,
     /// It has Google's servers: an account is connected.
     pub google: bool,
+    /// Which decides whether there is a Notes app.
+    pub os: Os,
 }
 
 /// Finds what each launch of one runtime turns on: its groups, and the browser they drive.
@@ -788,6 +790,7 @@ impl NativeLaunch {
             groups: self.groups.clone(),
             browser: tools,
             google: self.google.load(Ordering::SeqCst),
+            os: Os::current()?,
         })
     }
 

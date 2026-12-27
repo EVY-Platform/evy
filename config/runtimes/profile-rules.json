@@ -46,9 +46,12 @@
             "-builtin:llama.cpp",
             "-builtin:codemode",
             "-builtin:tool-search",
+            "-builtin:mcp",
             "!extensions/**",
+            "*/mcp-adapter/node_modules/pi-mcp-adapter",
             "*/claude-bridge/node_modules/pi-claude-bridge",
-            "*/hooks/evy-hook.ts"
+            "*/hooks/evy-hook.ts",
+            "*/hooks/evy-notes.ts"
           ]
         },
         {
@@ -78,13 +81,49 @@
       "private": true,
       "managed": [
         {
+          "path": "settings.*",
+          "launches": "all",
+          "entries": [
+            "toolPrefix",
+            "disableProxyTool",
+            "namespaceProxyTools",
+            "freezeDirectTools",
+            "exposeResources",
+            "directToolResultDetails",
+            "outputGuard",
+            "sampling",
+            "semanticSearch",
+            "allowInstall",
+            "allowScriptToolSave",
+            "hostConfigDiscovery",
+            "mcpFooterStatus",
+            "notifyOnStartupConnect",
+            "warnOnLargeDirectTools"
+          ]
+        },
+        {
+          "path": "mcpServers.*",
+          "launches": "some",
+          "entries": [
+            "evy_schedule_",
+            "chrome_devtools_",
+            "google_calendar_",
+            "google_mail_"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "builtin_mcp": {
+      "format": "json",
+      "private": true,
+      "managed": [
+        {
           "path": "mcpServers.*",
           "launches": "some",
           "entries": [
             "evy-schedule",
-            "chrome-devtools",
-            "google-calendar",
-            "google-mail"
+            "chrome-devtools"
           ]
         }
       ],
@@ -146,6 +185,7 @@
           "entries": [
             "file",
             "terminal",
+            "evy-notes",
             "evy-schedule",
             "chrome-devtools",
             "google-calendar",

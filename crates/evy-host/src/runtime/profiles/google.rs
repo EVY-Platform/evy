@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 
+use super::{TEMPLATES, pi_server_name};
 use crate::config::google::{GOOGLE, Server};
 use crate::runtime::endpoints::{ToolEndpoint, below};
 use crate::runtime::native_tools;
@@ -13,19 +14,18 @@ use crate::runtime::native_tools;
 pub(crate) static NAMES: LazyLock<Vec<String>> =
     LazyLock::new(|| GOOGLE.servers.keys().cloned().collect());
 
+/// Those names as Pi's adapter needs them.
+pub(crate) static PI_NAMES: LazyLock<Vec<String>> =
+    LazyLock::new(|| NAMES.iter().map(|name| pi_server_name(name)).collect());
+
 /// `mcpServers` of Pi's profile. The model is shown the tools of `config/google.json` alone.
 pub(crate) fn pi_servers(tools: &ToolEndpoint) -> Map<String, Value> {
     let entry = |(name, server): (&String, &Server)| {
-        let shown: Map<String, Value> = (server.tools.iter())
-            .map(|tool| (tool.clone(), json!("direct")))
-            .collect();
-        let entry = json!({
-            "url": tools.server_url(name),
-            "headers": {"Authorization": tools.authorization()},
-            "exposure": "hidden",
-            "toolExposure": shown,
-        });
-        (name.clone(), entry)
+        let mut entry = TEMPLATES.pi_mcp.server(&server.tools);
+        entry["url"] = json!(tools.server_url(name));
+        entry["headers"] = json!({"Authorization": tools.authorization()});
+        entry["protocolVersion"] = json!(GOOGLE.protocol);
+        (pi_server_name(name), entry)
     };
     GOOGLE.servers.iter().map(entry).collect()
 }

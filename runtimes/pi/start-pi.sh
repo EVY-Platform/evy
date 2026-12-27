@@ -30,4 +30,10 @@ else
     unset EVY_PI_NODE_BIN
 fi
 unset EVY_PI_PROGRAM EVY_PI_DATA_HOME EVY_OWNER_HOME EVY_OWNER_PATH NODE_ENV NPM_CONFIG_OFFLINE
-exec "$program" "$@"
+# WORKAROUND(docs/upstream/pi-mcp-adapter.md): the adapter never starts a server again whose first
+# start failed, and its own `mcp` tool can stay in the model's list.
+servers=$PI_CODING_AGENT_DIR/mcp-cache.json
+if grep -qs '"discoveryFailed":true' "$servers"; then
+    rm -f "$servers"
+fi
+exec "$program" "$@" --exclude-tools mcp

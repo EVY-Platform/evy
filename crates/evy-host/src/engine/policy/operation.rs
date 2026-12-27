@@ -24,16 +24,19 @@ pub(crate) enum Route {
     File,
     Shell,
     Connector,
+    /// An app of the owner's on this computer, which keeps their documents itself.
+    App,
     Api,
 }
 
 impl Route {
     #[cfg(test)]
-    pub(crate) const ALL: [Route; 5] = [
+    pub(crate) const ALL: [Route; 6] = [
         Route::Browser,
         Route::File,
         Route::Shell,
         Route::Connector,
+        Route::App,
         Route::Api,
     ];
 }

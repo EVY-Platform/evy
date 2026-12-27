@@ -50,6 +50,10 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
+    /// A change in the Notes app: what I recognise it by.
+    Note {
+        text: String,
+    },
     /// A tool EVY does not know.
     Tool,
     Unknown,
@@ -142,6 +146,7 @@ pub(crate) fn derive(
             };
             page_facts(*effect, target, subjects)
         }
+        Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
         None => unresolved(Route::Api, Shown::Tool),
     }
 }
@@ -338,6 +343,17 @@ fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
         folder,
     };
     Derived::of(local(nature, Route::Shell, document, effect), shown)
+}
+
+/// A step in the Notes app. No note is named by its id: that is the model's word, and tells me nothing.
+fn note(effect: EffectKind, shows: Option<&str>) -> Derived {
+    let rules = &TOOL_FACTS.notes;
+    let mut facts = local(&rules.nature, Route::App, None, effect);
+    facts.resource.names.clone_from(&rules.names);
+    let shown = shows.map_or(Shown::Unknown, |text| Shown::Note {
+        text: text.to_owned(),
+    });
+    Derived::of(facts, shown)
 }
 
 fn listed(effect: EffectKind) -> Derived {

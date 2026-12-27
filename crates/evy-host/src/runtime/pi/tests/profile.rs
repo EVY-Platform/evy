@@ -45,8 +45,13 @@ fn push_value(list: &mut Value, entry: Value) {
 }
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
-    let hook = [native_tools::write_pi_hook(&a.layout).unwrap()];
-    profiles::render_pi(&a.model(), tools, &a.launch_now(), &hook, Some("prefix")).unwrap()
+    let launch = a.launch_now();
+    let mut extensions = vec![
+        a.mcp_adapter().path(),
+        native_tools::write_pi_hook(&a.layout).unwrap(),
+    ];
+    extensions.extend(native_tools::write_pi_notes(&a.layout, launch.os).unwrap());
+    profiles::render_pi(&a.model(), tools, &launch, &extensions, Some("prefix")).unwrap()
 }
 
 #[test]
@@ -97,7 +102,7 @@ fn googles_servers_enter_and_leave_the_profile_with_the_account() {
     }
     // The next launch fills in where they are.
     launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
-    let filled = tree(&a, mcp)["mcpServers"]["google-mail"].clone();
+    let filled = tree(&a, mcp)["mcpServers"]["google_mail_"].clone();
     let rotated = ToolEndpoint::rotated_fixture();
     assert_eq!(
         filled["headers"]["Authorization"],
@@ -376,6 +381,11 @@ fn an_extension_i_added_stays() {
     assert_eq!(tree(&a, settings)["extensions"], json!(expected));
 }
 
+/// What Pi's profile calls the browser's server.
+fn browser_in_pi(a: &PiAdapter) -> String {
+    profiles::pi_server_name(&a.launch_now().browser.server().unwrap().name)
+}
+
 #[test]
 fn a_server_i_added_stays() {
     let tmp = tempfile::tempdir().unwrap();
@@ -383,7 +393,7 @@ fn a_server_i_added_stays() {
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
     let evys = tree(&a, mcp)["mcpServers"].clone();
-    let browser = a.launch_now().browser.server().unwrap().name.clone();
+    let browser = browser_in_pi(&a);
     edit(&a, mcp, |mine| {
         mine["mcpServers"]["mine"] = json!({"command": "mine"});
         mine["mcpServers"][&browser] = json!({"command": "another"});
@@ -394,6 +404,35 @@ fn a_server_i_added_stays() {
     assert_eq!(servers[&browser], evys[&browser]);
 }
 
+/// The profile of an EVY that used the MCP client that is part of Pi.
+#[test]
+fn an_older_profile_moves_to_the_adapter_and_my_own_servers_stay_where_they_were() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (l, a) = (&FX.layout, adapter_in(tmp.path()));
+    launch(&a).unwrap();
+    assert!(!path(&a, &l.builtin_mcp).exists(), "nothing makes one");
+    let old = json!({"mcpServers": {
+        "evy-schedule": {"headers": {"Authorization": "Bearer old"}},
+        "mine": {"command": "mine"},
+        "chrome-devtools": {"command": "old"},
+    }});
+    std::fs::write(path(&a, &l.builtin_mcp), old.to_string()).unwrap();
+    std::fs::remove_file(path(&a, &l.mcp)).unwrap();
+    let hook = native_tools::write_pi_hook(&a.layout).unwrap();
+    edit(&a, &l.settings, |mine| {
+        mine["extensions"] = json!(["-builtin:tool-search", hook]);
+    });
+    let endpoint = ToolEndpoint::fixture();
+    launch_with(&a, &endpoint).unwrap();
+    let mine = json!({"mcpServers": {"mine": {"command": "mine"}}});
+    assert_eq!(tree(&a, &l.builtin_mcp), mine);
+    assert_eq!(read(&a, &l.mcp), rendered(&a, Some(&endpoint)).mcp_json);
+    let loaded = tree(&a, &l.settings)["extensions"].clone();
+    for entry in [json!("-builtin:mcp"), json!(a.mcp_adapter().path())] {
+        assert!(loaded.as_array().unwrap().contains(&entry), "{loaded}");
+    }
+}
+
 #[test]
 fn a_server_evy_does_not_render_this_launch_is_taken_out() {
     let tmp = tempfile::tempdir().unwrap();
@@ -401,15 +440,13 @@ fn a_server_evy_does_not_render_this_launch_is_taken_out() {
     let endpoint = ToolEndpoint::fixture();
     let a = adapter_in(tmp.path());
     launch_with(&a, &endpoint).unwrap();
-    assert!(tree(&a, mcp)["mcpServers"][endpoint.server_name()].is_object());
+    let evys = profiles::pi_server_name(endpoint.server_name());
+    assert!(tree(&a, mcp)["mcpServers"][evys].is_object());
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
     let servers = tree(&a, mcp)["mcpServers"].clone();
     let names: Vec<_> = servers.as_object().unwrap().keys().collect();
-    assert_eq!(
-        names,
-        [&a.launch_now().browser.server().unwrap().name.clone()]
-    );
+    assert_eq!(names, [&browser_in_pi(&a)]);
 }
 
 #[tokio::test]
@@ -465,7 +502,7 @@ fn the_choice_of_claude_is_written_and_taken_back() {
     let local = adapter_in(tmp.path());
     launch(&local).unwrap();
     let before = [&l.models, &l.settings].map(|file| tree(&local, file));
-    let bridge_settings = &CLAUDE.pi.bridge.settings;
+    let bridge_settings = &CLAUDE.pi.bridge_settings;
     assert!(!path(&local, bridge_settings).exists());
 
     let claude = PiAdapter::new(&chats_with_claude(tmp.path()));
@@ -475,7 +512,7 @@ fn the_choice_of_claude_is_written_and_taken_back() {
     let settings = tree(&claude, &l.settings);
     assert_eq!(settings["defaultProvider"], "claude-bridge");
     assert_eq!(settings["defaultModel"], "claude-sonnet-5-6");
-    let bridge = claude.bridge().unwrap().extension();
+    let bridge = claude.bridge().unwrap().path();
     let loaded = settings["extensions"].as_array().unwrap();
     assert!(loaded.contains(&json!(bridge)), "{loaded:?}");
     assert_eq!(tree(&claude, &l.models), before[0]);
@@ -503,57 +540,73 @@ fn with_npm(root: &Path, npm: &str) -> PiAdapter {
     a
 }
 
-/// What an npm that installs the bridge leaves, and what it notes in `calls` beside it.
+/// What an npm that installs an extension leaves, and what it notes in `calls` beside its folder.
 const INSTALLS: &str = "#!/bin/sh\n\
-    echo \"$* $(cksum < package-lock.json) $npm_config_cache\" >> ../calls\n\
-    mkdir -p node_modules/pi-claude-bridge \"$npm_config_cache\"\n";
+    echo \"${PWD##*/} $* $npm_config_cache\" >> ../calls\n\
+    mkdir -p \"node_modules/pi-${PWD##*/}\" \"$npm_config_cache\"\n";
 
-#[tokio::test]
-async fn the_bridge_to_claude_is_installed_once_and_again_when_it_is_gone() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = with_npm(tmp.path(), INSTALLS);
-    let progress = ProgressSink::discard();
-    let calls = || {
-        let noted = a.layout.runtime_dir(RuntimeKind::Pi).join("calls");
-        std::fs::read_to_string(noted).unwrap()
-    };
-    a.prepare(&progress).await.unwrap();
-    a.prepare(&progress).await.unwrap();
-    let called = calls();
-    assert_eq!(called.lines().count(), 1, "{called}");
-    assert!(called.starts_with("ci ") && called.contains("--ignore-scripts"));
-    let cache = called.trim_end().rsplit(' ').next().unwrap();
-    assert!(Path::new(cache).starts_with(tmp.path()), "{cache}");
-    assert!(!Path::new(cache).exists(), "the cache is of no more use");
-
-    let bridge = a.bridge().unwrap();
-    std::fs::remove_dir_all(bridge.extension()).unwrap();
-    let start = a.start(LogSink::discard(), HookEndpoint::fixture().into());
-    let gone = start.await.expect_err("nothing to load");
-    assert!(gone.is::<ProgramsChanged>(), "{gone:#}");
-    a.prepare(&progress).await.unwrap();
-    assert!(bridge.is_installed().unwrap());
-    assert_eq!(calls().lines().count(), 2);
+fn installs_of(a: &PiAdapter) -> Vec<String> {
+    let noted = a.layout.runtime_dir(RuntimeKind::Pi).join("calls");
+    let noted = std::fs::read_to_string(noted).unwrap();
+    noted.lines().map(str::to_owned).collect()
 }
 
 #[tokio::test]
-async fn a_bridge_that_was_not_installed_to_the_end_fails_the_prepare() {
+async fn each_extension_is_installed_once_and_again_when_it_is_gone_or_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = with_npm(tmp.path(), INSTALLS);
+    let progress = ProgressSink::discard();
+    a.prepare(&progress).await.unwrap();
+    a.prepare(&progress).await.unwrap();
+    let mut installs = installs_of(&a);
+    assert_eq!(installs.len(), 2, "{installs:?}");
+    for (call, folder) in installs.iter().zip(["mcp-adapter", "claude-bridge"]) {
+        assert!(call.starts_with(&format!("{folder} ci ")), "{call}");
+        assert!(call.contains("--ignore-scripts"), "{call}");
+        let cache = Path::new(call.rsplit(' ').next().unwrap());
+        assert!(cache.starts_with(tmp.path()), "{call}");
+        assert!(!cache.exists(), "the cache is of no more use");
+    }
+
+    let extensions = || [a.mcp_adapter(), a.bridge().unwrap()];
+    let gone = |extension: &Extension| std::fs::remove_dir_all(extension.path()).unwrap();
+    let ways: [&dyn Fn(&Extension); 2] = [&gone, &Extension::pretend_another_was_installed];
+    for (extension, no_longer_installed) in
+        ways.iter().flat_map(|way| extensions().map(|e| (e, way)))
+    {
+        no_longer_installed(&extension);
+        let start = a.start(LogSink::discard(), HookEndpoint::fixture().into());
+        let error = start.await.expect_err("not what EVY installs");
+        assert!(error.is::<ProgramsChanged>(), "{error:#}");
+        a.prepare(&progress).await.unwrap();
+        assert!(extension.is_installed().unwrap());
+        installs.push(String::new());
+        assert_eq!(installs_of(&a).len(), installs.len());
+    }
+}
+
+#[tokio::test]
+async fn an_extension_that_was_not_installed_to_the_end_fails_the_prepare() {
     let tmp = tempfile::tempdir().unwrap();
     let halfway = format!("{INSTALLS}echo 'no network' >&2\nexit 1\n");
     let a = with_npm(tmp.path(), INSTALLS);
     let progress = ProgressSink::discard();
-    a.prepare(&progress).await.unwrap();
-
-    // Another lock file than the one that was installed.
     let bridge = a.bridge().unwrap();
-    let record = (bridge.extension().ancestors().nth(2).unwrap()).join(&CLAUDE.pi.bridge.record);
-    std::fs::write(&record, "another").unwrap();
-    fake_home::put(a.programs.home(), &HOME.npm, &halfway);
-    for _ in 0..2 {
-        let failed = format!("{:#}", a.prepare(&progress).await.unwrap_err());
-        let (told, said) = (&CLAUDE.pi.bridge.failure, "no network");
-        assert!(failed.contains(told) && failed.contains(said), "{failed}");
-        assert!(!bridge.is_installed().unwrap());
+    // The first is installed first, so its failure is the one that is told.
+    for (extension, named) in [
+        (&bridge, "pi-claude-bridge"),
+        (&a.mcp_adapter(), "pi-mcp-adapter"),
+    ] {
+        fake_home::put(a.programs.home(), &HOME.npm, INSTALLS);
+        a.prepare(&progress).await.unwrap();
+        std::fs::remove_dir_all(extension.path()).unwrap();
+        fake_home::put(a.programs.home(), &HOME.npm, &halfway);
+        for _ in 0..2 {
+            let failed = format!("{:#}", a.prepare(&progress).await.unwrap_err());
+            assert!(failed.contains(named), "{failed}");
+            assert!(failed.contains("no network"), "{failed}");
+            assert!(!extension.is_installed().unwrap());
+        }
     }
 }
 
@@ -571,6 +624,8 @@ async fn what_only_claude_needs_is_installed_before_pi_uses_it() {
 
     fake_home::put(a.programs.home(), &HOME.npm, INSTALLS);
     a.ensure_reach(&claude.model(), &progress).await.unwrap();
+    let installs = installs_of(&a);
+    assert_eq!(installs.len(), 1, "{installs:?}");
     assert!(claude.bridge().unwrap().is_installed().unwrap());
     assert!(a.bridge().is_none(), "the chat stays on the local model");
 }

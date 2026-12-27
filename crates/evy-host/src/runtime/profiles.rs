@@ -36,7 +36,8 @@ use crate::runtime::profile_files::FileRules;
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
     include_str!("../../../../config/runtimes/pi/settings.json");
-pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp.json");
+pub(crate) const PI_MCP_JSON: &str =
+    include_str!("../../../../config/runtimes/pi/mcp-adapter.json");
 /// Its Claude Code runs with neither the owner's settings nor their hooks, and says to Claude only
 /// what Pi says.
 pub(crate) const PI_CLAUDE_BRIDGE_JSON: &str =
@@ -61,6 +62,8 @@ pub(crate) struct PiRules {
     pub models: FileRules,
     pub settings: FileRules,
     pub mcp: FileRules,
+    /// The file of the MCP client that is part of Pi, which EVY turns off: EVY's servers leave it.
+    pub builtin_mcp: FileRules,
     /// Written only for a Pi that chats with Claude.
     pub claude_bridge: FileRules,
     pub system_prompt: FileRules,
@@ -90,10 +93,23 @@ struct Templates {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PiMcp {
-    evy: Map<String, Value>,
+    /// How `pi-mcp-adapter` works for every server.
+    settings: Map<String, Value>,
+    /// What each server's entry has besides where the server is.
+    server: Map<String, Value>,
+    /// What the browser's has besides that.
     browser: Map<String, Value>,
-    /// `toolExposure` of each tool of the browser group.
-    browser_tool: String,
+}
+
+impl PiMcp {
+    /// The entry of a server. The model sees only `tools`, when there are any.
+    fn server(&self, tools: &[String]) -> Value {
+        let mut server = Value::Object(self.server.clone());
+        if !tools.is_empty() {
+            server["includeTools"] = json!(tools);
+        }
+        server
+    }
 }
 
 static TEMPLATES: LazyLock<Templates> =
@@ -105,8 +121,8 @@ impl Templates {
             .context("parsing config/runtimes/pi/models.json")?;
         let pi_settings: Value = serde_json::from_str(PI_SETTINGS_JSON)
             .context("parsing config/runtimes/pi/settings.json")?;
-        let pi_mcp: PiMcp =
-            serde_json::from_str(PI_MCP_JSON).context("parsing config/runtimes/pi/mcp.json")?;
+        let pi_mcp: PiMcp = serde_json::from_str(PI_MCP_JSON)
+            .context("parsing config/runtimes/pi/mcp-adapter.json")?;
         let hermes: Value = serde_saphyr::from_str(HERMES_CONFIG_YAML)
             .context("parsing config/runtimes/hermes/config.yaml")?;
 
@@ -518,6 +534,31 @@ pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     settings
 }
 
+/// What the server `name` is called in Pi's profile, so that Pi names its tools as every runtime does
+/// ([`mcp_tool_name`](evy_contracts::runtime_names::mcp_tool_name)).
+///
+/// WORKAROUND(docs/upstream/pi-mcp-adapter.md): the adapter keeps a `-` of the server's name, and puts
+/// one `_` between that name and the tool's.
+pub(crate) fn pi_server_name(name: &str) -> String {
+    format!("{}_", name.replace('-', "_"))
+}
+
+/// The servers of `mcp`, the settings of `pi-mcp-adapter`, whose tools the model sees, as its
+/// `MCP_DIRECT_TOOLS` names them. The variable says no more than the settings do, but with it a
+/// session waits for these tools before its first turn.
+pub(crate) fn direct_tools(mcp: &Value) -> String {
+    let servers = mcp["mcpServers"].as_object().into_iter().flatten();
+    let selected = servers.flat_map(|(name, server)| match &server["directTools"] {
+        _ if server["disabled"] == true => Vec::new(),
+        Value::Bool(true) => vec![name.clone()],
+        Value::Array(tools) => (tools.iter().filter_map(Value::as_str))
+            .map(|tool| format!("{name}/{tool}"))
+            .collect(),
+        _ => Vec::new(),
+    });
+    selected.collect::<Vec<_>>().join(",")
+}
+
 /// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'. `extensions` are
 /// those EVY has Pi load.
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
@@ -541,10 +582,10 @@ pub(crate) fn render_pi(
 
     let mut servers: Map<String, Value> = tools
         .map(|tools| {
-            let mut server = Value::Object(t.pi_mcp.evy.clone());
+            let mut server = t.pi_mcp.server(&[]);
             server["url"] = json!(tools.url());
             server["headers"] = json!({"Authorization": tools.authorization()});
-            (tools.server_name().to_owned(), server)
+            (pi_server_name(tools.server_name()), server)
         })
         .into_iter()
         .collect();
@@ -552,20 +593,22 @@ pub(crate) fn render_pi(
         servers.extend(tools.map_or_default(google::pi_servers));
     }
     if let Some(browser) = launch.browser.server() {
-        let mut server = Value::Object(t.pi_mcp.browser.clone());
+        let mut server = t.pi_mcp.server(&browser.tools);
+        for (key, value) in &t.pi_mcp.browser {
+            server[key] = value.clone();
+        }
         server["command"] = json!(browser.command);
         server["args"] = json!(browser.args);
         server["env"] = json!(browser.env);
-        server["toolExposure"] = (browser.tools.iter())
-            .map(|tool| (tool.clone(), json!(t.pi_mcp.browser_tool)))
-            .collect();
-        servers.insert(browser.name.clone(), server);
+        servers.insert(pi_server_name(&browser.name), server);
     }
 
     Ok(PiProfile {
         models_json: serde_json::to_string_pretty(&pi_models(model))?,
         settings_json: serde_json::to_string_pretty(&settings)?,
-        mcp_json: serde_json::to_string_pretty(&json!({"mcpServers": servers}))?,
+        mcp_json: serde_json::to_string_pretty(
+            &json!({"settings": t.pi_mcp.settings, "mcpServers": servers}),
+        )?,
         system_md: PI_SYSTEM_MD,
     })
 }
@@ -613,7 +656,7 @@ pub(crate) fn render_hermes(
         .as_array_mut()
         .expect("checked at load")
         .extend(
-            native_tools::hermes_toolsets(&launch.groups)
+            native_tools::hermes_toolsets(&launch.groups, launch.os)
                 .into_iter()
                 .map(Value::from),
         );
