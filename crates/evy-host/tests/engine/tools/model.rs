@@ -4,6 +4,7 @@ use evy_host::engine::scripts::ModelScripts;
 use evy_host::runtime::profiles;
 
 use super::*;
+use crate::pausing::Model;
 use crate::steer::reader;
 
 /// Scripts that note the name of the model whose reading was asked for.
@@ -119,5 +120,36 @@ async fn the_button_moves_both_agents_to_the_copy_once() {
         .await;
     host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(fakes.pi.writes(), writes);
+    host.shutdown().await;
+}
+
+/// The model I name in the profile meanwhile knows nothing of the chat of the one before it.
+#[tokio::test]
+async fn a_paused_task_starts_again_on_a_model_that_i_named_in_the_profile() {
+    let computer = Computer::new();
+    let fakes = &computer.host.fakes;
+    let pi = &fakes.pi;
+    pi.hold_turns().unwrap();
+    let mut host = Box::pin(computer.start()).await;
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let model = Model(computer.model.clone());
+    model.breaks();
+    host.paused(&chat).await;
+    host.wait_snap("the next launch", |s| {
+        s.runtime.state == RuntimeState::Ready
+    })
+    .await;
+
+    name_the_base(fakes);
+    host.send(Command::RestartRuntime);
+    wait_until("the launch on my model", || pi.starts() == 3).await;
+    model.works();
+    host.goes_on(&chat).await;
+    wait_until("the agent has the task again", || pi.prompted().len() == 2).await;
+    let sessions = pi.prompted();
+    assert_ne!(sessions[0], sessions[1]);
+    pi.release_turns().unwrap();
+    host.finish(&chat).await.ok();
     host.shutdown().await;
 }

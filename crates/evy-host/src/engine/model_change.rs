@@ -80,37 +80,25 @@ impl Core {
         let written = self.write_profiles(&model);
         self.read_profiles();
         self.snap.model_use.failed = match written {
-            Ok(written) => {
+            Ok(_) => {
                 self.log.info(
                     Component::Engine,
                     format!("the profiles of the agents name {} now", model.id()),
                 );
-                self.begin_on(&written);
+                self.restart_by_me();
                 None
             }
             Err(why) => Some(why),
         };
     }
 
-    /// The running agent starts again on the profile that was `written`.
-    pub(super) fn begin_on(&mut self, written: &Written) {
-        if written.changed_agent {
-            self.leave_own_chat();
-        }
-        self.restart_by_me();
-    }
-
     /// Writes `model` in both profiles. When one fails, the one before it is put back, and why is
     /// returned in the words I read.
     pub(super) fn write_profiles(&self, model: &ModelSettings) -> Result<Written, String> {
-        let before = self.adapter(self.kind).named_model().ok().flatten();
-        let mut written = Written {
-            profiles: Vec::new(),
-            changed_agent: before != Some(profiles::binding(self.kind, model)),
-        };
+        let mut written = Written(Vec::new());
         for kind in RuntimeKind::ALL {
             match self.adapter(kind).write_model(model) {
-                Ok(put_back) => written.profiles.push((kind, put_back)),
+                Ok(put_back) => written.0.push((kind, put_back)),
                 Err(e) => {
                     let mut told = vec![of_profile(&REPAIR_TEXT.model.not_written, kind, &e)];
                     told.extend(written.put_back());
@@ -124,12 +112,8 @@ impl Core {
     }
 }
 
-/// Both profiles as they were written.
-pub(super) struct Written {
-    profiles: Vec<(RuntimeKind, PutBack)>,
-    /// The agent in use had another model until then.
-    changed_agent: bool,
-}
+/// The profiles that were written, each with what puts it back.
+pub(super) struct Written(Vec<(RuntimeKind, PutBack)>);
 
 impl Written {
     /// Undoes it, and says which profile could not be put back.
@@ -138,7 +122,7 @@ impl Written {
             let e = put_back().err()?;
             Some(of_profile(&REPAIR_TEXT.model.not_put_back, kind, &e))
         };
-        self.profiles.into_iter().filter_map(failed).collect()
+        self.0.into_iter().filter_map(failed).collect()
     }
 }
 

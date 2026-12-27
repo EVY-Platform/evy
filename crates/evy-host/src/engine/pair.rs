@@ -238,7 +238,7 @@ impl Core {
         }
         self.snap.model_use.change = None;
         self.snap.model_use.failed = None;
-        self.begin_on(&named);
+        self.restart_by_me();
     }
 
     /// What manages, fixes and checks the model does so for the pair of the settings from now on.

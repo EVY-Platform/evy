@@ -283,7 +283,7 @@ impl Core {
         }
     }
 
-    /// The agent has another model from its next start on: a paused task does not go on in its chat.
+    /// The agent has another model than it had in its chat: a paused task does not go on there.
     pub(super) fn leave_own_chat(&mut self) {
         if let Some(turn) = self.turn.as_mut()
             && let TurnPhase::Paused { resume, .. } = &mut turn.phase

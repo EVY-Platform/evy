@@ -512,7 +512,8 @@ impl Core {
     }
 
     /// Settles which model the agent's cached sessions are for, before any is used: another than
-    /// the last launch's marks them dirty, so its chats are imported again.
+    /// the last launch's marks them dirty, so its chats are imported again, and a paused task does not go
+    /// on in one.
     fn settle_model(&mut self, agents: &ModelBinding) {
         let kind = self.kind;
         let (key, digest) = (
@@ -521,13 +522,16 @@ impl Core {
         );
         match (self.store).reconcile_runtime_identity(kind, &key, &digest) {
             Ok(false) => {}
-            Ok(true) => self.log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    agents.model, agents.provider
-                ),
-            ),
+            Ok(true) => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                        agents.model, agents.provider
+                    ),
+                );
+                self.leave_own_chat();
+            }
             Err(e) => {
                 let error = e.context(format!("recording the {kind} model identity"));
                 self.store_failed(StoreName::Chat, &error);
