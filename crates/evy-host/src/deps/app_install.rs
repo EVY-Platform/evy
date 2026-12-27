@@ -72,6 +72,8 @@ struct Commands {
 #[serde(deny_unknown_fields)]
 struct Progress {
     download: String,
+    /// `{percent}` of it is there.
+    download_part: String,
     check: String,
     copy: String,
 }
@@ -100,9 +102,12 @@ impl AppRecipe {
     }
 }
 
+type Told<'a> = dyn Fn(u64) + Send + Sync + 'a;
+
 #[async_trait]
 pub(crate) trait Machine: Clone + Send + Sync + 'static {
-    async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()>;
+    /// `told` hears each new percent of it.
+    async fn download(&self, name: &str, url: &str, file: &Path, told: &Told<'_>) -> Result<()>;
     async fn run(&self, argv: &[String]) -> Result<()>;
     /// Runs `argv` to its end on this thread (an install that is dropped cannot wait otherwise).
     fn run_now(&self, argv: &[String]) -> Result<()>;
@@ -120,9 +125,10 @@ pub(crate) struct AppInstaller {
 
 #[async_trait]
 impl Machine for AppInstaller {
-    async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()> {
-        let limit = Some(self.settings.max_app_bytes);
-        (download::fetch(self.transport, &self.settings, name, url, file, limit).await).map(drop)
+    async fn download(&self, name: &str, url: &str, file: &Path, told: &Told<'_>) -> Result<()> {
+        let (settings, limit) = (&self.settings, Some(self.settings.max_app_bytes));
+        download::fetch_large(self.transport, settings, name, url, file, limit, told).await?;
+        Ok(())
     }
 
     async fn run(&self, argv: &[String]) -> Result<()> {
@@ -262,7 +268,13 @@ impl<M: Machine> Workspace<M> {
         } = self.recipe;
         self.create()?;
         progress.report(&*steps.download);
-        self.machine.download(label, url, &self.image).await?;
+        let told = |percent: u64| {
+            let percent = percent.to_string();
+            progress.report(fill(&steps.download_part, &[("percent", &percent)]));
+        };
+        self.machine
+            .download(label, url, &self.image, &told)
+            .await?;
         progress.report(&*steps.check);
         self.run(&commands.attach).await?;
         self.recipe.present(&self.app)?;

@@ -57,7 +57,7 @@
   },
   "preference": ["chrome", "edge"],
   "none_installed": {
-    "macos": "EVY's browser tools need Chrome or Edge, and neither is installed. You can also install either one yourself",
+    "macos": "EVY's browser tools need Chrome or Edge, and neither is installed. You can install either one yourself",
     "linux": "EVY's browser tools need Chrome or Edge, and neither is installed. Install one and ask again"
   },
   "none_installed_arm64": {
@@ -88,6 +88,7 @@
         },
         "progress": {
           "download": "downloading it from Google…",
+          "download_part": "downloading it from Google, {percent}%",
           "check": "checking Google's signature…",
           "copy": "copying it to your Applications folder…"
         },

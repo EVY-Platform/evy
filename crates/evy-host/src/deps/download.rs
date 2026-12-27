@@ -44,28 +44,48 @@ pub(super) async fn fetch(
     file: &Path,
     max_bytes: Option<u64>,
 ) -> Result<String> {
+    let fetch = fetch_large(transport, settings, name, url, file, max_bytes, &|_| ());
+    in_time(settings, name, fetch).await
+}
+
+/// [`fetch`] of what a slow line takes long for: it is not bounded in time while something arrives, and
+/// `told` hears each new percent of it.
+pub(super) async fn fetch_large(
+    transport: Transport,
+    settings: &InstallSettings,
+    name: &str,
+    url: &str,
+    file: &Path,
+    max_bytes: Option<u64>,
+    told: &(dyn Fn(u64) + Send + Sync),
+) -> Result<String> {
     if let Some(parent) = file.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let client = client(transport, settings, Policy::default())?;
-    let fetch = async {
-        let mut body = Body::of(&client, name, url, max_bytes).await?;
-        let mut out = tokio::fs::File::create(file)
+    let mut body = Body::of(&client, name, url, max_bytes).await?;
+    let all = body.response.content_length().filter(|all| *all > 0);
+    let mut out = tokio::fs::File::create(file)
+        .await
+        .with_context(|| format!("creating {}", file.display()))?;
+    let mut hasher = Sha256::new();
+    let (mut got, mut last) = (0, 0);
+    while let Some(chunk) = body.next().await? {
+        hasher.update(&chunk);
+        out.write_all(&chunk)
             .await
-            .with_context(|| format!("creating {}", file.display()))?;
-        let mut hasher = Sha256::new();
-        while let Some(chunk) = body.next().await? {
-            hasher.update(&chunk);
-            out.write_all(&chunk)
-                .await
-                .with_context(|| format!("writing {}", file.display()))?;
+            .with_context(|| format!("writing {}", file.display()))?;
+        got += u64::try_from(chunk.len())?;
+        let percent = all.map_or(0, |all| got * 100 / all);
+        if percent > last {
+            last = percent;
+            told(percent);
         }
-        out.flush().await?;
-        anyhow::Ok(HEXLOWER.encode(&hasher.finalize()))
-    };
-    in_time(settings, name, fetch).await
+    }
+    out.flush().await?;
+    Ok(HEXLOWER.encode(&hasher.finalize()))
 }
 
 /// The text at `url`, kept in no file.
