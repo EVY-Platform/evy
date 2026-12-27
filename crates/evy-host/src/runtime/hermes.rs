@@ -496,7 +496,7 @@ impl HermesAdapter {
                 || self.attach(&specs.attach, group),
                 || self.gateway_stopped(),
             ),
-            self.acp_answer(started, self.connect(&specs.acp, group, log)),
+            self.acp_answer(started, Box::pin(self.connect(&specs.acp, group, log))),
         )?;
         if let Err(e) = self.acp_answer(started, conn.list_sessions()).await {
             conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
