@@ -9,10 +9,13 @@
 //! (`BrowserTools::Off`), and a browser is only needed at the first call of one of them.
 
 use std::collections::{BTreeMap, HashMap};
+use std::env::consts::ARCH;
+use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use async_trait::async_trait;
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{
     Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
@@ -44,6 +47,8 @@ struct Catalog {
     /// The order in which installed browsers are tried when the default is none of them.
     preference: Vec<Browser>,
     none_installed: HashMap<Os, String>,
+    /// The same where one of the browsers has no build for arm64.
+    none_installed_arm64: HashMap<Os, String>,
     /// An OS without an entry has no browser EVY can install.
     app_install: HashMap<Os, AppInstall>,
     default_browser: HashMap<Os, DefaultProbe>,
@@ -374,8 +379,21 @@ async fn detect(programs: &ToolPrograms) -> Result<Option<BrowserChoice>> {
     Ok(choose(os, home, default.as_deref(), Path::exists))
 }
 
-fn none_installed(os: Os) -> &'static str {
-    &CATALOG.none_installed[&os]
+/// What to do without a browser on `os` with a processor of `arch`.
+fn none_installed(os: Os, arch: &str) -> &'static str {
+    let arm64 = CATALOG.none_installed_arm64.get(&os);
+    arm64
+        .filter(|_| arch == ARM64)
+        .unwrap_or(&CATALOG.none_installed[&os])
+}
+
+/// What Rust calls the processor of `none_installed_arm64`.
+const ARM64: &str = "aarch64";
+
+/// The name of the browser that EVY installs, or names first where it has none to install.
+pub(crate) fn expected_label() -> Result<&'static str> {
+    let expected = expected(Os::current()?, "");
+    Ok(&CATALOG.browsers[&expected.browser].label)
 }
 
 /// Whether any browser the tools can drive is installed for the owner whose home is `home`. Only looks
@@ -384,16 +402,29 @@ fn installed(os: Os, home: &str) -> bool {
     choose(os, home, None, Path::exists).is_some()
 }
 
-/// The browsers of the owner, and the install of the one EVY brings where there is none.
+/// The browsers the tools can drive, and the install of the one EVY brings where there is none.
+#[async_trait]
+pub trait Browsers: Debug + Send + Sync {
+    /// Whether there is one. Only looks at paths, which can block.
+    fn any(&self) -> bool;
+
+    /// What I do myself where EVY has none to install, in sentences without the last full stop.
+    fn by_hand(&self) -> Option<String>;
+
+    /// Installs the one EVY brings, unless there is one. The error says why there is still none.
+    async fn install(&self, progress: &ProgressSink) -> Result<()>;
+}
+
+/// Those of the owner.
 #[derive(Debug)]
-pub struct OwnersBrowsers {
+pub(crate) struct OwnersBrowsers {
     os: Os,
     home: String,
     apps: AppInstaller,
 }
 
 impl OwnersBrowsers {
-    pub fn new(config: &HostConfig, owner: &HostEnvironment) -> Result<OwnersBrowsers> {
+    pub(crate) fn new(config: &HostConfig, owner: &HostEnvironment) -> Result<OwnersBrowsers> {
         Ok(OwnersBrowsers {
             os: Os::current()?,
             home: path_text(&owner_home(owner)?)?.to_owned(),
@@ -404,20 +435,20 @@ impl OwnersBrowsers {
             ),
         })
     }
+}
 
-    /// Whether there is one. Only looks at paths.
-    pub fn any(&self) -> bool {
+#[async_trait]
+impl Browsers for OwnersBrowsers {
+    fn any(&self) -> bool {
         installed(self.os, &self.home)
     }
 
-    /// What I do myself where EVY has none to install.
-    pub fn by_hand(&self) -> Option<&'static str> {
+    fn by_hand(&self) -> Option<String> {
         let evys = CATALOG.app_install.contains_key(&self.os);
-        (!evys).then(|| none_installed(self.os))
+        (!evys).then(|| none_installed(self.os, ARCH).to_owned())
     }
 
-    /// Installs the one EVY brings. The error says why there is still none.
-    pub async fn install(&self, progress: &ProgressSink) -> Result<()> {
+    async fn install(&self, progress: &ProgressSink) -> Result<()> {
         let install = CATALOG.app_install.get(&self.os).map(async |install| {
             let home = [(CATALOG.placeholders.home.as_str(), self.home.as_str())];
             let destination = evy_contracts::fill(&install.app.destination, &home);
@@ -445,7 +476,7 @@ async fn install_browser(
     if let Some(install) = install {
         install.await?;
     }
-    ensure!(find(), none_installed(os));
+    ensure!(find(), none_installed(os, ARCH));
     Ok(())
 }
 

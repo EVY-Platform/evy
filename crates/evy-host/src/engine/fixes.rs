@@ -933,20 +933,26 @@ impl Core {
         };
         let missing = need.need.missing();
         if missing.is_none() {
-            // I may have brought it myself since EVY gave up.
-            let gave_up = (self.fixes.mend(&target).and_then(Mend::end)).cloned();
-            if let Some(end) = gave_up {
-                if let End::Held { tool, reason, .. } = end
-                    && !self.clear_hold(&tool, &reason)
-                {
-                    return Wanted::Nothing;
-                }
-                self.set_state(&target, State::Ended(End::Ready(None)));
-            }
+            self.works_after_all(&target);
         } else if self.fixes.mend(&target).is_none() {
             self.add_mend(target, State::Waiting);
         }
         self.wanted_fix(tool)
+    }
+
+    /// `target` works, though I may have brought it myself since EVY gave up: nothing of it waits for me.
+    pub(super) fn works_after_all(&mut self, target: &Target) {
+        let Some(end) = self.fixes.mend(target).and_then(Mend::end).cloned() else {
+            return;
+        };
+        if let End::Held { tool, reason, .. } = &end
+            && !self.clear_hold(tool, reason)
+        {
+            return;
+        }
+        if !end.works() {
+            self.set_state(target, State::Ended(End::Ready(None)));
+        }
     }
 
     /// How the fix is that a call of `tool` asked for.

@@ -120,13 +120,33 @@ async fn the_chrome_fix_installs_once_and_says_why_it_could_not() {
         let nothing = None::<std::future::Ready<Result<()>>>;
         let none = install_browser(os, find, nothing).await.unwrap_err();
         for error in [still, none].map(text) {
-            assert_eq!(error, none_installed(os));
-            for entry in CATALOG.browsers.values() {
-                assert!(error.contains(&entry.label), "{error}");
-            }
+            assert_eq!(error, none_installed(os, ARCH));
         }
     }
     assert!(!CATALOG.app_install.contains_key(&Os::Linux));
+}
+
+/// Edge has no build for Linux on arm64.
+#[test]
+fn what_to_install_by_hand_is_what_there_is_for_this_computer() {
+    let chrome = &CATALOG.browsers[&Browser::Chrome].label;
+    let edge = &CATALOG.browsers[&Browser::Edge].label;
+    for (os, arch, asked) in [
+        (Os::Linux, "x86_64", "Install one and ask again"),
+        (Os::Linux, ARM64, "Install Chrome and ask again"),
+        (Os::Macos, ARM64, "install either one yourself"),
+    ] {
+        let text = none_installed(os, arch);
+        assert!(text.ends_with(asked), "{text}");
+        assert!(text.contains(chrome) && text.contains(edge), "{text}");
+    }
+}
+
+/// As Ubuntu names Chrome as the default browser.
+#[test]
+fn the_catalog_knows_chromes_linux_desktop_id() {
+    let ids = &CATALOG.browsers[&Browser::Chrome].ids[&Os::Linux];
+    assert!(ids.iter().any(|id| id == "com.google.Chrome.desktop"));
 }
 
 /// Only a look: nothing is installed by it.

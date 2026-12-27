@@ -429,6 +429,8 @@ wire_enum! {
         NotEnabled => "not_enabled",
         /// A browser tool, on a launch whose browser server could not be had.
         NoBrowserTools => "no_browser_tools",
+        /// A browser tool, with no browser and none that EVY can install.
+        NoBrowser => "no_browser",
         /// A session EVY did not open on this launch.
         UnknownSession => "unknown_session",
         /// An empty tool call id, or one already checked this turn.

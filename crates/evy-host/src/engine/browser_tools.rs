@@ -1,21 +1,31 @@
 //! The browser tools of the agent in use. An agent works without them, so what is wrong with their server
 //! ([`crate::runtime::browser`]) never fails it: I am told, the next start tries again, and a server that
-//! breaks while its agent runs is installed again.
+//! breaks while its agent runs is installed again. [`Core::tend_browser_server`] is called after every
+//! input.
 //!
-//! [`Core::tend_browser_server`] is called after every input.
+//! A browser is only needed at the first call of one of them: that task pauses while EVY installs one.
+//! Nothing here attaches to a browser.
 
+use evy_contracts::Denial;
 use evy_contracts::fill;
 use evy_contracts::parts::{REPAIR_TEXT, SubCheck};
 use evy_contracts::runtime_names::RuntimeKind;
+use tokio::sync::oneshot;
 
+use super::approval::deny;
+use super::browser_state::{BROWSER, BrowserCall};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
-use super::fixes_state::{End, Mend, State, Target};
+use super::fixes::Wanted;
+use super::fixes_state::{State, Target};
 use super::health_state::Subject;
 use super::messages_state::Saying;
-use super::{Core, Runtime};
+use super::turn::Turn;
+use super::turn_state::{FixRequest, PauseCause};
+use super::{Core, Runtime, TaskMsg};
 use crate::config::Component;
 use crate::deps;
 use crate::runtime::browser::{BrowserTools, Off, server_tool};
+use crate::tools::permissions::CheckReply;
 
 /// The browser server, for the fixes.
 pub(super) fn server_target() -> Target {
@@ -39,7 +49,18 @@ impl Core {
             return;
         };
         let off = browser.off().cloned();
+        let found = matches!(
+            browser,
+            BrowserTools::On {
+                installed: true,
+                ..
+            }
+        );
         launched.browser = Some(browser);
+        if found {
+            self.browser.set_there(true);
+            self.works_after_all(&Target::Tool(BROWSER.to_owned()));
+        }
         let Some(off) = off else {
             self.browser.told_off = None;
             return;
@@ -101,7 +122,7 @@ impl Core {
         };
         let there = self.tools.entry(tool).program().is_some();
         if there {
-            self.end_mend_of_server();
+            self.works_after_all(&server_target());
         }
         let missed = self.look_missed_server();
         let Some(launched) = self.launched.as_mut() else {
@@ -146,20 +167,101 @@ impl Core {
         })
     }
 
-    /// The server works, whoever brought it: nothing of it waits for me any more.
-    fn end_mend_of_server(&mut self) {
-        let target = server_target();
-        let Some(end) = self.fixes.mend(&target).and_then(Mend::end).cloned() else {
-            return;
+    /// The launch in use found no browser.
+    fn found_no_browser(&self) -> bool {
+        let browser = (self.launched.as_ref()).and_then(|launched| launched.browser.as_ref());
+        matches!(
+            browser,
+            Some(BrowserTools::On {
+                installed: false,
+                ..
+            })
+        )
+    }
+
+    /// Looks for a browser once more, off the loop, before it answers a call of `tool` in `session` that
+    /// needs one, on a launch that found none. Gives `reply` back when that is not so.
+    pub(super) fn look_for_browser(
+        &mut self,
+        session: &str,
+        tool: &str,
+        reply: oneshot::Sender<CheckReply>,
+    ) -> Option<oneshot::Sender<CheckReply>> {
+        let needs_one = self.found_no_browser() && is_browser_tool(self.kind, tool);
+        let (true, Some(browsers), Some(turn)) =
+            (needs_one, self.browser.browsers.clone(), &self.turn)
+        else {
+            return Some(reply);
         };
-        if end.works() {
-            return;
+        self.browser.asking.push(BrowserCall {
+            generation: turn.generation,
+            session: session.to_owned(),
+            tool: tool.to_owned(),
+            reply,
+        });
+        let looked = |there| TaskMsg::BrowserLooked { there };
+        self.spawn_read(move || browsers.any(), looked);
+        None
+    }
+
+    /// Whether there is a browser by now. The task of each call that waited for this pauses, until the
+    /// agent runs with one, or ends where EVY has none to install.
+    pub(super) fn on_browser_looked(&mut self, there: Option<bool>) {
+        if let Some(there) = there {
+            self.browser.set_there(there);
         }
-        if let End::Held { tool, reason, .. } = end
-            && !self.clear_hold(&tool, &reason)
-        {
-            return;
+        for call in std::mem::take(&mut self.browser.asking) {
+            self.answer_browser_call(call, there);
         }
-        self.set_state(&target, State::Ended(End::Ready(None)));
+    }
+
+    fn answer_browser_call(&mut self, call: BrowserCall, there: Option<bool>) {
+        let BrowserCall {
+            generation,
+            session,
+            tool,
+            reply,
+        } = call;
+        let paused = |turn: &&mut Turn| turn.paused() && turn.generation == generation;
+        if let Some(turn) = self.turn.as_mut().filter(paused) {
+            turn.life.not_started.push(tool);
+            return deny(reply, Denial::Paused);
+        }
+        if let Some(reason) = self.not_live(generation, &session) {
+            return deny(reply, reason);
+        }
+        let Some(there) = there else {
+            return deny(reply, Denial::Unavailable);
+        };
+        let by_hand = (self.browser.browsers.as_ref()).and_then(|browsers| browsers.by_hand());
+        if let Some(text) = by_hand.filter(|_| !there) {
+            return self.refuse_and_stop(reply, &format!("{text}."), Denial::NoBrowser);
+        }
+        let cause = match self.request_fix(BROWSER) {
+            Wanted::Waits(cause) => cause,
+            Wanted::Refused(told) => {
+                return self.refuse_and_stop(reply, &told, Denial::Unavailable);
+            }
+            Wanted::Nothing => PauseCause::Fix(FixRequest {
+                tool: BROWSER.to_owned(),
+                why: fill(
+                    &REPAIR_TEXT.browser.there,
+                    &[("agent", self.kind.display_name())],
+                ),
+            }),
+        };
+        self.refuse_and_pause(reply, &tool, cause);
+    }
+
+    /// The agent of the paused task found no browser, and the fix that the task waited for brought one:
+    /// the agent starts again to find it, once. Whether it does.
+    pub(super) fn starts_for_browser(&mut self) -> bool {
+        let generation = self.turn.as_ref().map(|turn| turn.generation);
+        if !self.found_no_browser() || self.browser.started_for == generation {
+            return false;
+        }
+        self.browser.started_for = generation;
+        self.start_again_paused();
+        true
     }
 }

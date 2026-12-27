@@ -44,6 +44,10 @@ pub struct RepairText {
 pub struct BrowserTexts {
     /// They are off, for `{reason}`, until `{agent}` starts again.
     pub off: String,
+    /// There is no browser. EVY installs one.
+    pub missing: String,
+    /// A browser came after `{agent}` started, so a task waits until that starts again.
+    pub there: String,
 }
 
 /// What EVY says of a part it fixes. `{name}` is the part, and `{trouble}` what is wrong with each part of

@@ -4,8 +4,8 @@
 //! - The image has no pinned hash, because its maker replaces it with every release: the app's
 //!   signature is what is checked, in the image and again on the copy.
 //! - The lock is held until the folders are gone, by an install that was dropped too.
-//! - What a killed install left (an attached image keeps its folder) is cleared each time a
-//!   runtime prepares, with the app installed or not.
+//! - What a killed install left (an attached image keeps its folder) is cleared before the
+//!   next install.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use evy_contracts::parts::{FixKind, PartId};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind};
 #[cfg(feature = "test-support")]
 use tokio::sync::oneshot;
 use tokio::sync::{mpsc, watch};
@@ -30,6 +30,7 @@ use crate::deps::manager::ToolManager;
 use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
+use crate::runtime::browser::{Browsers, OwnersBrowsers};
 #[cfg(feature = "test-support")]
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::hermes::HermesAdapter;
@@ -65,6 +66,8 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
+    /// The browsers of the browser tools. `None`: the launches name one, and nothing looks for another.
+    pub(super) browsers: Option<Arc<dyn Browsers>>,
     /// Makes those three again for another model. `None`: they stay as they are.
     clients: Option<MakeClients>,
     /// Makes [`Self::tools`] again for another pair.
@@ -143,6 +146,7 @@ impl EngineParts {
             pages: local.pages,
             steer: local.steer,
             classifier: ClassifierSource::Packaged,
+            browsers: None,
             clients: None,
             make_tools: None,
         }
@@ -206,6 +210,9 @@ impl EngineParts {
         let local = clients(&config.settings);
         let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
         parts.clients = Some(clients);
+        if config.browser == BrowserTarget::Owners {
+            parts.browsers = Some(Arc::new(OwnersBrowsers::new(config, owner)?));
+        }
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
@@ -241,6 +248,8 @@ pub struct EngineHooks {
     pub fixes: Vec<(PartId, FixKind, FixHandler)>,
     /// What some tools need, and the fix that a call of one asks for.
     pub needs: Vec<Need>,
+    /// The browsers of the browser tools, instead of the owner's.
+    pub browsers: Option<Arc<dyn Browsers>>,
     /// What each model answers that EVY calls after the first.
     #[cfg(feature = "test-support")]
     pub models: Option<super::scripts::ModelScripts>,
