@@ -181,6 +181,8 @@ struct Knobs {
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
+    lost_turns: Vec<String>,
+    fail_lost_turn: usize,
     discarded: Vec<String>,
     closed: Vec<String>,
 }
@@ -567,6 +569,16 @@ impl FakeAdapter {
         self.knobs().imports.clone()
     }
 
+    /// The next lost turn cannot be given up.
+    pub fn fail_next_lost_turn(&self) {
+        self.knobs().fail_lost_turn += 1;
+    }
+
+    /// The sessions whose lost turn the engine gave up.
+    pub fn lost_turns(&self) -> Vec<String> {
+        self.knobs().lost_turns.clone()
+    }
+
     /// The sessions the engine discarded, those of its checks included.
     pub fn discarded(&self) -> Vec<String> {
         self.knobs().discarded.clone()
@@ -789,6 +801,13 @@ impl RuntimeAdapter for FakeAdapter {
         let tmp = path.with_extension(&files.import_extension);
         std::fs::write(&tmp, body).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
+        Ok(())
+    }
+
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()> {
+        let mut knobs = self.knobs();
+        knobs.lost_turns.push(session_id.to_owned());
+        ensure!(!take(&mut knobs.fail_lost_turn), "scripted lost turn");
         Ok(())
     }
 

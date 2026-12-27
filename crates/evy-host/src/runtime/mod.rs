@@ -218,6 +218,10 @@ pub trait RuntimeAdapter: Send + Sync {
     /// mapping only if that succeeds.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()>;
 
+    /// Makes the agent take a prompt again in its chat `session_id`, in which a turn was cut when its
+    /// processes ended. The engine calls it before the `session/load` a paused task goes on with.
+    async fn give_up_lost_turn(&self, session_id: &str) -> Result<()>;
+
     /// Best-effort removal of a native session the engine no longer maps (old import). Never fails
     /// the turn.
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str);
