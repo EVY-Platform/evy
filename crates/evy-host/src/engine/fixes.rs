@@ -194,6 +194,15 @@ impl Core {
         }
     }
 
+    /// What `target` needs failed its check, so no fix of `target` can help before that works.
+    fn need_broke(&self, target: &Target) -> bool {
+        let Target::Part(part) = *target else {
+            return false;
+        };
+        let need = self.part_now(part).and_then(|status| status.waits_for);
+        need.is_some_and(|need| self.failed_reason(need).is_some())
+    }
+
     /// Takes the work on `target` one step on. Whether another can follow at once.
     fn go_on_with(&mut self, target: &Target, busy: bool) -> bool {
         let Some(mend) = self.fixes.mend(target) else {
@@ -203,6 +212,13 @@ impl Core {
             State::Stopping { .. } => self.look_at_stopped(target),
             State::Working(_) => self.look_at_hand(target),
             _ if busy => false,
+            // It failed with what it needs, before EVY saw that break.
+            State::Judging {
+                failed: Some(_), ..
+            } if self.need_broke(target) => {
+                self.set_state(target, State::Waiting);
+                true
+            }
             State::Judging { op: Some(_), .. } => false,
             State::Judging { kind, failed, .. } => {
                 let (kind, failed) = (*kind, failed.clone());
@@ -484,12 +500,6 @@ impl Core {
     fn look_at_hand(&mut self, target: &Target) -> bool {
         let limit = self.config.settings.engine().fixes.silent_timeout;
         let now = self.clock.now();
-        let needs_broken = match target {
-            Target::Part(part) => (self.part_now(*part))
-                .and_then(|status| status.waits_for)
-                .is_some_and(|need| self.failed_reason(need).is_some()),
-            Target::Tool(_) | Target::Update(_) => false,
-        };
         let (launches, switches) = (self.launches(), self.switch.is_some());
         let in_manager = self.tools.running().and_then(Running::fixes);
         let queued = |tool: &str| in_manager.is_none_or(|at| self.tools.all()[at].name != tool);
@@ -518,7 +528,7 @@ impl Core {
             self.end_hand(target, AfterHand::Failed(silent(limit)));
             return true;
         }
-        if needs_broken {
+        if self.need_broke(target) {
             self.end_hand(target, AfterHand::Again);
             return true;
         }

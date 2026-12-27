@@ -72,8 +72,13 @@ pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 const OLLAMA: &str = "ollama";
 
-/// What the official site serves here, and so what the installed program holds.
-pub(super) const PROGRAM: &str = "the program from the official site";
+/// What the official site serves here, and so what the installed program holds: a server that notes how
+/// it was started, in the folder of the computer it is on.
+pub(super) const PROGRAM: &str = r#"#!/bin/sh
+computer=${0%/Applications/*}
+echo "ollama $* at $OLLAMA_HOST" >> "$computer/calls"
+touch "$computer/up"
+"#;
 
 #[derive(Default)]
 pub(super) struct Site {
@@ -217,6 +222,10 @@ impl Computer {
                 (
                     "host_variable",
                     Settings::defaults().model().host_variable(),
+                ),
+                (
+                    "log",
+                    path_text(&self.path("data/logs/ollama.log")).unwrap(),
                 ),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))

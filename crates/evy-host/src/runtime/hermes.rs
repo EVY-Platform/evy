@@ -416,7 +416,7 @@ impl HermesAdapter {
         Ok(())
     }
 
-    /// Starts `hermes -p evy acp` in the gateway's group and requires `session/list` to answer.
+    /// Starts `hermes -p evy acp` in the gateway's group.
     async fn connect(
         &self,
         spec: &LaunchSpec,
@@ -425,15 +425,7 @@ impl HermesAdapter {
     ) -> Result<(AcpConnection, AgentInfo)> {
         let mut command = spec.command();
         command.process_group(i32::try_from(group).context("a process group out of range")?);
-        let (conn, info) =
-            AcpConnection::spawn(command, log.clone(), &self.acp, self.features.get()).await?;
-        match conn.list_sessions().await {
-            Ok(_) => Ok((conn, info)),
-            Err(e) => {
-                conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
-                Err(e)
-            }
-        }
+        AcpConnection::spawn(command, log.clone(), &self.acp, self.features.get()).await
     }
 
     /// Starts the gateway in its own process group. It opens no TCP port; its control socket is
@@ -478,12 +470,14 @@ impl HermesAdapter {
         ))
     }
 
-    /// Waits until the gateway `group` takes clients and, meanwhile, starts ACP once; both have
-    /// until the ready timeout. The first failure drops the other.
+    /// Waits until the gateway `group` takes clients and, meanwhile, starts ACP once, then requires
+    /// `session/list` to answer; all of it has until the ready timeout. The first failure drops the
+    /// other.
     ///
-    /// They may run side by side because ACP's `initialize` and `session/list` do not contact the
-    /// gateway. An early `session/new` would make Hermes start a gateway of its own, and none can
-    /// be sent until the start returns, which takes both.
+    /// They may run side by side because ACP's `initialize` does not contact the gateway. An early
+    /// `session/new` would make Hermes start a gateway of its own. An early `session/list` fails
+    /// until the gateway has built the tables of `state.db`: the stop after that failure would leave
+    /// them unbuilt, and every later start would fail the same way.
     async fn bring_up(
         &self,
         specs: &HermesLaunchSpecs,
@@ -491,36 +485,45 @@ impl HermesAdapter {
         started: Instant,
         log: &LogSink,
     ) -> Result<(AcpConnection, AgentInfo)> {
-        let timeout = self.lifecycle.ready_timeout;
-        let connect = async {
-            let connected =
-                tokio::time::timeout_at(started + timeout, self.connect(&specs.acp, group, log))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(anyhow!(
-                            "Hermes' ACP process did not answer within {}s of the start",
-                            timeout.as_secs()
-                        ))
-                    });
-            match connected {
-                Ok(ready) => Ok(ready),
-                Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
-            }
-        };
-        let ((), ready) = tokio::try_join!(
+        let ((), (conn, info)) = tokio::try_join!(
             // At the deadline, a gateway that takes no client is the error to report.
             biased;
             until_ready(
                 started,
-                timeout,
+                self.lifecycle.ready_timeout,
                 self.lifecycle.ready_retry,
                 log,
                 || self.attach(&specs.attach, group),
                 || self.gateway_stopped(),
             ),
-            connect,
+            self.acp_answer(started, Box::pin(self.connect(&specs.acp, group, log))),
         )?;
-        Ok(ready)
+        if let Err(e) = self.acp_answer(started, conn.list_sessions()).await {
+            conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
+            return Err(e);
+        }
+        Ok((conn, info))
+    }
+
+    /// The result of `work`, which asks the ACP process and has until the ready timeout after `started`.
+    /// A gateway that stopped is the error to report.
+    async fn acp_answer<T>(
+        &self,
+        started: Instant,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let timeout = self.lifecycle.ready_timeout;
+        let answer = tokio::time::timeout_at(started + timeout, work).await;
+        let too_late = |_| {
+            anyhow!(
+                "Hermes' ACP process did not answer within {}s of the start",
+                timeout.as_secs()
+            )
+        };
+        match answer.map_err(too_late).flatten() {
+            Ok(answer) => Ok(answer),
+            Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
+        }
     }
 
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then

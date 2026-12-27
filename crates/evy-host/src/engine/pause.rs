@@ -91,6 +91,7 @@ impl Core {
         let line = format!("pausing the turn in {}: {line}", turn.conversation_id);
         self.log.info(Component::Engine, line);
         self.shut_out();
+        self.end_open_steps();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };

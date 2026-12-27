@@ -16,8 +16,7 @@
       "usr/bin/ditto": "mkdir -p \"$4/Ollama.app/Contents/Resources\" && cp \"$3\" \"$4/Ollama.app/Contents/Resources/ollama\" && chmod +x \"$4/Ollama.app/Contents/Resources/ollama\"",
       "usr/bin/codesign": "exit 0",
       "bin/mv": "exec mv \"$@\"",
-      "bin/launchctl": "exit 0",
-      "usr/bin/open": "touch '{root}/up'"
+      "bin/launchctl": "exit 0"
     },
     "linux": {
       "usr/bin/pkexec": "mkdir -p '{root}/usr/local/bin' && printf '%s' \"$3\" > '{root}/usr/local/bin/ollama' && chmod +x '{root}/usr/local/bin/ollama' && touch '{root}/up'"
@@ -30,7 +29,7 @@
       "checking its signature",
       "moving it to Applications",
       "setting its address",
-      "opening it",
+      "starting it",
       "waiting for it to start"
     ],
     "linux": [

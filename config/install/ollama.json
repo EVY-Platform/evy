@@ -94,10 +94,21 @@
           }
         },
         {
-          "name": "opening it",
-          "failure": "it could not be opened",
+          "name": "starting it",
+          "failure": "it could not be started",
           "on": ["install", "update", "back"],
-          "do": { "run": { "command": ["{root}/usr/bin/open", "-a", "{root}/Applications/Ollama.app", "--args", "hidden"] } }
+          "do": {
+            "run": {
+              "command": [
+                "/bin/bash", "-c", "{script}", "evy-start-server",
+                "{root}/Applications/Ollama.app/Contents/Resources/ollama",
+                "{log}",
+                "{host_variable}={host}",
+                "serve"
+              ],
+              "script": "config/install/evy-start-server.sh"
+            }
+          }
         }
       ],
       "update": { "homebrew": "ollama", "servers": "end_before" }

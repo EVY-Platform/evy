@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use super::audit::Code;
 use super::facts;
 use super::facts::contract::ToolRule;
-use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening};
+use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening, has_ended};
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::channel;
@@ -260,16 +260,15 @@ impl Core {
     /// turn's tool activity of its own, so it is saved with the turn. Nobody is at the browser of a
     /// scheduled turn to answer its prompt, so that ends.
     fn show_browser_step(&mut self, generation: u64, text: Option<&str>) {
-        let server = (self.launched.as_ref())
-            .and_then(|launched| launched.browser.as_ref()?.server())
-            .cloned();
-        let hint = (server.as_ref().zip(text))
-            .and_then(|(server, text)| server.first_step.needed_for(text));
+        let server =
+            (self.launched.as_ref()).and_then(|launched| launched.browser.as_ref()?.server());
+        let hint = (server.zip(text)).and_then(|(server, text)| server.needed_for(text));
         let (Some(hint), Some(turn)) = (hint, self.turn.as_ref()) else {
             return;
         };
         let (id, step) = match hint {
             Hint::First(step) => (FIRST_STEP_ACTIVITY, step),
+            Hint::Blocked(step) => (BLOCKED_ACTIVITY, step),
             Hint::Waiting(step) => (WAITING_ACTIVITY, step),
         };
         let shown = (turn.tool_activity.iter()).any(|shown| shown.id == id);
@@ -277,13 +276,7 @@ impl Core {
             return;
         }
         let ends = matches!(hint, Hint::Waiting(_)) && turn.scheduled.is_some();
-        self.show_tool_activity(ToolActivity {
-            id: id.to_owned(),
-            title: Some(step.to_owned()),
-            status: Some(wire_name(&ToolCallStatus::Failed)),
-            input: None,
-            output: None,
-        });
+        self.show_failed(id.to_owned(), Some(step.to_owned()));
         if ends {
             self.stop_turn(step, Denial::Cancelled, Code::Cancelled);
         }
@@ -293,10 +286,7 @@ impl Core {
     /// updated. The owner is shown what [`Self::shown_activity`] makes of it.
     pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
         let end = status(&activity);
-        if matches!(
-            end,
-            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-        ) {
+        if has_ended(end) {
             for (_, state, ..) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
                 *state = CallState::Ended;
             }
@@ -309,6 +299,27 @@ impl Core {
         }
         let shown = self.shown_activity(activity);
         self.show_tool_activity(shown);
+    }
+
+    /// The agent ends with its steps under way, so nothing more is heard of them: each is shown as failed.
+    pub(super) fn end_open_steps(&mut self) {
+        let shown = self.turn.iter().flat_map(|turn| &turn.tool_activity);
+        let open = shown.filter(|activity| !has_ended(status(activity)));
+        let ids: Vec<String> = open.map(|activity| activity.id.clone()).collect();
+        for id in ids {
+            self.show_failed(id, None);
+        }
+    }
+
+    /// Shows the activity `id` as failed, under `title` when it has none yet.
+    fn show_failed(&mut self, id: String, title: Option<String>) {
+        self.show_tool_activity(ToolActivity {
+            id,
+            title,
+            status: Some(wire_name(&ToolCallStatus::Failed)),
+            input: None,
+            output: None,
+        });
     }
 
     fn shown_activity(&self, activity: ToolActivity) -> ToolActivity {
@@ -380,6 +391,7 @@ impl Core {
 /// The ids of the tool activity entries that show the owner what the browser needs of them. No
 /// runtime's tool call id has this form.
 const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
+const BLOCKED_ACTIVITY: &str = "evy:browser-blocked";
 const WAITING_ACTIVITY: &str = "evy:browser-waiting";
 
 /// The text of a failed browser step's result: as it is without an envelope, else the error

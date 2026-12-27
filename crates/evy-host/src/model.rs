@@ -111,6 +111,7 @@ impl OllamaConfig {
                 self.origin.host_port().unwrap_or_default(),
             ),
             ("host_variable".to_owned(), self.host_variable.clone()),
+            ("log".to_owned(), self.log_path.display().to_string()),
         ]
     }
 }
@@ -569,6 +570,7 @@ impl Worker {
             }
             Err(_) => return Err(ModelFailure::silent(&self.config.endpoint())),
         };
+        *lock(&self.program) = Program::Found;
         let managed = self.owns_ollama();
         self.update(|s| {
             s.version = Some(version);
@@ -742,6 +744,8 @@ impl Worker {
             self.update(|s| s.managed &= managed);
             let ps: PsResponse = match self.get_json(OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
+                // Ollama says what is loaded only once a load has ended, and its version all the while.
+                Err(err) if timed_out(&err) && self.version().await.is_ok() => continue,
                 Err(err) => {
                     self.log.warn(
                         Component::Model,
@@ -774,6 +778,10 @@ impl Worker {
             });
         }
     }
+}
+
+fn timed_out(err: &anyhow::Error) -> bool {
+    err.downcast_ref().is_some_and(reqwest::Error::is_timeout)
 }
 
 fn unreachable(why: String) -> ModelFailure {
