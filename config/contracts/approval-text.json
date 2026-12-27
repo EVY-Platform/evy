@@ -88,6 +88,12 @@
     "file": "File",
     "step": "Step"
   },
+  "accounts": {
+    "not_connected": "EVY did not connect a Google account: {reason}.",
+    "not_removed": "EVY did not remove the Google account: {reason}.",
+    "still_at_google": "EVY forgot {account}, but could not tell Google. I can end EVY's access at myaccount.google.com/connections.",
+    "not_written": "EVY could not change the profile of {agent}: {reason}"
+  },
   "details": "{runtime} asked to use {tool}.",
   "subjects": {
     "accounts": "my account",

@@ -84,6 +84,10 @@ pub mod settings_keys {
     pub(crate) fn model_downloads() -> &'static str {
         &STORAGE.settings_keys.model_downloads
     }
+
+    pub fn google_account() -> &'static str {
+        &STORAGE.settings_keys.google_account
+    }
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.

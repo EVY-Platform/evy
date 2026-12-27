@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{PI_SESSION, embedded, fill};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::acp::AcpConnection;
 use crate::config::claude::CLAUDE;
@@ -520,6 +520,34 @@ impl RuntimeAdapter for PiAdapter {
             return Ok(Box::new(|| Ok(())));
         }
         set.undoable(|| settle(model, &set).map(drop))
+    }
+
+    fn use_google(&self, connected: bool) {
+        self.native.use_google(connected);
+    }
+
+    fn write_google(&self, connected: bool) -> Result<()> {
+        self.use_google(connected);
+        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
+        let path = self.agent_dir().join(&PI_SESSION.layout.mcp);
+        if !path.exists() {
+            return Ok(());
+        }
+        let rules = (profiles::PROFILE_RULES.pi.mcp).of_entries(&profiles::google::NAMES);
+        let servers = if connected {
+            profiles::google::pi_servers(&ToolEndpoint::unissued())
+        } else {
+            Map::new()
+        };
+        let set = ProfileSet {
+            agent: RuntimeKind::Pi.display_name(),
+            files: vec![ProfileFile {
+                path,
+                rules: &rules,
+                evys: json!({"mcpServers": servers}).to_string(),
+            }],
+        };
+        set.settle(|_| Ok(()))
     }
 
     /// It reaches Claude through the bridge, on the login of Claude Code, which has a check of its own.

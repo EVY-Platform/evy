@@ -69,6 +69,48 @@ fn writes_the_tool_server_into_an_owner_only_mcp_config() {
     assert_eq!(mode & 0o777, private);
 }
 
+/// The launch's own entry, and one of mine, stay when the account comes and goes.
+#[test]
+fn googles_servers_enter_and_leave_the_profile_with_the_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    let mcp = &FX.layout.mcp;
+    a.write_google(true).unwrap();
+    assert!(!path(&a, mcp).exists(), "the next launch writes it");
+    a.write_google(false).unwrap();
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    edit(&a, mcp, |mine| {
+        mine["mcpServers"]["mine"] = json!({"url": FX.mine.address});
+    });
+    let before = tree(&a, mcp);
+
+    a.write_google(true).unwrap();
+    let with = tree(&a, mcp);
+    let servers = with["mcpServers"].as_object().unwrap();
+    let google = profiles::google::pi_servers(&ToolEndpoint::unissued());
+    assert_eq!(
+        servers.len(),
+        before["mcpServers"].as_object().unwrap().len() + google.len()
+    );
+    for (name, entry) in &google {
+        assert_eq!(&servers[name], entry);
+    }
+    // The next launch fills in where they are.
+    launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
+    let filled = tree(&a, mcp)["mcpServers"]["google-mail"].clone();
+    let rotated = ToolEndpoint::rotated_fixture();
+    assert_eq!(
+        filled["headers"]["Authorization"],
+        json!(rotated.authorization())
+    );
+
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    a.write_google(false).unwrap();
+    assert_eq!(tree(&a, mcp), before);
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    assert_eq!(tree(&a, mcp), before);
+}
+
 #[test]
 fn writes_config_and_dirs() {
     let tmp = tempfile::tempdir().unwrap();

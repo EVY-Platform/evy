@@ -1,0 +1,62 @@
+{
+  "client": null,
+  "endpoints": {
+    "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token": "https://oauth2.googleapis.com/token",
+    "revoke": "https://oauth2.googleapis.com/revoke",
+    "profile": "https://openidconnect.googleapis.com/v1/userinfo"
+  },
+  "scopes": [
+    "openid",
+    "email",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/calendar.events"
+  ],
+  "redirect": {
+    "bind": "127.0.0.1:0",
+    "path": "/google",
+    "done": "EVY is connected. You can close this page and go back to EVY.",
+    "failed": "EVY could not connect. Go back to EVY to see why."
+  },
+  "keychain": {
+    "service": "EVY Google account",
+    "entry": "account"
+  },
+  "protocol": "2026-07-28",
+  "servers": {
+    "google-mail": {
+      "url": "https://gmailmcp.googleapis.com/mcp/v1",
+      "tools": [
+        "search_threads",
+        "get_thread",
+        "create_draft",
+        "send_message",
+        "trash_thread",
+        "update_message_labels"
+      ]
+    },
+    "google-calendar": {
+      "url": "https://calendarmcp.googleapis.com/mcp/v1",
+      "tools": [
+        "list_events",
+        "create_event",
+        "update_event",
+        "delete_event",
+        "respond_to_event"
+      ]
+    }
+  },
+  "timing": {
+    "connect_ms": 10000,
+    "request_ms": 25000,
+    "reply_ms": 120000,
+    "sign_in_ms": 600000,
+    "refresh_margin_ms": 60000
+  },
+  "limits": {
+    "response_bytes": 1048576
+  }
+}

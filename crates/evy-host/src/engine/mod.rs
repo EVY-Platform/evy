@@ -8,8 +8,11 @@
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
 //! `supervise.rs`, what EVY does for a part that failed in `fixes.rs`, runtime switches in
 //! `switch.rs`, updates of the installed tools in `tools.rs`, peers in `peers.rs`, saved chats and
-//! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`, my Google
+//! account in `accounts.rs`.
 
+mod accounts;
+mod accounts_state;
 mod admission;
 mod agent_fixes;
 mod approval;
@@ -187,6 +190,7 @@ enum TaskMsg {
         op: u64,
     },
     Tools(ToolMsg),
+    Accounts(accounts_state::AccountsMsg),
     Health(health_state::HealthMsg),
     Fix(fixes_state::FixMsg),
     Pair(pair_state::PairMsg),
@@ -360,6 +364,7 @@ pub(crate) struct Core {
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tools: Tools,
+    accounts: accounts_state::Accounts,
     health: health_state::Health,
     fixes: fixes_state::Fixes,
     tool_server: ToolServer,
@@ -405,6 +410,7 @@ impl Core {
                 self.pause_for_parts();
                 self.start_fixes();
                 self.use_checked_pair();
+                self.use_account();
                 self.resume_turn();
                 self.continue_switch();
                 self.steer_next();
@@ -475,6 +481,7 @@ impl Core {
             return;
         }
         self.start_checker();
+        self.load_accounts();
 
         // EVY's copy of the model is made with the runtime's context, so no copy is made with settings the
         // runtime refuses. The launch below fails on them and says why.
@@ -606,6 +613,8 @@ impl Core {
                 self.resolve_permission(&request, decision);
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
+            Command::ConnectGoogle => self.connect_google(),
+            Command::DisconnectGoogle => self.disconnect_google(),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
@@ -627,6 +636,7 @@ impl Core {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
+            TaskMsg::Accounts(msg) => self.on_accounts(msg),
             TaskMsg::Health(msg) => self.on_health(msg),
             TaskMsg::Fix(msg) => self.on_fix(msg),
             TaskMsg::Pair(msg) => self.on_pair(msg),
@@ -808,6 +818,7 @@ impl Core {
         self.snap.model_use.no_pair_change = self.no_pair_change();
         self.snap.sources.no_change = self.no_source_change();
         self.show_tools();
+        self.snap.google = self.accounts.shown();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;
         }

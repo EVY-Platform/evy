@@ -19,6 +19,7 @@ pub(super) struct ApprovalText {
     pub remember_explanation: String,
     pub clipped_explanation: String,
     pub labels: FactLabels,
+    pub accounts: AccountTexts,
     /// The first line of a question's details: which runtime asked with which tool.
     pub details: String,
     /// What each category is about, as the owner would say it.
@@ -29,6 +30,19 @@ pub(super) struct ApprovalText {
     pub unchecked: Unchecked,
     pub own_stops: OwnStops,
     pub runtime_stops: RuntimeStops,
+}
+
+/// What went wrong with the Google account.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountTexts {
+    /// With `{reason}`, as `not_removed`.
+    pub not_connected: String,
+    pub not_removed: String,
+    /// Google did not end the sign-in of `{account}`.
+    pub still_at_google: String,
+    /// With `{agent}` and `{reason}`.
+    pub not_written: String,
 }
 
 #[derive(Debug, Deserialize)]

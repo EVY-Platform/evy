@@ -11,6 +11,7 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod accounts;
 pub mod answers;
 pub mod installs;
 pub mod messages;
@@ -618,6 +619,8 @@ pub struct SettingsKeys {
     pub model_copies: String,
     /// The models EVY downloaded, each with its digest.
     pub model_downloads: String,
+    /// The address of the Google account whose servers the agents have.
+    pub google_account: String,
 }
 
 #[derive(Debug)]

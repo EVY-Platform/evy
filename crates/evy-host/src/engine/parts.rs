@@ -26,6 +26,7 @@ use super::intent::{IntentExtractor, PageNamer};
 use crate::api::PeerStatus;
 #[cfg(feature = "test-support")]
 use crate::api::StartFailure;
+use crate::config::google::{Client, GOOGLE};
 use crate::config::{HostConfig, Settings};
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
@@ -43,6 +44,10 @@ use crate::store::Store;
 use crate::sync::SyncConfig;
 #[cfg(feature = "test-support")]
 use crate::tools::ToolServer;
+use crate::tools::google::Google;
+use crate::tools::google::keychain::SystemKeychain;
+#[cfg(feature = "test-support")]
+use crate::tools::google::scripts::ScriptedGoogle;
 
 #[expect(
     missing_debug_implementations,
@@ -70,6 +75,7 @@ pub struct EngineParts {
     /// Reads whether a message sent during a task is about it.
     pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
+    google: Arc<Google>,
     /// Makes those three again for another model. `None`: they stay as they are.
     clients: Option<MakeClients>,
     /// Makes [`Self::tools`] again for another pair.
@@ -127,7 +133,8 @@ impl EngineParts {
         sync: SyncConfig,
     ) -> Self {
         let local = LocalClients::of(Arc::new(super::scripts::Unanswered));
-        Self::with_local_model(adapters, model, sync, local, Arc::new(NoChecks))
+        let google = ScriptedGoogle::default().service();
+        Self::with_local_model(adapters, model, sync, local, Arc::new(NoChecks), google)
     }
 
     fn with_local_model(
@@ -136,6 +143,7 @@ impl EngineParts {
         sync: SyncConfig,
         local: LocalClients,
         checks: Arc<dyn PartChecks>,
+        google: Arc<Google>,
     ) -> Self {
         EngineParts {
             adapters,
@@ -149,6 +157,7 @@ impl EngineParts {
             pages: local.pages,
             steer: local.steer,
             classifier: ClassifierSource::Packaged,
+            google,
             clients: None,
             make_tools: None,
         }
@@ -170,10 +179,20 @@ impl EngineParts {
         makers
     }
 
+    /// My Google account, or that of a test.
+    pub(super) fn google(&self) -> Arc<Google> {
+        #[cfg(feature = "test-support")]
+        if let Some(script) = &self.hooks.google {
+            return script.service();
+        }
+        self.google.clone()
+    }
+
     /// The real parts, for the owner whose process this is.
     pub(super) fn real(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
-        let mut parts = Self::without_tools(config, store)?;
         let owner = HostEnvironment::from_process();
+        let google = Arc::new(google(&config.settings)?);
+        let mut parts = Self::with_adapters(config, store, &owner, google)?;
         let make: MakeTools = Arc::new(move |config| {
             let server = OllamaConfig::for_host(&config.settings, &config.layout());
             let server = server.local_install_values();
@@ -184,17 +203,29 @@ impl EngineParts {
         Ok(parts)
     }
 
-    /// The real parts, for a host that manages no tools: a live test shares its
-    /// programs with others.
+    /// The real parts, for a host that manages no tools and has no account: a live test shares its
+    /// programs with others and leaves my secret store alone.
+    #[cfg(feature = "test-support")]
     pub(super) fn without_tools(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
         Self::for_owner(config, store, &HostEnvironment::from_process())
     }
 
     /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
+    #[cfg(feature = "test-support")]
     pub(super) fn for_owner(
         config: &HostConfig,
         store: &Arc<Store>,
         owner: &HostEnvironment,
+    ) -> Result<Self> {
+        let google = ScriptedGoogle::default().service();
+        Self::with_adapters(config, store, owner, google)
+    }
+
+    fn with_adapters(
+        config: &HostConfig,
+        store: &Arc<Store>,
+        owner: &HostEnvironment,
+        google: Arc<Google>,
     ) -> Result<Self> {
         let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::for_owner(config, owner.clone()));
         let hermes: Arc<dyn RuntimeAdapter> =
@@ -215,7 +246,8 @@ impl EngineParts {
         });
         let local = clients(&config.settings);
         let checks = Arc::new(HostChecks::new(&config.settings, claude));
-        let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local, checks);
+        let mut parts =
+            Self::with_local_model(adapters, Arc::new(model), sync, local, checks, google);
         parts.clients = Some(clients);
         if config.browser == BrowserTarget::Owners {
             let browsers = OwnersBrowsers::new(config, owner)?;
@@ -223,6 +255,17 @@ impl EngineParts {
         }
         Ok(parts)
     }
+}
+
+/// The owner's Google account, with the sign-in in this computer's own secret store. A client file
+/// named in the environment counts instead of EVY's own client.
+fn google(settings: &Settings) -> Result<Google> {
+    let mut google = GOOGLE.clone();
+    if let Some(file) = settings.google_client() {
+        google.client = Some(Client::from_file(file)?);
+    }
+    let keychain = SystemKeychain(google.keychain.clone());
+    Google::new(google, Arc::new(keychain))
 }
 
 /// Test-only knobs. The defaults change nothing.
@@ -258,6 +301,9 @@ pub struct EngineHooks {
     /// What each model answers that EVY calls after the first.
     #[cfg(feature = "test-support")]
     pub models: Option<super::scripts::ModelScripts>,
+    /// A test's own server in Google's place.
+    #[cfg(feature = "test-support")]
+    pub google: Option<ScriptedGoogle>,
     /// Makes the tools again for another pair.
     #[cfg(feature = "test-support")]
     pub tools: Option<super::scripts::ToolScript>,

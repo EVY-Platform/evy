@@ -86,6 +86,7 @@ fn launch(groups: &[ToolGroup]) -> LaunchGroups {
             server: crate::runtime::browser::fixture_server(Path::new("installs")),
             installed: true,
         },
+        google: false,
     }
 }
 
@@ -215,6 +216,72 @@ fn writes_the_tool_server_into_both_profiles() {
     assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     assert_eq!(hermes_env(Some(&tools)), f.hermes_env);
     assert_eq!(hermes_env(None), "");
+}
+
+/// The agents reach Google's servers only through EVY, with the token of the launch, and see the tools
+/// EVY chose. Hermes must wait for Google's question for as long as EVY takes to answer one.
+#[test]
+fn both_profiles_have_googles_servers_only_while_an_account_is_connected() {
+    let tools = ToolEndpoint::fixture();
+    let settings = Settings::defaults();
+    let timing = settings.tools();
+    let shown = |google: bool| {
+        let launch = LaunchGroups {
+            google,
+            ..launch(&[])
+        };
+        let pi = render_pi(settings.model(), Some(&tools), &launch, &[], None).unwrap();
+        let pi: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+        let hermes = render_hermes(settings.model(), Some(&tools), &launch, &timing).unwrap();
+        (pi["mcpServers"].clone(), parse_yaml(&hermes))
+    };
+    let (pi, hermes) = shown(true);
+    let toolsets = hermes["platform_toolsets"]["acp"].as_array().unwrap();
+    let mail = [
+        "search_threads",
+        "get_thread",
+        "create_draft",
+        "send_message",
+        "trash_thread",
+        "update_message_labels",
+    ];
+    let calendar = [
+        "list_events",
+        "create_event",
+        "update_event",
+        "delete_event",
+        "respond_to_event",
+    ];
+    for (name, seen) in [("google-mail", &mail[..]), ("google-calendar", &calendar)] {
+        let direct: Value = seen
+            .iter()
+            .map(|tool| ((*tool).to_owned(), json!("direct")))
+            .collect();
+        let want = json!({
+            "url": format!("{}/{name}", tools.url()),
+            "headers": {"Authorization": tools.authorization()},
+            "exposure": "hidden",
+            "toolExposure": direct,
+        });
+        assert_eq!(pi[name], want);
+        assert!(toolsets.contains(&json!(name)), "{toolsets:?}");
+        let entry = &hermes["mcp_servers"][name];
+        assert_eq!(entry["url"], json!(format!("${{EVY_TOOLS_URL}}/{name}")));
+        let headers = json!({"Authorization": "${EVY_TOOLS_AUTH}"});
+        assert_eq!(entry["headers"], headers);
+        assert_eq!(entry["protocol"], "2026-07-28");
+        assert_eq!(
+            entry["tools"],
+            json!({"include": seen, "resources": false, "prompts": false})
+        );
+        assert_eq!(entry["elicitation"]["enabled"], true);
+        let wait = entry["elicitation"]["timeout"].as_u64().unwrap();
+        assert!(std::time::Duration::from_secs(wait) >= timing.check_wait + timing.reply_margin);
+    }
+    let (pi, hermes) = shown(false);
+    for written in [pi, hermes] {
+        assert!(!written.to_string().contains("google"), "{written}");
+    }
 }
 
 /// The rules take out of an old `.env` exactly the lines a launch writes.
@@ -568,7 +635,10 @@ fn rendered(
 ) -> [(&'static FileRules, Value); 5] {
     let settings = Settings::defaults();
     let claude = chats_with_claude();
-    let launch = launch(groups);
+    let launch = LaunchGroups {
+        google: true,
+        ..launch(groups)
+    };
     let extensions = [fixture().bridge, fixture().hook];
     let pi = render_pi(claude.model(), tools, &launch, &extensions, prefix).unwrap();
     let hermes = |settings: &Settings| {

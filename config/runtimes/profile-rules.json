@@ -82,7 +82,9 @@
           "launches": "some",
           "entries": [
             "evy-schedule",
-            "chrome-devtools"
+            "chrome-devtools",
+            "google-calendar",
+            "google-mail"
           ]
         }
       ],
@@ -145,7 +147,9 @@
             "file",
             "terminal",
             "evy-schedule",
-            "chrome-devtools"
+            "chrome-devtools",
+            "google-calendar",
+            "google-mail"
           ]
         },
         {
@@ -153,7 +157,9 @@
           "launches": "some",
           "entries": [
             "evy-schedule",
-            "chrome-devtools"
+            "chrome-devtools",
+            "google-calendar",
+            "google-mail"
           ]
         }
       ],

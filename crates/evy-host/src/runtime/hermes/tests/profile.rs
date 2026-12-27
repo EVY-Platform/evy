@@ -176,6 +176,45 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     assert_eq!(launch(&a).unwrap(), binding);
 }
 
+/// The model, the entry of EVY's own tools, and a server and a toolset of mine stay when the account
+/// comes and goes.
+#[test]
+fn googles_servers_enter_and_leave_the_profile_with_the_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter(tmp.path());
+    a.write_google(true).unwrap();
+    assert!(!a.config_path().exists(), "the next launch writes it");
+    a.write_google(false).unwrap();
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    edit(&a, |mine| {
+        mine["mcp_servers"]["mine"] = json!({"url": FX.mine.address});
+        push(&mut mine["platform_toolsets"]["acp"], "mine");
+    });
+    let before = tree(&a);
+
+    a.write_google(true).unwrap();
+    let with = tree(&a);
+    let google = profiles::hermes_google(true, &a.timing);
+    let names = google["platform_toolsets"]["acp"].as_array().unwrap();
+    let mut toolsets = before["platform_toolsets"]["acp"]
+        .as_array()
+        .unwrap()
+        .clone();
+    toolsets.extend(names.iter().cloned());
+    assert_eq!(with["platform_toolsets"]["acp"], json!(toolsets));
+    let mut servers = before["mcp_servers"].as_object().unwrap().clone();
+    servers.extend(google["mcp_servers"].as_object().unwrap().clone());
+    assert_eq!(with["mcp_servers"], json!(servers));
+    // The next launch has them too, and changes nothing.
+    launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
+    assert_eq!(tree(&a), with);
+
+    a.write_google(false).unwrap();
+    assert_eq!(tree(&a), before);
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    assert_eq!(tree(&a), before);
+}
+
 /// EVY's settings once it has its copy, and before.
 fn copy_and_base() -> [ModelSettings; 2] {
     let settings = crate::config::Settings::defaults();

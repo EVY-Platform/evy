@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
+use evy_contracts::accounts::GoogleAccounts;
 use evy_contracts::answers::{Layer, Source};
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
@@ -20,6 +21,7 @@ use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
+use url::Url;
 
 use crate::acp::AgentInfo;
 use crate::channel;
@@ -122,6 +124,11 @@ pub enum Command {
     RevokeGrant {
         grant: String,
     },
+    /// Open Google's sign-in page to connect an account, in place of the one that is connected. Answered
+    /// with [`Event::OpenPage`].
+    ConnectGoogle,
+    /// Forget the Google account and end its sign-in.
+    DisconnectGoogle,
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -338,6 +345,8 @@ pub enum Event {
         grant: String,
         outcome: RevokeOutcome,
     },
+    /// Show this page in my browser.
+    OpenPage(Url),
     Log(LogLine),
 }
 
@@ -672,6 +681,7 @@ pub struct HostSnapshot {
     pub classifier: ClassifierStatus,
     /// The tools of `config/dependencies.json` on this computer, each after those it needs.
     pub tools: Vec<installs::ToolView>,
+    pub google: GoogleAccounts,
     /// What the version found of each runtime has. Empty until the runtime was prepared.
     pub features: BTreeMap<RuntimeKind, Features>,
 }
@@ -724,6 +734,7 @@ impl HostSnapshot {
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
             tools: Vec::new(),
+            google: GoogleAccounts::default(),
             features: BTreeMap::new(),
         }
     }

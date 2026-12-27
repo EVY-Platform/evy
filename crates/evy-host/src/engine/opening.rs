@@ -21,6 +21,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::accounts_state::Accounts;
 use super::browser_state::BrowserState;
 use super::data_folder::{self, Folder};
 #[cfg(feature = "test-support")]
@@ -572,6 +573,8 @@ fn open<T>(
     tool_server.keep_time(move || clock.now());
     check_adapters(&parts).map_err(&host)?;
     let makers = parts.makers();
+    let accounts = Accounts::open(&parts, &store).map_err(&chats)?;
+    tool_server.use_google(accounts.google.clone());
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap = first_snapshot(&config, &secret_key, &store, &parts, in_use).map_err(&chats)?;
@@ -661,6 +664,7 @@ fn open<T>(
         store_changed: false,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
+        accounts,
         fixes,
         tool_server,
         tool_requests,

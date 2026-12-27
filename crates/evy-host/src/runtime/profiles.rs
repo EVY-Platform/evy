@@ -13,6 +13,8 @@
 //! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
 //! is what a new one names). `profile_files.rs` applies the rules.
 
+pub(crate) mod google;
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -546,6 +548,9 @@ pub(crate) fn render_pi(
         })
         .into_iter()
         .collect();
+    if launch.google {
+        servers.extend(tools.map_or_default(google::pi_servers));
+    }
     if let Some(browser) = launch.browser.server() {
         let mut server = Value::Object(t.pi_mcp.browser.clone());
         server["command"] = json!(browser.command);
@@ -627,6 +632,17 @@ pub(crate) fn render_hermes(
             "headers": {"Authorization": format!("${{{}}}", names.authorization)},
         }});
     }
+    if launch.google && tools.is_some() {
+        let google = hermes_google(true, timing);
+        for (name, server) in google["mcp_servers"].as_object().into_iter().flatten() {
+            config["mcp_servers"][name] = server.clone();
+        }
+        let toolsets = google["platform_toolsets"]["acp"].as_array().cloned();
+        config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load")
+            .extend(toolsets.into_iter().flatten());
+    }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
     if let Some(server) = launch.browser.server() {
         config["platform_toolsets"]["acp"]
@@ -641,6 +657,16 @@ pub(crate) fn render_hermes(
         });
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+/// Google's part of Hermes' `config.yaml`, or that it has none.
+pub(crate) fn hermes_google(connected: bool, timing: &ToolSettings) -> Value {
+    let mut servers = Map::new();
+    if connected {
+        servers = google::hermes_servers(hermes_hook_timeout(timing));
+    }
+    let toolsets: Vec<&String> = servers.keys().collect();
+    json!({"platform_toolsets": {"acp": toolsets}, "mcp_servers": servers})
 }
 
 /// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway

@@ -19,6 +19,7 @@ use super::{ClassifierSource, EngineParts};
 use crate::config::defaults::ClassifierSettings;
 use crate::config::{HostConfig, Settings};
 use crate::deps::manager::ToolManager;
+pub use crate::tools::google::scripts::ScriptedGoogle;
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails; the word
 /// `oversized_request`: its request cannot be built).

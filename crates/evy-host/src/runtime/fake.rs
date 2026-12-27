@@ -206,6 +206,8 @@ pub struct FakeAdapter {
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
     writes: AtomicUsize,
+    /// Whether its next start has Google's servers, and how often they were put in its profile or taken out.
+    google: Mutex<(bool, usize)>,
     /// What its profile names. `None`: EVY's packaged model.
     model: Arc<Mutex<Option<ModelBinding>>>,
     prompts: AtomicUsize,
@@ -240,6 +242,7 @@ impl FakeAdapter {
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
+            google: Mutex::default(),
             model: Arc::default(),
             prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
@@ -288,7 +291,7 @@ impl FakeAdapter {
         (self.model.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The next change of the model in its profile fails.
+    /// The next change of its profile fails.
     pub fn fail_next_write(&self) {
         self.knobs().fail_write += 1;
     }
@@ -296,6 +299,15 @@ impl FakeAdapter {
     /// It cannot chat with the model I choose from now on, for `why`.
     pub fn reaches_no_model(&self, why: Option<&str>) {
         self.knobs().unreachable = why.map(str::to_owned);
+    }
+
+    /// Whether its next start has Google's servers, and how often its profile was changed for them.
+    pub fn google(&self) -> (bool, usize) {
+        *self.googles()
+    }
+
+    fn googles(&self) -> MutexGuard<'_, (bool, usize)> {
+        (self.google.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     /// How often the model in its profile was changed.
@@ -723,6 +735,20 @@ impl RuntimeAdapter for FakeAdapter {
             *(named.lock()).unwrap_or_else(PoisonError::into_inner) = was;
             Ok(())
         }))
+    }
+
+    fn use_google(&self, connected: bool) {
+        self.googles().0 = connected;
+    }
+
+    fn write_google(&self, connected: bool) -> Result<()> {
+        self.use_google(connected);
+        ensure!(
+            !take(&mut self.knobs().fail_write),
+            "scripted profile write failure"
+        );
+        self.googles().1 += 1;
+        Ok(())
     }
 
     async fn ensure_reach(&self, _model: &ModelSettings, progress: &ProgressSink) -> Result<()> {

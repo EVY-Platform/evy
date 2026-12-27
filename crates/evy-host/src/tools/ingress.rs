@@ -1,14 +1,17 @@
-//! What both routes share as a request comes in: the active turn's stamp, the check of a
-//! credential, and the bounded read of a body.
+//! What the routes share as a request comes in: the active turn's stamp, the check of a credential,
+//! the bounded read of a body, and the error of JSON-RPC.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
-use evy_contracts::{MCP, PREFLIGHT};
+use axum::response::{IntoResponse as _, Response};
+use evy_contracts::{MCP, PREFLIGHT, RPC};
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::fresh::secret;
@@ -142,7 +145,7 @@ fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
         .strip_prefix(' ')
 }
 
-fn same_secret(candidate: &str, expected: &str) -> bool {
+pub(super) fn same_secret(candidate: &str, expected: &str) -> bool {
     candidate.len() == expected.len()
         && candidate
             .bytes()
@@ -168,4 +171,10 @@ pub(super) async fn read_body(
             why: "slow_body",
         }),
     }
+}
+
+/// The answer to the request `id` that says why it was not done.
+pub(super) fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
+    Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
+        .into_response()
 }
