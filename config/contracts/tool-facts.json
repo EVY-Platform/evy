@@ -229,6 +229,30 @@
       "unknown": "unestablished"
     }
   },
+  "notes": {
+    "nature": "checklist",
+    "names": ["Notes", "Apple Notes", "note"],
+    "tools": {
+      "notes_search": {
+        "route": "notes",
+        "effect": "read"
+      },
+      "notes_read": {
+        "route": "notes",
+        "effect": "read"
+      },
+      "notes_create": {
+        "route": "notes",
+        "effect": "create",
+        "shows": "title"
+      },
+      "notes_append": {
+        "route": "notes",
+        "effect": "edit",
+        "shows": "text"
+      }
+    }
+  },
   "native_questions": {
     "command": "command",
     "tool": "tool",

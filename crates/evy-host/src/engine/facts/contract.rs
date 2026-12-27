@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use evy_contracts::load;
+use evy_contracts::notes::NOTES;
 use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 
@@ -32,6 +33,7 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
+    pub notes: NotesRules,
     pub native_questions: NativeQuestions,
 }
 
@@ -74,6 +76,11 @@ pub(crate) enum ToolRule {
         /// The server's reply lists every open page ([`Pages::from_listing`]).
         #[serde(default)]
         lists_pages: bool,
+    },
+    Notes {
+        effect: EffectKind,
+        /// The argument I recognise a change by, when I am asked whether to repeat it.
+        shows: Option<String>,
     },
 }
 
@@ -146,10 +153,25 @@ pub(crate) struct BrowserRules {
     pub subjects: BTreeMap<String, String>,
 }
 
+/// The Notes app of a Mac. macOS asks me once whether EVY may control it, and EVY does not ask again:
+/// its facts are those of an ordinary document of mine on this computer.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NotesRules {
+    /// What a note is, as a decision table resource: one that is read without a question, as my files
+    /// are. The table's `notes` is one it asks about.
+    pub nature: String,
+    /// What I may call a note or the app, so that my own "leave my notes alone" refuses a step.
+    pub names: Vec<String>,
+    /// By name, the same in every runtime.
+    pub tools: BTreeMap<String, ToolRule>,
+}
+
 impl ToolFacts {
     pub(crate) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
+            .or_else(|| self.notes.tools.get(tool))
     }
 
     /// Every nature the facts give a call is one the decision table rules on, and each page
@@ -162,6 +184,7 @@ impl ToolFacts {
             &self.shell.unestablished,
             &self.browser.nature,
             &self.browser.unestablished,
+            &self.notes.nature,
         ] {
             ensure!(resources.contains_key(nature), "unknown resource {nature}");
         }
@@ -185,6 +208,21 @@ impl ToolFacts {
                 "the resource {nature} is not of the subject {subject}"
             );
         }
+        for (name, tool) in &NOTES.tools {
+            let rule = self.notes.tools.get(name);
+            let changes = match rule {
+                Some(ToolRule::Notes { effect, .. }) => *effect != EffectKind::Read,
+                _ => bail!("{name} has no rule of the Notes app"),
+            };
+            ensure!(
+                changes == tool.changes,
+                "{name} changes a note or only reads"
+            );
+        }
+        ensure!(
+            self.notes.tools.len() == NOTES.tools.len(),
+            "notes.tools must name exactly the tools of the Notes app"
+        );
         for runtime in RuntimeKind::ALL {
             ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
         }
@@ -210,7 +248,7 @@ mod tests {
                 .validate()
         };
         with(&|_| {}).unwrap();
-        for part in ["files", "shell", "browser"] {
+        for part in ["files", "shell", "browser", "notes"] {
             let unknown = with(&|facts| facts[part]["nature"] = Value::from("nothing"));
             assert!(unknown.is_err(), "{part}");
         }
@@ -220,5 +258,15 @@ mod tests {
             subjects.remove(&first);
         });
         assert!(missing.is_err());
+        for (what, change) in [
+            ("a tool the contract lacks", "notes_delete"),
+            ("a change that reads", "notes_read"),
+        ] {
+            let wrong = with(&|facts| {
+                let tools = &mut facts["notes"]["tools"];
+                tools[change] = tools["notes_create"].clone();
+            });
+            assert!(wrong.is_err(), "{what}");
+        }
     }
 }
