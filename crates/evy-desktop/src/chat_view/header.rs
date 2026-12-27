@@ -19,8 +19,9 @@ use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
+use crate::composer::content_max_width;
 use crate::format::{capitalized, thousands};
-use crate::settings::ThemeSettings;
+use crate::settings::{DesktopSettings, ThemeSettings};
 
 impl ChatView {
     pub fn status_line(&self) -> SharedString {
@@ -255,8 +256,8 @@ impl ChatView {
             }))
             .when_some(why, |el, why| {
                 el.aria_label(why.clone())
-                    .tooltip_show_delay(settings.chat.switcher_hint_delay)
-                    .tooltip(hint("switcher-hint", why))
+                    .tooltip_show_delay(settings.chat.hint_delay)
+                    .tooltip(hint("switcher-hint", why, settings))
             })
             .test_support()
     }
@@ -302,6 +303,8 @@ impl ChatView {
                                     .cursor_pointer()
                                     .aria_label(self.status_line())
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_parts(cx)))
+                                    .tooltip_show_delay(self.settings.chat.hint_delay)
+                                    .tooltip(hint("status-hint", self.status_line(), self.settings))
                                     .child(
                                         div()
                                             .flex_none()
@@ -367,13 +370,18 @@ fn other_model(runtime: RuntimeKind, other: &OtherModel) -> String {
     )
 }
 
-/// What stands by the pointer while it rests on an element.
-fn hint(id: &'static str, text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+/// What stands by the pointer while it rests on an element: all of `text`, on as many lines as it takes.
+fn hint(
+    id: &'static str,
+    text: SharedString,
+    settings: &'static DesktopSettings,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
         let text = text.clone();
         let line = move |_: &mut Window, _: &mut App| {
             div()
                 .id(id)
+                .max_w(content_max_width(settings))
                 .aria_label(text.clone())
                 .child(text.clone())
                 .test_support()

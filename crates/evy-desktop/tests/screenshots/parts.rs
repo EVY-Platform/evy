@@ -96,7 +96,7 @@ pub(super) fn scene_paused(scene: &mut Scene) -> Result<()> {
         window.render_frame(cx);
         window.hover("runtime-switcher", cx);
     })?;
-    scene.cx.advance_clock(desktop().chat.switcher_hint_delay);
+    scene.cx.advance_clock(desktop().chat.hint_delay);
     scene.cx.run_until_parked();
     Ok(())
 }
