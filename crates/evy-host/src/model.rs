@@ -111,6 +111,7 @@ impl OllamaConfig {
                 self.origin.host_port().unwrap_or_default(),
             ),
             ("host_variable".to_owned(), self.host_variable.clone()),
+            ("log".to_owned(), self.log_path.display().to_string()),
         ]
     }
 }

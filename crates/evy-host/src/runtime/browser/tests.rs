@@ -280,9 +280,9 @@ fn server_flags_render_per_browser_and_os() {
             (&rules.waiting[0], Hint::Waiting(&entry.waiting_step)),
         ] {
             let reply = format!("Error: {marker}.");
-            assert_eq!(server.first_step.needed_for(&reply), Some(hint));
+            assert_eq!(server.needed_for(&reply), Some(hint));
         }
-        assert_eq!(server.first_step.needed_for(&entry.first_step), None);
+        assert_eq!(server.needed_for(&entry.first_step), None);
     }
 }
 

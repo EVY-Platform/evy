@@ -500,7 +500,6 @@ impl Core {
     fn look_at_hand(&mut self, target: &Target) -> bool {
         let limit = self.config.settings.engine().fixes.silent_timeout;
         let now = self.clock.now();
-        let need_broke = self.need_broke(target);
         let (launches, switches) = (self.launches(), self.switch.is_some());
         let in_manager = self.tools.running().and_then(Running::fixes);
         let queued = |tool: &str| in_manager.is_none_or(|at| self.tools.all()[at].name != tool);
@@ -529,7 +528,7 @@ impl Core {
             self.end_hand(target, AfterHand::Failed(silent(limit)));
             return true;
         }
-        if need_broke {
+        if self.need_broke(target) {
             self.end_hand(target, AfterHand::Again);
             return true;
         }

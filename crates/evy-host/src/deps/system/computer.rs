@@ -223,6 +223,10 @@ impl Computer {
                     "host_variable",
                     Settings::defaults().model().host_variable(),
                 ),
+                (
+                    "log",
+                    path_text(&self.path("data/logs/ollama.log")).unwrap(),
+                ),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .to_vec(),

@@ -217,15 +217,18 @@ async fn a_started_server_outlives_its_step_in_a_group_of_its_own() {
     let computer = Computer::new(Os::Macos).await;
     let program = computer.path("server");
     // It says who it is, then waits to be ended.
-    let text = "#!/bin/sh\necho \"$$ $1 $OLLAMA_HOST\"\nread line < \"$0.never\"\n";
-    crate::disk::write_atomic_executable(&program, text.as_bytes()).unwrap();
+    computer.put_tool(
+        "server",
+        r#"echo "$$ $1 $OLLAMA_HOST"; read line < "$0.never""#,
+    );
     let never = computer.path("server.never");
     let made = std::process::Command::new("mkfifo").arg(&never).status();
     assert!(made.unwrap().success());
     let log = computer.path("data/logs/ollama.log");
     let address = format!("{HOST}={}", FX.host);
     let paths = [&program, &log].map(|path| path_text(path).unwrap());
-    let started = run_packaged("evy-start-server", &[paths[0], paths[1], &address]).await;
+    let arguments = [paths[0], paths[1], &address, "serve"];
+    let started = run_packaged("evy-start-server", &arguments).await;
     started.unwrap();
     // Opening the other end waits until the server got there, so its line is in the log by then.
     let input = tokio::task::spawn_blocking(move || std::fs::File::create(never).unwrap());

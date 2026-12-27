@@ -485,40 +485,45 @@ impl HermesAdapter {
         started: Instant,
         log: &LogSink,
     ) -> Result<(AcpConnection, AgentInfo)> {
+        let ((), (conn, info)) = tokio::try_join!(
+            // At the deadline, a gateway that takes no client is the error to report.
+            biased;
+            until_ready(
+                started,
+                self.lifecycle.ready_timeout,
+                self.lifecycle.ready_retry,
+                log,
+                || self.attach(&specs.attach, group),
+                || self.gateway_stopped(),
+            ),
+            self.acp_answer(started, self.connect(&specs.acp, group, log)),
+        )?;
+        if let Err(e) = self.acp_answer(started, conn.list_sessions()).await {
+            conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
+            return Err(e);
+        }
+        Ok((conn, info))
+    }
+
+    /// The result of `work`, which asks the ACP process and has until the ready timeout after `started`.
+    /// A gateway that stopped is the error to report.
+    async fn acp_answer<T>(
+        &self,
+        started: Instant,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
         let timeout = self.lifecycle.ready_timeout;
+        let answer = tokio::time::timeout_at(started + timeout, work).await;
         let too_late = |_| {
             anyhow!(
                 "Hermes' ACP process did not answer within {}s of the start",
                 timeout.as_secs()
             )
         };
-        let connect = async {
-            let connect = self.connect(&specs.acp, group, log);
-            let connected = tokio::time::timeout_at(started + timeout, connect).await;
-            match connected.map_err(too_late).flatten() {
-                Ok(ready) => Ok(ready),
-                Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
-            }
-        };
-        let ((), (conn, info)) = tokio::try_join!(
-            // At the deadline, a gateway that takes no client is the error to report.
-            biased;
-            until_ready(
-                started,
-                timeout,
-                self.lifecycle.ready_retry,
-                log,
-                || self.attach(&specs.attach, group),
-                || self.gateway_stopped(),
-            ),
-            connect,
-        )?;
-        let listed = tokio::time::timeout_at(started + timeout, conn.list_sessions()).await;
-        if let Err(e) = listed.map_err(too_late).flatten() {
-            conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
-            return Err(self.gateway_stopped().await.unwrap_or(e));
+        match answer.map_err(too_late).flatten() {
+            Ok(answer) => Ok(answer),
+            Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
         }
-        Ok((conn, info))
     }
 
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then

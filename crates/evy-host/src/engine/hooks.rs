@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use super::audit::Code;
 use super::facts;
 use super::facts::contract::ToolRule;
-use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening};
+use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening, has_ended};
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::channel;
@@ -34,13 +34,6 @@ use crate::tools::permissions::{AttachReply, ReportReply, ReportRequest};
 /// The status of a tool call on the ACP stream.
 fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
     serde_json::from_value(Value::String(activity.status.clone()?)).ok()
-}
-
-fn has_ended(status: Option<ToolCallStatus>) -> bool {
-    matches!(
-        status,
-        Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-    )
 }
 
 impl Core {
@@ -267,11 +260,9 @@ impl Core {
     /// turn's tool activity of its own, so it is saved with the turn. Nobody is at the browser of a
     /// scheduled turn to answer its prompt, so that ends.
     fn show_browser_step(&mut self, generation: u64, text: Option<&str>) {
-        let server = (self.launched.as_ref())
-            .and_then(|launched| launched.browser.as_ref()?.server())
-            .cloned();
-        let hint = (server.as_ref().zip(text))
-            .and_then(|(server, text)| server.first_step.needed_for(text));
+        let server =
+            (self.launched.as_ref()).and_then(|launched| launched.browser.as_ref()?.server());
+        let hint = (server.zip(text)).and_then(|(server, text)| server.needed_for(text));
         let (Some(hint), Some(turn)) = (hint, self.turn.as_ref()) else {
             return;
         };

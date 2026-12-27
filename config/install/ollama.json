@@ -102,8 +102,9 @@
               "command": [
                 "/bin/sh", "-c", "{script}", "evy-start-server",
                 "{root}/Applications/Ollama.app/Contents/Resources/ollama",
-                "{data}/logs/ollama.log",
-                "{host_variable}={host}"
+                "{log}",
+                "{host_variable}={host}",
+                "serve"
               ],
               "script": "config/install/evy-start-server.sh"
             }
