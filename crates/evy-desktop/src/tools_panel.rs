@@ -1,6 +1,6 @@
 //! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one, below the sections of the model and of what answers. The host decides which of those
-//! it offers; the panel draws them.
+//! to install, update or remove one, below the sections of the model, of what answers and of my
+//! Google account. The host decides which of those it offers; the panel draws them.
 
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
@@ -19,6 +19,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 
+use crate::accounts_section::AccountsSection;
 use crate::answers_section::AnswersSection;
 use crate::format::{ago, capitalized};
 use crate::model_section::ModelSection;
@@ -32,6 +33,7 @@ pub struct ToolsPanel {
     tools: Vec<ToolView>,
     model: Entity<ModelSection>,
     answers: Entity<AnswersSection>,
+    accounts: Entity<AccountsSection>,
     /// The tool whose removal I have to confirm.
     removing: Option<String>,
     scroll: ScrollHandle,
@@ -44,6 +46,7 @@ impl ToolsPanel {
         ToolsPanel {
             model: cx.new(|cx| ModelSection::new(commands.clone(), snapshot, cx)),
             answers: cx.new(|cx| AnswersSection::new(commands.clone(), snapshot, cx)),
+            accounts: cx.new(|cx| AccountsSection::new(commands.clone(), snapshot, cx)),
             settings: current(cx),
             commands,
             tools: snapshot.tools.clone(),
@@ -58,6 +61,8 @@ impl ToolsPanel {
             .update(cx, |model, cx| model.set_snapshot(snapshot, cx));
         self.answers
             .update(cx, |answers, cx| answers.set_snapshot(snapshot, cx));
+        self.accounts
+            .update(cx, |accounts, cx| accounts.set_snapshot(snapshot, cx));
         self.set_tools(&snapshot.tools, cx);
     }
 
@@ -82,6 +87,7 @@ impl ToolsPanel {
     /// Takes back what waits for me to confirm it.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| model.cancel(cx));
+        self.accounts.update(cx, AccountsSection::cancel);
         self.cancel_removal(cx);
     }
 
@@ -330,6 +336,7 @@ impl Render for ToolsPanel {
                     .track_scroll(&self.scroll)
                     .child(self.model.clone())
                     .child(self.answers.clone())
+                    .child(self.accounts.clone())
                     .children(tools),
             )
     }

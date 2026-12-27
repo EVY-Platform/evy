@@ -129,11 +129,12 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 23] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 24] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("model", parts::scene_model, default),
         ("answers", parts::scene_answers, default),
+        ("google-account", parts::scene_google_account, default),
         ("model-form", parts::scene_model_form, default),
         ("model-dialog", parts::scene_model_dialog, default),
         ("paused", parts::scene_paused, default),

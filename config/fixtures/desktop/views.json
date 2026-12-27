@@ -16,6 +16,7 @@
     "chat_canvas_empty": { "x": 12, "y": 24 },
     "chat_canvas_with_reply": { "x": 12, "y": 36 }
   },
+  "sign_in_page": "https://accounts.example.test/sign-in?state=1",
   "theme_override": {
     "radii": { "medium": 10 },
     "spacing_rems": { "md": 0.625 },

@@ -13,6 +13,8 @@ mod history_support;
 #[path = "support/prompts.rs"]
 mod prompts;
 
+#[path = "views/accounts_section.rs"]
+mod accounts_section;
 #[path = "views/answers_section.rs"]
 mod answers_section;
 #[path = "views/approval_prompt.rs"]

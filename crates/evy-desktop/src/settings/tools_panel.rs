@@ -30,6 +30,23 @@ pub struct ToolsPanelSettings {
     pub actions: ActionTexts,
     pub model: ModelTexts,
     pub answers: AnswersTexts,
+    pub accounts: AccountTexts,
+}
+
+/// The section of my Google account. Its Remove, Confirm and Cancel are those of [`ActionTexts`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountTexts {
+    pub title: String,
+    pub purpose: String,
+    pub signed_out: String,
+    /// Shown while a sign-in is under way.
+    pub signing_in: String,
+    pub connect: String,
+    /// The button in place of `connect` while an account is connected.
+    pub connect_another: String,
+    /// The button in place of `connect` while a sign-in is under way.
+    pub open_again: String,
 }
 
 /// The section that says what answers each use of a model, below that of the model.
@@ -252,6 +269,7 @@ impl ActionTexts {
 impl ToolsPanelSettings {
     pub(super) fn validate(&self) -> Result<()> {
         let (updates, activities, actions) = (&self.updates, &self.activities, &self.actions);
+        let accounts = &self.accounts;
         let texts = [
             ("title", &self.title),
             ("check", &self.check),
@@ -273,6 +291,13 @@ impl ToolsPanelSettings {
             ("action cancel", &actions.cancel),
             ("model title", &self.model.title),
             ("model button", &self.model.use_evys),
+            ("account title", &accounts.title),
+            ("account purpose", &accounts.purpose),
+            ("account signed out", &accounts.signed_out),
+            ("account signing in", &accounts.signing_in),
+            ("account connect", &accounts.connect),
+            ("account connect another", &accounts.connect_another),
+            ("account open again", &accounts.open_again),
         ];
         for (what, text) in texts {
             ensure!(!text.is_empty(), "the tools panel {what} text is empty");

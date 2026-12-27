@@ -1,6 +1,7 @@
 //! The scenes of EVY checking its parts, and of a task that waits for one.
 
 use anyhow::Result;
+use evy_contracts::accounts::{GoogleAccount, GoogleAccounts};
 use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX};
@@ -217,6 +218,26 @@ pub(super) fn scene_answers(scene: &mut Scene) -> Result<()> {
             step: None,
             failed: Some("it did not answer in time".into()),
         });
+    });
+    scene.cx.run_until_parked();
+    scene.click("toggle-tools")
+}
+
+/// Google ended the sign-in of my account, and connecting it again failed.
+pub(super) fn scene_google_account(scene: &mut Scene) -> Result<()> {
+    scene.set_snapshot(|s| {
+        s.google = GoogleAccounts {
+            set_up: true,
+            account: Some(GoogleAccount {
+                email: "alex@example.com".into(),
+                signed_out: true,
+            }),
+            signing_in: false,
+            failure: Some(
+                "EVY did not connect a Google account: nobody finished the sign-in page in time."
+                    .into(),
+            ),
+        };
     });
     scene.cx.run_until_parked();
     scene.click("toggle-tools")

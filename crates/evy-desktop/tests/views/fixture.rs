@@ -13,6 +13,7 @@ pub(crate) struct Fixture {
     pub shutdown: ShutdownTimes,
     pub debug_scroll: Offset,
     pub double_click: DoubleClicks,
+    pub sign_in_page: String,
     /// Merged into the packaged `theme` section.
     pub theme_override: serde_json::Value,
     /// Bindings placed before the packaged ones, one set per OS.
