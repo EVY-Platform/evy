@@ -2,7 +2,7 @@
 
 Hermes runs the tools itself, on the arguments the model wrote. The hook knows no tool names, paths
 or rules: EVY decides. The hooks fire in the gateway; each ``hermes acp`` process imports the plugin
-too, unused.
+too, unused. On a Mac the plugin has the tools of the Notes app too (``notes.py``).
 Standard library only, as it runs in Hermes' own environment.
 """
 
@@ -20,6 +20,11 @@ _URL = os.environ.pop("EVY_HOOK_URL", None)
 _TOKEN = os.environ.pop("EVY_HOOK_TOKEN", None)
 if not _URL or not _TOKEN:
     raise RuntimeError("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN")
+
+if sys.platform == "darwin":
+    from . import notes
+else:
+    notes = None
 
 # No proxy from the environment: the token goes to EVY and nowhere else.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -106,7 +111,7 @@ def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
     return None
 
 
-def post_tool_call(session_id, tool_call_id, status, result, error_type, **_):
+def post_tool_call(session_id, tool_call_id, status, result, error_type, error_message, **_):
     # Hermes calls this for calls that never ran too (blocked, cancelled, arguments it could not
     # read). Such a call may repeat the id of one still running, so only a call that ran takes the
     # operation. One Hermes gave up waiting for did run, and may still be running: nobody knows
@@ -114,6 +119,8 @@ def post_tool_call(session_id, tool_call_id, status, result, error_type, **_):
     outcome = {"ok": "completed", "error": "failed", "timeout": "unknown"}.get(status)
     if error_type == "invalid_tool_arguments":
         outcome = None
+    elif outcome == "failed" and notes and error_message == notes.UNSURE:
+        outcome = "unknown"
     allowed = _allowed.pop((session_id, tool_call_id), None) if outcome else None
     if allowed is None:
         return
@@ -134,3 +141,5 @@ def register(ctx):
     ctx.register_hook("on_session_open", on_session_open)
     ctx.register_hook("pre_tool_call", pre_tool_call)
     ctx.register_hook("post_tool_call", post_tool_call)
+    if notes:
+        notes.register(ctx)

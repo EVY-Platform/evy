@@ -1,11 +1,14 @@
 // Run with node --test beside evy-hook.ts, with EVY_HOOK_FIXTURES naming config/fixtures/hooks
 // (scripts/pi-hook-check.sh does this). Every case in wire.json runs against the real hook, loaded as
-// Pi loads it, through a stand-in for Pi's extension API and a stub of EVY's permission route.
+// Pi loads it, through a stand-in for Pi's extension API and a stub of EVY's permission route. The tools
+// of the Notes app in evy-notes.ts run after them, against a scripted osascript.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import hook from "./evy-hook.ts";
 
 assert.ok(process.env.EVY_HOOK_FIXTURES, "EVY_HOOK_FIXTURES names config/fixtures/hooks");
@@ -208,4 +211,106 @@ test("an error the tool returned is failed, and an end that may hide a done acti
 	assert.equal(await ended("Command terminated without an exit code"), "unknown");
 	assert.equal(await ended("MCP error -32000: Connection closed"), "unknown");
 	assert.equal(await ended("anything else", { aborted: true }), "unknown");
+});
+
+// evy-notes.ts reads the files the host writes beside it, so each test has a folder with them. They come
+// from the repository, as this file may run in a copy.
+const repository = join(process.env.EVY_HOOK_FIXTURES, "../../..");
+const contract = JSON.parse(fs.readFileSync(join(repository, "config/contracts/notes.json"), "utf8"));
+const { errors, limits } = contract;
+const folders = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), "evy-notes-"));
+after(() => fs.rmSync(folders, { recursive: true }));
+
+/** The tools of the Notes app, with an osascript that runs `script` (of sh), and the folder it runs in. */
+async function loadNotes(script, changed = {}) {
+	const folder = fs.mkdtempSync(join(folders, "hooks-"));
+	const program = join(folder, "osascript");
+	fs.writeFileSync(program, `#!/bin/sh\ncd '${folder}'\n${script}\n`, { mode: 0o755 });
+	const notes = { ...contract, program, limits: { ...limits, ...changed } };
+	fs.writeFileSync(join(folder, "notes.json"), JSON.stringify(notes));
+	fs.copyFileSync(join(repository, "runtimes/pi/evy-notes.ts"), join(folder, "evy-notes.ts"));
+	const { default: extension } = await import(pathToFileURL(join(folder, "evy-notes.ts")).href);
+	const tools = new Map();
+	extension({ registerTool: (tool) => tools.set(tool.name, tool) });
+	return { tools, folder };
+}
+
+// More than a pipe holds, so a script that ends without reading it breaks the pipe.
+const given = { id: "n1", text: "x".repeat(200_000) };
+
+/** What the model is told of a call that osascript answered so, and the outcome the hook tells EVY. */
+async function ends(script, name = "notes_append", changed = {}) {
+	const { tools } = await loadNotes(script, changed);
+	const handlers = load([]);
+	const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
+	route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: 0 } };
+	await handlers.get("tool_call")({ toolCallId: "call-1", toolName: name, input: given }, ctx);
+	const text = await tools
+		.get(name)
+		.execute("call-1", given, undefined)
+		.then(
+			() => assert.fail("the call did not fail"),
+			(error) => error.message,
+		);
+	route.answer = { status: 200, body: {} };
+	route.seen = [];
+	await handlers.get("tool_result")({ toolCallId: "call-1", content: [{ type: "text", text }], isError: true }, ctx);
+	return [text, route.seen[0].body.outcome];
+}
+
+test("the tools of the Notes app are those of the contract, one call at a time", async () => {
+	const { tools } = await loadNotes("");
+	assert.deepEqual([...tools.keys()], Object.keys(contract.tools));
+	for (const [name, { description, input_schema }] of Object.entries(contract.tools)) {
+		const tool = tools.get(name);
+		assert.deepEqual(
+			[tool.description, tool.parameters, tool.executionMode],
+			[description, input_schema, "sequential"],
+		);
+	}
+});
+
+test("the script gets the request on its input, and its answer is the result", async () => {
+	const answer = JSON.stringify({ changed: { id: "n1", title: "Été" } });
+	const { tools, folder } = await loadNotes(`printf '%s\\n' "$@" > given; cat > request; echo '${answer}'`);
+	const result = await tools.get("notes_append").execute("call-1", given, undefined);
+	assert.deepEqual(result.content, [{ type: "text", text: answer }]);
+	const args = fs.readFileSync(join(folder, "given"), "utf8").trimEnd().split("\n");
+	assert.deepEqual(args, [...contract.arguments, join(folder, "notes.js")]);
+	const request = JSON.parse(fs.readFileSync(join(folder, "request"), "utf8"));
+	assert.deepEqual(request, { tool: "notes_append", arguments: given, limits });
+});
+
+test("an error of the notes script is told in words, and failed", async () => {
+	for (const word of ["arguments", "no_note", "locked", "attachments", "failed"])
+		assert.deepEqual(await ends(`echo '{"error":"${word}"}'`), [errors[word], "failed"]);
+});
+
+test("a Mac that does not allow EVY to use Notes says where the owner can", async () => {
+	const script = `echo 'execution error: Not authorized (${contract.not_allowed})' >&2; exit 1`;
+	assert.deepEqual(await ends(script), [errors.not_allowed, "failed"]);
+});
+
+test("a change to a note that did not say how it ended may have happened", async () => {
+	const unclear = { slow: "exec sleep 30", broke: "exit 1", odd: "echo oops", long: `printf '{"id":"%0200d"}' 1` };
+	for (const [name, script] of Object.entries(unclear)) {
+		const changed = name === "slow" ? { wait_s: 0.5 } : { result_bytes: 100 };
+		assert.deepEqual(await ends(script, "notes_append", changed), [errors.unsure, "unknown"], name);
+		const error = name === "slow" ? errors.late : errors.failed;
+		assert.deepEqual(await ends(script, "notes_read", changed), [error, "failed"], name);
+	}
+});
+
+test("a notes script that never started changed nothing", async () => {
+	const { tools, folder } = await loadNotes("");
+	fs.rmSync(join(folder, "osascript"));
+	await assert.rejects(tools.get("notes_append").execute("call-1", given, undefined), { message: errors.failed });
+});
+
+test("a stopped turn ends the notes script", async () => {
+	const { tools } = await loadNotes("sleep 1; echo '{}'");
+	const stop = new AbortController();
+	const call = tools.get("notes_append").execute("call-1", given, stop.signal);
+	stop.abort();
+	await assert.rejects(call, { message: errors.unsure });
 });
