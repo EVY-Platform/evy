@@ -35,6 +35,8 @@ mod harness;
 mod support;
 use harness::*;
 
+#[path = "live_approvals/google.rs"]
+mod google;
 #[path = "support/workspace_writes.rs"]
 mod workspace_writes;
 
@@ -135,12 +137,14 @@ async fn decisions_are_followed(kind: RuntimeKind) {
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Pi).await;
+    google::decisions_are_followed(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Hermes).await;
+    google::decisions_are_followed(RuntimeKind::Hermes).await;
 }
 
 /// File tools change nothing in EVY's data folder outside the workspace: not by its absolute
