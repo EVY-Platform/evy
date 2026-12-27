@@ -843,3 +843,28 @@ async fn ollama_going_away_leaves_ready_and_recovers() {
     assert_eq!(s.context_length, Some(context));
     m.shutdown().await;
 }
+
+/// Ollama says what is loaded only once a load has ended. Taken for gone, it would lose the load, which
+/// then begins again and again.
+#[tokio::test]
+async fn an_ollama_that_loads_a_model_is_not_gone() {
+    let fake = Arc::new(fake_with_model());
+    let endpoint = serve(fake.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = test_config(&endpoint, tmp.path());
+    config.timing.request_timeout = FX.timing.poll_interval;
+    let m = manager(config, tmp.path(), None);
+    m.start(LogSink::discard());
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+
+    let states = record_states(&m);
+    fake.loading.store(true, Ordering::SeqCst);
+    let asked = fake.ps_calls.load(Ordering::SeqCst);
+    let asked_on = || fake.ps_calls.load(Ordering::SeqCst) >= asked + 3;
+    waits::until("another question", TIMING.timeout(), asked_on).await;
+    *fake.ps.lock().unwrap() = loaded_ps(FX.fake_ollama.loaded_context);
+    fake.loading.store(false, Ordering::SeqCst);
+    wait_for(&m, "loaded", |s| s.loaded).await;
+    assert_eq!(*states.lock().unwrap(), [ModelState::Ready]);
+    m.shutdown().await;
+}
