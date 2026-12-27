@@ -36,6 +36,13 @@ fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
     serde_json::from_value(Value::String(activity.status.clone()?)).ok()
 }
 
+fn has_ended(status: Option<ToolCallStatus>) -> bool {
+    matches!(
+        status,
+        Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+    )
+}
+
 impl Core {
     /// Fresh tokens for the launch of `kind` that starts now, which pins its session folder's
     /// workspace. Whatever an earlier launch still had in flight reaches nothing.
@@ -270,6 +277,7 @@ impl Core {
         };
         let (id, step) = match hint {
             Hint::First(step) => (FIRST_STEP_ACTIVITY, step),
+            Hint::Blocked(step) => (BLOCKED_ACTIVITY, step),
             Hint::Waiting(step) => (WAITING_ACTIVITY, step),
         };
         let shown = (turn.tool_activity.iter()).any(|shown| shown.id == id);
@@ -277,13 +285,7 @@ impl Core {
             return;
         }
         let ends = matches!(hint, Hint::Waiting(_)) && turn.scheduled.is_some();
-        self.show_tool_activity(ToolActivity {
-            id: id.to_owned(),
-            title: Some(step.to_owned()),
-            status: Some(wire_name(&ToolCallStatus::Failed)),
-            input: None,
-            output: None,
-        });
+        self.show_failed(id.to_owned(), Some(step.to_owned()));
         if ends {
             self.stop_turn(step, Denial::Cancelled, Code::Cancelled);
         }
@@ -293,10 +295,7 @@ impl Core {
     /// updated. The owner is shown what [`Self::shown_activity`] makes of it.
     pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
         let end = status(&activity);
-        if matches!(
-            end,
-            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-        ) {
+        if has_ended(end) {
             for (_, state, ..) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
                 *state = CallState::Ended;
             }
@@ -309,6 +308,27 @@ impl Core {
         }
         let shown = self.shown_activity(activity);
         self.show_tool_activity(shown);
+    }
+
+    /// The agent ends with its steps under way, so nothing more is heard of them: each is shown as failed.
+    pub(super) fn end_open_steps(&mut self) {
+        let shown = self.turn.iter().flat_map(|turn| &turn.tool_activity);
+        let open = shown.filter(|activity| !has_ended(status(activity)));
+        let ids: Vec<String> = open.map(|activity| activity.id.clone()).collect();
+        for id in ids {
+            self.show_failed(id, None);
+        }
+    }
+
+    /// Shows the activity `id` as failed, under `title` when it has none yet.
+    fn show_failed(&mut self, id: String, title: Option<String>) {
+        self.show_tool_activity(ToolActivity {
+            id,
+            title,
+            status: Some(wire_name(&ToolCallStatus::Failed)),
+            input: None,
+            output: None,
+        });
     }
 
     fn shown_activity(&self, activity: ToolActivity) -> ToolActivity {
@@ -380,6 +400,7 @@ impl Core {
 /// The ids of the tool activity entries that show the owner what the browser needs of them. No
 /// runtime's tool call id has this form.
 const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
+const BLOCKED_ACTIVITY: &str = "evy:browser-blocked";
 const WAITING_ACTIVITY: &str = "evy:browser-waiting";
 
 /// The text of a failed browser step's result: as it is without an envelope, else the error

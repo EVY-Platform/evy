@@ -3,7 +3,7 @@
 use evy_contracts::messages::{EvyMessage, MessageKind};
 use evy_contracts::parts::{PartHealth, PartStatus, REPAIR_TEXT, troubles};
 use evy_host::api::model::ModelState;
-use evy_host::api::{ClassifierStatus, TurnStage};
+use evy_host::api::{ClassifierStatus, ToolStatus, TurnStage};
 
 use super::waiting::message;
 use super::*;
@@ -271,6 +271,26 @@ async fn a_paused_turn_is_saved_once_with_my_original_message() {
     assert!(fixture.fakes.pi.imports().is_empty());
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// The agent that ran it is gone, so no word of its end comes.
+#[tokio::test]
+async fn a_step_under_way_at_a_pause_is_not_shown_as_running_for_ever() {
+    let (fixture, model, mut host) = breakable(Opts::default()).await;
+    let steps = &FAKE.hook.steps;
+    let under_way = hooks::hook_steps(&[&steps.check, &steps.start, &steps.wait_cancel]);
+    let chat = host.begin(None, &under_way).await;
+    let shown = |status| move |e: &Event| matches!(e, Event::ToolActivity { activity, .. } if activity.status == status);
+    host.wait_event(shown(ToolStatus::Running)).await;
+    host.break_for(&model, &chat).await;
+    host.wait_event(shown(ToolStatus::Failed)).await;
+    host.go_on_with(&model, &chat).await;
+    fixture.fakes.pi.release_turns().unwrap();
+    host.finish(&chat).await;
+    let [saved] = host.saved_turns(&chat).try_into().unwrap();
+    let ends = saved.tool_activity.iter().map(|activity| activity.status);
+    assert_eq!(ends.collect::<Vec<_>>(), [ToolStatus::Failed]);
+    host.shutdown().await;
 }
 
 #[tokio::test]

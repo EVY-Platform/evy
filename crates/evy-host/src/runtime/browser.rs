@@ -84,6 +84,8 @@ struct Entry {
     user_data_dir: HashMap<Os, String>,
     /// What the owner does once so the server can attach.
     first_step: String,
+    /// What the owner does once when macOS keeps the server away from the browser's folder.
+    blocked_step: String,
     /// What the owner does each time the server attaches.
     waiting_step: String,
 }
@@ -126,6 +128,9 @@ struct ServerRules {
     env: BTreeMap<String, String>,
     /// Texts of the server's replies that mean it could not attach to the browser.
     unreachable: Vec<String>,
+    /// Those that mean macOS did not let it read the browser's folder. Such a reply has one of
+    /// `unreachable` too.
+    blocked: Vec<String>,
     /// Those that mean the browser asked the owner to let it attach, and got no answer.
     waiting: Vec<String>,
 }
@@ -191,6 +196,7 @@ impl Catalog {
             }
             for (step, what) in [
                 (&entry.first_step, "first step"),
+                (&entry.blocked_step, "step for macOS's own block"),
                 (&entry.waiting_step, "step for its own prompt"),
             ] {
                 ensure!(!step.trim().is_empty(), "{browser:?} has no {what}");
@@ -240,8 +246,9 @@ impl Catalog {
                 placeholder(&self.placeholders.user_data_dir)
             );
             ensure!(
-                !rules.unreachable.is_empty() && !rules.waiting.is_empty(),
-                "{name} names no text for a browser that it cannot reach, or that waits for me"
+                ![&rules.unreachable, &rules.blocked, &rules.waiting].contains(&&vec![]),
+                "{name} names no text for a browser that it cannot reach, that macOS blocks, or that waits \
+                 for me"
             );
         }
         native_tools::check_browser_tools(|tool| self.is_server_tool(tool))
@@ -513,6 +520,9 @@ pub(crate) struct FirstStep {
     /// Once, so that it can at all.
     text: String,
     unreachable: Vec<String>,
+    /// Once, on macOS, which keeps an app out of another one's data until its owner allows it.
+    blocked_text: String,
+    blocked: Vec<String>,
     /// Each time it attaches: the browser asks.
     waiting_text: String,
     waiting: Vec<String>,
@@ -522,6 +532,8 @@ pub(crate) struct FirstStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hint<'a> {
     First(&'a str),
+    /// macOS keeps the server away from the browser.
+    Blocked(&'a str),
     /// The browser waits for the owner's answer to its own prompt.
     Waiting(&'a str),
 }
@@ -534,6 +546,8 @@ impl FirstStep {
         FirstStep {
             text: entry.first_step.clone(),
             unreachable: rules.unreachable.clone(),
+            blocked_text: entry.blocked_step.clone(),
+            blocked: rules.blocked.clone(),
             waiting_text: entry.waiting_step.clone(),
             waiting: rules.waiting.clone(),
         }
@@ -544,6 +558,9 @@ impl FirstStep {
         let says = |markers: &[String]| markers.iter().any(|marker| reply.contains(marker));
         if says(&self.waiting) {
             return Some(Hint::Waiting(&self.waiting_text));
+        }
+        if says(&self.blocked) {
+            return Some(Hint::Blocked(&self.blocked_text));
         }
         says(&self.unreachable).then_some(Hint::First(&self.text))
     }

@@ -272,8 +272,11 @@ fn server_flags_render_per_browser_and_os() {
             &CATALOG.browsers[&case.browser],
             &CATALOG.servers[&server.name],
         );
+        // The server's words when macOS blocks it start like those for a browser out of reach.
+        let blocked = format!("{}: {}", rules.unreachable[0], rules.blocked[0]);
         for (marker, hint) in [
             (&rules.unreachable[0], Hint::First(&entry.first_step)),
+            (&blocked, Hint::Blocked(&entry.blocked_step)),
             (&rules.waiting[0], Hint::Waiting(&entry.waiting_step)),
         ] {
             let reply = format!("Error: {marker}.");

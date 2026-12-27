@@ -553,7 +553,7 @@ const TIMED_OUT: &str = "Error: timed out waiting for the browser connection to 
 /// Chrome's own prompt is no broken part: EVY tells me what to click, and repairs nothing.
 #[tokio::test]
 async fn hooks_chromes_allow_prompt_is_waiting_for_me() {
-    let [first, waiting] = FirstStep::each();
+    let [first, _, waiting] = FirstStep::each();
     let failed = Outcome::Failed;
     for kind in RuntimeKind::ALL {
         let bare = Bare::new(Shelf::default());
@@ -582,7 +582,7 @@ async fn hooks_chromes_allow_prompt_is_waiting_for_me() {
 /// Nobody is there to click.
 #[tokio::test]
 async fn hooks_a_scheduled_turn_ends_when_chrome_waits_for_me() {
-    let [first, waiting] = FirstStep::each();
+    let [first, _, waiting] = FirstStep::each();
     let kind = RuntimeKind::Pi;
     let bare = Bare::new(Shelf::default());
     bare.i_install_one();
@@ -609,7 +609,7 @@ async fn hooks_a_scheduled_turn_ends_when_chrome_waits_for_me() {
 /// A step of a turn I stopped may tell its end late: the next task has nothing to do with it.
 #[tokio::test]
 async fn hooks_a_late_word_of_chromes_prompt_leaves_the_next_task_alone() {
-    let [_, waiting] = FirstStep::each();
+    let [.., waiting] = FirstStep::each();
     let kind = RuntimeKind::Pi;
     let bare = Bare::new(Shelf::default());
     bare.i_install_one();
