@@ -38,6 +38,8 @@ use super::parts::EngineParts;
 use super::parts::Observed;
 use super::peers::PeerBook;
 use super::scheduler::Scheduler;
+#[cfg(feature = "test-support")]
+use super::scripts::ScriptedGoogle;
 use super::standing_state::Standing;
 use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
@@ -129,6 +131,19 @@ impl Engine {
                 .collect();
             let stays = |kind| (PartId::agent(kind), FixKind::OtherAgent, FixHandler::TellMe);
             parts.hooks.fixes.extend(RuntimeKind::ALL.map(stays));
+            Ok(parts)
+        })
+    }
+
+    /// [`Self::start_observed`], with a test's own server in Google's place.
+    #[cfg(feature = "test-support")]
+    pub fn start_observed_with_google(
+        config: HostConfig,
+        google: ScriptedGoogle,
+    ) -> Result<(EngineHandle, Observed), StartFailure> {
+        observed(config, |config, store| {
+            let mut parts = EngineParts::without_tools(config, store)?;
+            parts.hooks.google = Some(google);
             Ok(parts)
         })
     }

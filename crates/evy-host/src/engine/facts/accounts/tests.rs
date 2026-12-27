@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::engine::facts::contract::ToolRule;
+use crate::engine::facts::{Derived, Shown, account_step};
 
 /// `config/fixtures/host/google.json`, as far as the facts read it.
 #[derive(Deserialize)]
@@ -42,7 +43,7 @@ pub(crate) static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn rule(tool: &str) -> &'static AccountTool {
-    match &TOOL_FACTS.accounts.tools[tool] {
+    match &TOOL_FACTS.account_tools[tool] {
         ToolRule::Account(rule) => rule,
         other => panic!("{tool} has {other:?}"),
     }
@@ -61,13 +62,13 @@ pub(crate) fn account() -> Account {
 }
 
 pub(crate) fn derived(tool: &str, arguments: &Value) -> Derived {
-    step(tool, rule(tool), arguments, Some(&account()))
+    account_step(tool, rule(tool), arguments, Some(&account()))
 }
 
 /// An argument that Google takes and the rules do not name would only be refused when the model uses it.
 #[test]
 fn every_argument_google_takes_has_a_meaning() {
-    assert_eq!(FX.arguments.len(), TOOL_FACTS.accounts.tools.len());
+    assert_eq!(FX.arguments.len(), TOOL_FACTS.account_tools.len());
     for (tool, arguments) in &FX.arguments {
         let known: Vec<&String> = rule(tool).arguments.keys().collect();
         assert_eq!(known, arguments.iter().collect::<Vec<_>>(), "{tool}");
@@ -95,6 +96,6 @@ fn a_step_is_what_its_arguments_and_googles_answers_say() {
 #[test]
 fn without_an_account_no_step_runs() {
     let tool = "mcp__google_mail__search_threads";
-    let derived = step(tool, rule(tool), &serde_json::json!({}), None);
+    let derived = account_step(tool, rule(tool), &serde_json::json!({}), None);
     assert_eq!(derived.refusal, Some(Denial::NotEnabled));
 }

@@ -298,6 +298,34 @@ async fn hooks_an_email_i_asked_for_goes_out_and_googles_question_about_it_is_an
     }
 }
 
+/// Nobody says which of two calls a question is about, so there is one answer for each.
+#[tokio::test]
+async fn hooks_two_emails_at_once_get_one_answer_each() {
+    let message = "Email Ana the address. Also email Sam the address.";
+    let both = reading(
+        &[
+            ["send", "email to Ana", "Email Ana the address"],
+            ["send", "email to Sam", "email Sam the address"],
+        ],
+        &[],
+    );
+    for (kind, form, always, once) in [FORMS[1], FORMS[4]] {
+        let (fixture, mut host) = host(kind, both.clone()).await;
+        let (chat, hook) = host.streaming(message).await;
+        for (call, to) in [("to-ana", ANA), ("to-sam", "sam@example.com")] {
+            let allow = hook.check(call, &send(to)).await;
+            assert!(allowed(&allow), "{allow}");
+        }
+        for expected in [true, true, false] {
+            let given = fixture.google_asks(kind, form, &choices(always)).await;
+            assert_eq!(given == once, expected, "{given}");
+        }
+        assert!(host.snap().pending_approvals.is_empty());
+        assert!(host.stop(&chat).await.cancelled);
+        host.shutdown().await;
+    }
+}
+
 /// The question has the whole email. Google's own does not reach me after it.
 #[tokio::test]
 async fn hooks_an_email_i_did_not_ask_for_is_shown_to_me_once() {
@@ -339,16 +367,20 @@ async fn hooks_an_email_i_did_not_ask_for_is_shown_to_me_once() {
 /// An answer for longer than this once is mine to give, in my Google account. EVY offers none.
 #[tokio::test]
 async fn hooks_no_answer_that_lasts_is_ever_given() {
-    for (kind, form) in [
-        (RuntimeKind::Pi, Form::Steps),
-        (RuntimeKind::Hermes, Form::Card),
-        (RuntimeKind::Hermes, Form::Filled),
+    let few = [&["Don't allow"][..], &ALWAYS].concat();
+    // Too many for Hermes to offer, so the only list is in the text, and Google's message has one that
+    // is no choice.
+    let many = [&few[..], &["Always allow in this chat"]].concat();
+    for (kind, form, lasting) in [
+        (RuntimeKind::Pi, Form::Steps, &few),
+        (RuntimeKind::Hermes, Form::Card, &few),
+        (RuntimeKind::Hermes, Form::Filled, &few),
+        (RuntimeKind::Hermes, Form::Filled, &many),
     ] {
         let (fixture, mut host) = host(kind, asked_for()).await;
         let (chat, hook) = host.streaming(ASKED).await;
         assert!(allowed(&hook.check("send", &send(ANA)).await));
-        let lasting = [&["Don't allow"][..], &ALWAYS].concat();
-        let asks = fixture.google_asks(kind, form, &lasting);
+        let asks = fixture.google_asks(kind, form, lasting);
         let (answered, ()) = tokio::join!(asks, async {
             let question = host.questions(1).await;
             let offered: Vec<OwnerDecision> = question.choices.iter().map(|c| c.decision).collect();
@@ -405,6 +437,27 @@ async fn hooks_a_question_of_the_model_or_of_another_server_is_not_googles() {
     host.shutdown().await;
 }
 
+/// On Pi a choice does not say whose it is. Without a question of Google's under way it is mine, also
+/// when it has Google's words.
+#[tokio::test]
+async fn hooks_a_choice_of_another_server_is_mine_on_pi() {
+    let kind = RuntimeKind::Pi;
+    let (fixture, mut host) = host(kind, asked_for()).await;
+    let (chat, hook) = host.streaming(ASKED).await;
+    assert!(allowed(&hook.check("send", &send(ANA)).await));
+    let options = ["Allow once (ALLOW_ONCE)", "Don't allow (DENY_ONCE)"].map(str::to_owned);
+    let theirs = select("Choice (required) Pick one", &options);
+    fixture.put(kind, &theirs);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Decline);
+    let given = name_of(&fixture.answer(kind).await, &theirs.1);
+    assert_eq!(given, "Don't allow (DENY_ONCE)");
+    let mine = fixture.google_asks(kind, Form::Steps, &choices(3)).await;
+    assert_eq!(mine, "ALLOW_ONCE");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 /// A step on something Google did not name in this launch does not run, whatever the model says it is.
 #[tokio::test]
 async fn hooks_an_id_counts_once_google_listed_it() {
@@ -417,6 +470,14 @@ async fn hooks_an_id_counts_once_google_listed_it() {
         let (chat, hook) = host.streaming("Delete the email from Ana.").await;
         let trash = json!({"tool": TRASH, "arguments": {"threadId": "t1"}});
         let reply = hook.check("made-up", &trash).await;
+        assert!(denied(&reply, reason("not_listed")), "{reply}");
+        // The start of an answer may look whole.
+        let listing = json!({"tool": SEARCH, "arguments": {}});
+        let allow = hook.check("cut-search", &listing).await;
+        let mut cut = report_body(&allow, &json!(Outcome::Completed), Some(&found(kind)));
+        cut["truncated"] = true.into();
+        assert_eq!(hook.post(&cut).await.unwrap().0, 200);
+        let reply = hook.check("cut", &trash).await;
         assert!(denied(&reply, reason("not_listed")), "{reply}");
         search(&hook, kind).await;
         let reply = hook.check("listed", &trash).await;

@@ -44,6 +44,16 @@ DRAFT, not posted. Target: `pi-mcp-adapter` (npm), GitHub issues, one for each s
 
 **What EVY does.** `runtimes/pi/evy-hook.ts` marks them, and reports the call as failed.
 
+## 6. A server's question does not say which call it is about
+
+**What happens.** A form of a server becomes three dialogs in a row: "Continue", one for each field, and "Submit" (`elicitation-handler.ts`). Each has only a title. The first and the last name the server in it, the ones between do not, and none has the id of the tool call that waits.
+
+**Why it is a problem.** Through pi-acp each becomes a permission request. A client that has already decided about that call has to recognise the three titles, and with two calls to one server at once it can only count them.
+
+**Ask.** Give the three dialogs the call's id and the server's name, or put a form with one field in one dialog.
+
+**What EVY does.** `approval/google.rs` follows the three steps by the titles in `config/contracts/tool-facts.json`, and gives one answer for each call it allowed.
+
 ## Before posting (for the owner)
 
 - [ ] Run it again on the latest release, and look for issues that say the same.

@@ -39,15 +39,6 @@ pub(super) fn answer_native(
     }
 }
 
-/// Refuse once where offered, else answer `cancelled` (which grants nothing either).
-pub(super) fn refusal(request: &PermissionRequest) -> PermissionReply {
-    (request.options.iter())
-        .find(|o| o.kind == PermissionOptionKind::RejectOnce)
-        .map_or(PermissionReply::Cancelled, |o| {
-            PermissionReply::Selected(o.id.clone())
-        })
-}
-
 /// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `call`:
 /// the checked tool, arguments and path, replacing the text EVY read.
 fn edit_asked_about(call: &Detail, tool: &str, arguments: &Value, diff: &NativeDiff) -> bool {
@@ -117,7 +108,7 @@ impl Core {
                 deadline,
                 asks: Asks::Native {
                     allow,
-                    refusal: refusal(&request),
+                    refusal: request.refusal(),
                     key: request.key,
                 },
             });

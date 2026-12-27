@@ -8,7 +8,6 @@ use anyhow::{Result, ensure};
 use evy_contracts::runtime_names::mcp_tool_name;
 use serde::Deserialize;
 
-use super::ToolRule;
 use crate::config::google::GOOGLE;
 use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 
@@ -59,8 +58,6 @@ pub(crate) struct AccountRules {
     pub attendee: Vec<String>,
     /// By a tool's nature: the words that say what kind of thing it touches, and not which one.
     pub kinds: BTreeMap<String, BTreeSet<String>>,
-    /// By name, the same in every runtime.
-    pub tools: BTreeMap<String, ToolRule>,
 }
 
 /// One tool of an account.
@@ -256,16 +253,17 @@ pub(crate) fn google_server(tool: &str) -> Option<&'static str> {
 }
 
 impl AccountRules {
-    pub(super) fn validate(&self, people: &PeopleWords) -> Result<()> {
+    pub(super) fn validate(
+        &self,
+        tools: &BTreeMap<&String, &AccountTool>,
+        people: &PeopleWords,
+    ) -> Result<()> {
         ensure!(
-            self.tools.keys().eq(SERVERS.keys()),
-            "accounts.tools must name exactly the tools of config/google.json"
+            tools.keys().copied().eq(SERVERS.keys()),
+            "account_tools must name exactly the tools of config/google.json"
         );
         let verbs = &PERMISSIONS.intent.operations;
-        for (name, rule) in &self.tools {
-            let ToolRule::Account(tool) = rule else {
-                anyhow::bail!("{name} has no rule of an account");
-            };
+        for (name, tool) in tools {
             let nature = &tool.nature;
             ensure!(
                 PERMISSIONS.resources.contains_key(nature)

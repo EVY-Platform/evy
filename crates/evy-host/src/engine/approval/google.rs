@@ -2,16 +2,10 @@
 //! once? EVY decided on the call already, so it says yes for a call that it allowed, once, and no to
 //! every other question of these servers.
 //!
-//! Neither runtime says which call a question is about. When two of a server's calls run, a question
-//! takes the first that has had none. That can take the one for the other, and still no step runs that
-//! EVY did not allow: only calls it allowed reach Google, Google ties an answer to the arguments of the
-//! call it asked about, and there are never more answers than calls.
-//!
 //! How each runtime words the question is in `config/contracts/tool-facts.json`.
 
 use evy_contracts::fill;
 
-use super::native::refusal;
 use crate::acp::{PermissionReply, PermissionRequest};
 use crate::engine::Core;
 use crate::engine::facts::contract::{Choice, TOOL_FACTS, google_server, google_servers};
@@ -74,6 +68,9 @@ fn offered(request: &PermissionRequest, choice: &Choice) -> Option<PermissionRep
 
 /// The value of `choice`, when `request` wants it written and names it. Google's own message comes before
 /// the choices and may hold anything, so only the last list counts.
+///
+/// WORKAROUND(docs/upstream/hermes-mcp-questions.md): Hermes offers at most four choices, and names more
+/// than that only in the text.
 fn written(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply> {
     let words = &TOOL_FACTS.server_questions.at_once;
     let question = (request.raw_input.as_ref()?)[&words.question].as_str()?;
@@ -90,7 +87,7 @@ fn known(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply
 
 fn named(request: &PermissionRequest, name: &str) -> PermissionReply {
     (request.options.iter().find(|option| option.name == name)).map_or_else(
-        || refusal(request),
+        || request.refusal(),
         |o| PermissionReply::Selected(o.id.clone()),
     )
 }
@@ -101,23 +98,25 @@ impl Core {
         let words = &TOOL_FACTS.server_questions;
         let steps = &words.in_steps;
         let once = known(request, &words.allow_once);
-        let refused = || known(request, &words.refuse).unwrap_or_else(|| refusal(request));
+        let refused = || known(request, &words.refuse).unwrap_or_else(|| request.refusal());
         let answer = match Heard::of(request)? {
             Heard::Opens(server) => {
                 let ours = self.asked_about(Some(server), CallState::Running, CallState::Opened);
                 named(request, if ours { &steps.go_on } else { &steps.decline })
             }
+            // It names no server: without a question of Google's under way it is another's.
             Heard::Field => {
                 let (opened, chosen) = (CallState::Opened, CallState::Chosen);
-                match once {
-                    Some(once) if self.asked_about(None, opened, chosen) => once,
-                    Some(_) => refused(),
-                    // Whatever else is asked there, EVY cannot answer it.
-                    None => {
-                        let ours = self.asked_about(None, opened, CallState::Questioned)
-                            || self.asked_about(None, chosen, CallState::Questioned);
-                        return ours.then_some(Google::Unknown);
+                if let Some(once) = once {
+                    if !self.asked_about(None, opened, chosen) {
+                        return None;
                     }
+                    once
+                } else {
+                    // Whatever else is asked there, EVY cannot answer it.
+                    let ours = self.asked_about(None, opened, CallState::Questioned)
+                        || self.asked_about(None, chosen, CallState::Questioned);
+                    return ours.then_some(Google::Unknown);
                 }
             }
             Heard::Review { server, once } => {
@@ -147,6 +146,12 @@ impl Core {
 
     /// Whether a call that EVY allowed in this turn, of `server` if that is known, runs and is at `from`.
     /// It is then at `to`.
+    ///
+    /// WORKAROUND(docs/upstream/hermes-mcp-questions.md): neither runtime says which call a question is
+    /// about (for Pi, see docs/upstream/pi-mcp-adapter.md). When two of a server's calls run, a question
+    /// takes the first that has had none. That can take the one for the other, and still no step runs that
+    /// EVY did not allow: only calls it allowed reach Google, Google ties an answer to the arguments of
+    /// the call it asked about, and there are never more answers than calls.
     fn asked_about(&mut self, server: Option<&str>, from: CallState, to: CallState) -> bool {
         let found = self.turn_calls().find(|(_, state, _, detail)| {
             let of = google_server(&detail.tool);

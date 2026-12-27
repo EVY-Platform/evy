@@ -188,6 +188,15 @@ impl PermissionRequest {
         matches!(self.asks, Asks::Answer { .. }) && !self.options.iter().any(|o| allows(o.kind))
     }
 
+    /// Refuse once where offered, else answer `cancelled` (which grants nothing either).
+    pub fn refusal(&self) -> PermissionReply {
+        (self.options.iter())
+            .find(|option| option.kind == PermissionOptionKind::RejectOnce)
+            .map_or(PermissionReply::Cancelled, |option| {
+                PermissionReply::Selected(option.id.clone())
+            })
+    }
+
     /// The answer `reply` gives, or `None` when the request does not take it.
     fn answer(&self, reply: &PermissionReply) -> Option<Value> {
         let chosen = |id: &String| self.options.iter().find(|option| option.id == *id);

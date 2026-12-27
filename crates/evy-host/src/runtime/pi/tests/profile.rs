@@ -92,7 +92,7 @@ fn googles_servers_enter_and_leave_the_profile_with_the_account() {
     a.write_google(true).unwrap();
     let with = tree(&a, mcp);
     let servers = with["mcpServers"].as_object().unwrap();
-    let google = profiles::google::pi_servers(&ToolEndpoint::unissued());
+    let google = profiles::pi_google(&ToolEndpoint::unissued());
     assert_eq!(
         servers.len(),
         before["mcpServers"].as_object().unwrap().len() + google.len()

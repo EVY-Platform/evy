@@ -3,7 +3,7 @@ use super::*;
 const QUESTION: &str = "Send it?";
 
 /// Hermes' form with `answer` as its one field.
-fn form(answer: Value) -> Value {
+fn form(answer: &Value) -> Value {
     json!({
         "sessionId": FX.permission.session,
         "mode": "form",
@@ -17,7 +17,7 @@ fn form(answer: Value) -> Value {
 }
 
 fn one_of(choices: &[&str]) -> Value {
-    form(json!({"type": "string", "enum": choices}))
+    form(&json!({"type": "string", "enum": choices}))
 }
 
 /// What `reply` to `form` writes to the agent, or why it was not taken.
@@ -63,7 +63,7 @@ fn a_form_is_answered_with_the_text_of_the_choice() {
         answer_to(&choices, chosen("choice-1")),
         accepted(json!("No"))
     );
-    let several = form(json!({"type": "array", "items": {"enum": ["Yes", "No"]}}));
+    let several = form(&json!({"type": "array", "items": {"enum": ["Yes", "No"]}}));
     assert_eq!(
         answer_to(&several, chosen("choice-0")),
         accepted(json!(["Yes"]))
@@ -82,7 +82,7 @@ fn a_form_is_answered_with_the_text_of_the_choice() {
 #[test]
 fn only_a_form_without_choices_takes_text() {
     let text = || PermissionReply::Text("ALLOW_ONCE".to_owned());
-    let open = form(json!({"type": "string"}));
+    let open = form(&json!({"type": "string"}));
     assert_eq!(
         answer_to(&open, text()),
         Ok(json!({"action": "accept", "content": {"answer": "ALLOW_ONCE"}}))
@@ -109,7 +109,7 @@ fn a_form_that_cannot_be_shown_whole_is_cancelled_at_once() {
     elsewhere["mode"] = json!("url");
     let mut silent = one_of(&["Yes"]);
     silent["message"] = Value::Null;
-    let nameless = form(json!({"type": "string", "enum": ["Yes", " "]}));
+    let nameless = form(&json!({"type": "string", "enum": ["Yes", " "]}));
 
     let p = &FX.permission;
     for params in [two_fields, elsewhere, silent, nameless] {

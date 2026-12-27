@@ -42,6 +42,8 @@ pub(crate) struct ToolFacts {
     pub browser: BrowserRules,
     pub notes: NotesRules,
     pub accounts: AccountRules,
+    /// The tools of Google's servers by name, the same in every runtime.
+    pub account_tools: BTreeMap<String, ToolRule>,
     pub people: PeopleWords,
     pub native_questions: NativeQuestions,
     pub server_questions: ServerQuestions,
@@ -183,7 +185,7 @@ impl ToolFacts {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
             .or_else(|| self.notes.tools.get(tool))
-            .or_else(|| self.accounts.tools.get(tool))
+            .or_else(|| self.account_tools.get(tool))
     }
 
     /// Every nature the facts give a call is one the decision table rules on, and each page
@@ -235,7 +237,14 @@ impl ToolFacts {
             self.notes.tools.len() == NOTES.tools.len(),
             "notes.tools must name exactly the tools of the Notes app"
         );
-        self.accounts.validate(&self.people)?;
+        let mut account_tools = BTreeMap::new();
+        for (name, rule) in &self.account_tools {
+            let ToolRule::Account(tool) = rule else {
+                bail!("{name} has no rule of an account");
+            };
+            account_tools.insert(name, &**tool);
+        }
+        self.accounts.validate(&account_tools, &self.people)?;
         for runtime in RuntimeKind::ALL {
             ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
         }
@@ -283,7 +292,7 @@ mod tests {
         }
         let send = "mcp__google_mail__send_message";
         let account = |change: &dyn Fn(&mut Value)| {
-            with(&|facts| change(&mut facts["accounts"]["tools"])).is_err()
+            with(&|facts| change(&mut facts["account_tools"])).is_err()
         };
         assert!(account(&|tools| {
             tools.as_object_mut().unwrap().remove(send);

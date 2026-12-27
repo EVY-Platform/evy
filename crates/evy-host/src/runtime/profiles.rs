@@ -14,6 +14,7 @@
 //! is what a new one names). `profile_files.rs` applies the rules.
 
 pub(crate) mod google;
+mod pi_mcp;
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -24,6 +25,8 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
+use self::pi_mcp::PiMcp;
+pub(crate) use self::pi_mcp::pi_server_name;
 use crate::config::claude::CLAUDE;
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
@@ -88,28 +91,6 @@ struct Templates {
     pi_budget: PiBudget,
     hermes: Value,
     hermes_provider: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PiMcp {
-    /// How `pi-mcp-adapter` works for every server.
-    settings: Map<String, Value>,
-    /// What each server's entry has besides where the server is.
-    server: Map<String, Value>,
-    /// What the browser's has besides that.
-    browser: Map<String, Value>,
-}
-
-impl PiMcp {
-    /// The entry of a server. The model sees only `tools`, when there are any.
-    fn server(&self, tools: &[String]) -> Value {
-        let mut server = Value::Object(self.server.clone());
-        if !tools.is_empty() {
-            server["includeTools"] = json!(tools);
-        }
-        server
-    }
 }
 
 static TEMPLATES: LazyLock<Templates> =
@@ -534,15 +515,6 @@ pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     settings
 }
 
-/// What the server `name` is called in Pi's profile, so that Pi names its tools as every runtime does
-/// ([`mcp_tool_name`](evy_contracts::runtime_names::mcp_tool_name)).
-///
-/// WORKAROUND(docs/upstream/pi-mcp-adapter.md): the adapter keeps a `-` of the server's name, and puts
-/// one `_` between that name and the tool's.
-pub(crate) fn pi_server_name(name: &str) -> String {
-    format!("{}_", name.replace('-', "_"))
-}
-
 /// The servers of `mcp`, the settings of `pi-mcp-adapter`, whose tools the model sees, as its
 /// `MCP_DIRECT_TOOLS` names them. The variable says no more than the settings do, but with it a
 /// session waits for these tools before its first turn.
@@ -590,7 +562,7 @@ pub(crate) fn render_pi(
         .into_iter()
         .collect();
     if launch.google {
-        servers.extend(tools.map_or_default(google::pi_servers));
+        servers.extend(tools.map_or_default(pi_google));
     }
     if let Some(browser) = launch.browser.server() {
         let mut server = t.pi_mcp.server(&browser.tools);
@@ -700,6 +672,11 @@ pub(crate) fn render_hermes(
         });
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+/// Google's servers in Pi's profile.
+pub(crate) fn pi_google(tools: &ToolEndpoint) -> Map<String, Value> {
+    google::pi_servers(tools, &TEMPLATES.pi_mcp)
 }
 
 /// Google's part of Hermes' `config.yaml`, or that it has none.

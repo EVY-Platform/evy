@@ -10,9 +10,8 @@ use serde_json::Value;
 
 use super::contract::{AccountTool, Argument, IdOf, Line, TOOL_FACTS, Tells};
 use super::listed::{Account, Event, Item, Person, Series};
-use super::{Derived, Shown, local, unresolved};
 use crate::engine::policy::table::{Audience, EffectKind};
-use crate::engine::policy::{Destination, Place, Route};
+use crate::engine::policy::{Destination, Facts, Place};
 
 /// A step in the account, as a question shows it and as my request is compared with it.
 #[derive(Clone, PartialEq, Eq)]
@@ -109,23 +108,16 @@ pub(crate) fn calendar<'a>(
     other_calendar(account, named)
 }
 
+/// The facts and the step of a call, or why EVY refuses it. `private` is what they are for a step that
+/// stays with the owner.
 pub(super) fn step(
     tool: &str,
     rule: &'static AccountTool,
     arguments: &Value,
-    account: Option<&Account>,
-) -> Derived {
-    let refused = |why| Derived {
-        refusal: Some(why),
-        ..unresolved(Route::Account, Shown::Unknown)
-    };
-    let Some(account) = account else {
-        return refused(Denial::NotEnabled);
-    };
-    match Reading::of(rule, account, arguments) {
-        Ok(reading) => reading.derived(tool),
-        Err(why) => refused(why),
-    }
+    account: &Account,
+    private: Facts,
+) -> Result<(Facts, Step), Denial> {
+    Ok(Reading::of(rule, account, arguments)?.derived(tool, private))
 }
 
 /// What the arguments of a call say, as far as they are read.
@@ -264,9 +256,8 @@ impl<'a> Reading<'a> {
         Ok(())
     }
 
-    fn derived(self, tool: &str) -> Derived {
+    fn derived(self, tool: &str, mut facts: Facts) -> (Facts, Step) {
         let account = self.account;
-        let mut facts = local(&self.rule.nature, Route::Account, None, self.rule.effect);
         facts.account = Some(account.holder.clone());
         if !self.people.is_empty() {
             let who: Vec<&str> = self.people.iter().map(|p| p.address.as_str()).collect();
@@ -297,7 +288,7 @@ impl<'a> Reading<'a> {
             whole_series,
             answer: self.answer,
         };
-        Derived::of(facts, Shown::Account(Box::new(step)))
+        (facts, step)
     }
 }
 

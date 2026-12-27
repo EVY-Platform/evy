@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use self::accounts::Step;
-use self::contract::{BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
+use self::contract::{AccountTool, BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
 use self::listed::Account;
 use super::intent::PageQuestion;
 use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
@@ -166,8 +166,27 @@ pub(crate) fn derive(
             page_facts(*effect, target, subjects)
         }
         Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
-        Some(ToolRule::Account(rule)) => accounts::step(tool, rule, arguments, account),
+        Some(ToolRule::Account(rule)) => account_step(tool, rule, arguments, account),
         None => unresolved(Route::Api, Shown::Tool),
+    }
+}
+
+/// A step in my Google account, which `account` has.
+pub(crate) fn account_step(
+    tool: &str,
+    rule: &'static AccountTool,
+    arguments: &Value,
+    account: Option<&Account>,
+) -> Derived {
+    let private = local(&rule.nature, Route::Account, None, rule.effect);
+    let read = (account.ok_or(Denial::NotEnabled))
+        .and_then(|account| accounts::step(tool, rule, arguments, account, private));
+    match read {
+        Ok((facts, step)) => Derived::of(facts, Shown::Account(Box::new(step))),
+        Err(why) => Derived {
+            refusal: Some(why),
+            ..unresolved(Route::Account, Shown::Unknown)
+        },
     }
 }
 

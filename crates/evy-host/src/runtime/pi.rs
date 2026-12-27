@@ -556,7 +556,7 @@ impl RuntimeAdapter for PiAdapter {
         }
         let rules = (profiles::PROFILE_RULES.pi.mcp).of_entries(&profiles::google::PI_NAMES);
         let servers = if connected {
-            profiles::google::pi_servers(&ToolEndpoint::unissued())
+            profiles::pi_google(&ToolEndpoint::unissued())
         } else {
             Map::new()
         };
