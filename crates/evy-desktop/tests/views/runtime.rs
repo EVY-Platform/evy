@@ -501,18 +501,25 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
 #[gpui::test]
 fn i_can_read_all_of_why_a_switch_failed(cx: &mut TestAppContext) {
     let (_app, cx, fx) = open_app(cx, ready_snapshot());
-    let error = "it needs Git, which does not run on this computer. ".repeat(4) + "Install it";
-    fx.set_snapshot(|s| {
-        s.switch = Some(SwitchStatus {
-            from: RuntimeKind::Pi,
-            to: RuntimeKind::Hermes,
-            keeps_choice: false,
-            step: SwitchStep::Prepare,
-            started_at_ms: 0,
-            error: Some(error.clone()),
+    let fail = |cx: &mut VisualTestContext, then: &str| {
+        let error = "it needs Git, which does not run on this computer. ".repeat(4) + then;
+        let all = format!("Couldn't switch to Hermes: {error}. Still on Pi");
+        fx.set_snapshot(|s| {
+            s.switch = Some(SwitchStatus {
+                from: RuntimeKind::Pi,
+                to: RuntimeKind::Hermes,
+                keeps_choice: false,
+                step: SwitchStep::Prepare,
+                started_at_ms: 0,
+                error: Some(error),
+            });
         });
-    });
-    cx.run_until_parked();
-    let all = format!("Couldn't switch to Hermes: {error}. Still on Pi");
+        cx.run_until_parked();
+        all
+    };
+    let all = fail(cx, "Install it");
     assert_eq!(hint(cx, "status-line", "status-hint"), Some(all));
+    // It follows the line while the pointer rests there.
+    let all = fail(cx, "Update it");
+    assert_eq!(label(cx, "status-hint"), Some(all));
 }
