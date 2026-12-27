@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use evy_contracts::parts::{FixKind, PartId};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind};
 #[cfg(feature = "test-support")]
 use tokio::sync::oneshot;
 use tokio::sync::{mpsc, watch};
 
+use super::browser_state::browser_need;
 use super::checks::{HostChecks, NoChecks, PartChecks};
 use super::clock::Clock;
 use super::fixes_state::{FixHandler, Need};
@@ -30,6 +31,7 @@ use crate::deps::manager::ToolManager;
 use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
+use crate::runtime::browser::OwnersBrowsers;
 #[cfg(feature = "test-support")]
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::hermes::HermesAdapter;
@@ -206,6 +208,10 @@ impl EngineParts {
         let local = clients(&config.settings);
         let mut parts = Self::with_local_model(adapters, Arc::new(model), sync, local);
         parts.clients = Some(clients);
+        if config.browser == BrowserTarget::Owners {
+            let browsers = OwnersBrowsers::new(config, owner)?;
+            parts.hooks.needs.push(browser_need(browsers));
+        }
         parts.checks = Arc::new(HostChecks::new(&config.settings));
         Ok(parts)
     }
@@ -341,5 +347,30 @@ impl HookWatch {
 impl std::fmt::Debug for HookWatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HookWatch").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::browser_state::BROWSER;
+    use crate::runtime::browser::idle_target;
+
+    /// Only where the owner's own browsers are meant does EVY look for one, or install it.
+    #[test]
+    fn the_browsers_of_the_owner_are_looked_for_only_when_they_are_meant() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = HostEnvironment::from_vars([("HOME".into(), home.path().into())]);
+        for (target, expected) in [
+            (BrowserTarget::Owners, &[BROWSER][..]),
+            (idle_target(home.path()), &[]),
+        ] {
+            let config = HostConfig::new("browsers", home.path(), target);
+            let settings = &config.settings.engine().store;
+            let store = Arc::new(Store::open(&config.layout().db(), settings).unwrap());
+            let parts = EngineParts::for_owner(&config, &store, &owner).unwrap();
+            let needs: Vec<&str> = (parts.hooks.needs.iter()).map(|need| &*need.tool).collect();
+            assert_eq!(needs, *expected);
+        }
     }
 }

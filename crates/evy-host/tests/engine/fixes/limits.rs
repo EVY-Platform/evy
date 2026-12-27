@@ -2,9 +2,13 @@
 
 use evy_contracts::installs::{ToolActivity, ToolView};
 use evy_host::deps::fake::FakeTool;
+use evy_host::engine::ToolNeed;
+use tokio::sync::Notify;
 
-use super::asked::{Chrome, needs_chrome};
+use super::asked::{Chrome, needs_chrome, paused_for_the_fix};
 use super::*;
+use crate::parts::limit;
+use crate::settings::limited;
 use crate::tools::{Computer, NEW};
 
 /// How long a fix of these tests may say nothing.
@@ -190,4 +194,51 @@ async fn an_update_of_evys_own_waits_for_a_question_of_the_last_run() {
     host.press(&question, "skip");
     host.updated("node").await;
     host.shutdown().await;
+}
+
+/// What a tool needs, whose check never ends.
+#[derive(Debug)]
+struct Hangs {
+    /// Notified as a check begins.
+    begins: Arc<Notify>,
+}
+
+#[async_trait]
+impl ToolNeed for Hangs {
+    fn missing(&self) -> Option<String> {
+        Some("Chrome is not installed".to_owned())
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        self.begins.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_check_of_what_a_tool_needs_that_never_ends_is_a_failed_one() {
+    let mut bench = Bench::new(&[]);
+    let begins = Arc::new(Notify::new());
+    let mut need = needs_chrome(&bench, &Arc::default());
+    need.need = Arc::new(Hangs {
+        begins: begins.clone(),
+    });
+    let mut opts = limited(PI, bench.opts());
+    opts.hooks.needs = vec![need];
+    bench.fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = bench.ready_with(opts).await;
+    let chat = paused_for_the_fix(&mut host).await;
+    // Pi has started again for the task, and its own check has ended.
+    host.wait_snap("Pi works", |s| {
+        s.blocked.is_none() && s.runtime.agent.is_some()
+    })
+    .await;
+    bench.run().await.succeeds();
+    timeout(TIMING.timeout(), begins.notified()).await.unwrap();
+    host.clock.advance(limit(PI));
+    let told = host.offers(&["try_again"]).await;
+    let late = failed(&REPAIR_TEXT.reasons.late);
+    assert_eq!(record(&told), [line(FixKind::Install, &late)]);
+    assert_eq!(host.finish(&chat).await.error.as_ref(), Some(&told.text));
+    bench.end(host).await;
 }

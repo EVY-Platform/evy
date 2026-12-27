@@ -9,12 +9,16 @@ use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::model_failure::{ModelFailure, ModelQuestion};
 use evy_contracts::parts::{REPAIR_TEXT, SubCheck};
+use evy_contracts::runtime_names::RuntimeKind;
 
 use super::intent::Failure;
 use super::intent::contract::INTENT;
 use super::intent::ollama::OllamaExtractor;
 use crate::config::Settings;
+use crate::deps;
+use crate::deps::provider::Resolved;
 use crate::model::check::{ModelChecks, ModelTarget, no_answer};
+use crate::runtime::browser::{server_programs, server_tool};
 
 /// What a check is asked of: the part as it is there now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,8 +32,35 @@ pub enum Checked {
     EvysModel(ModelTarget),
     /// One only an agent uses.
     Model(ModelTarget),
-    /// Where the programs of an agent were found.
-    Agent { programs: Vec<PathBuf> },
+    /// Where the programs of an agent were found, and those only its browser tools need. None of these
+    /// without their server.
+    Agent {
+        programs: Vec<PathBuf>,
+        browser: Vec<PathBuf>,
+    },
+}
+
+impl Checked {
+    /// The agent `kind`, which runs from `programs`.
+    pub(super) fn agent(kind: RuntimeKind, programs: Vec<Resolved>) -> Checked {
+        let registry = deps::registry().ok();
+        let agents = (registry.and_then(|it| it.agent_tools(kind).ok())).unwrap_or_default();
+        let browsers = server_programs();
+        let (mut browser, programs): (Vec<Resolved>, _) =
+            programs.into_iter().partition(|program| {
+                let tool = program.tool.as_str();
+                browsers.contains(&tool) && !agents.contains(&tool)
+            });
+        if browser.iter().all(|program| program.tool != server_tool()) {
+            // The launch says why there are no browser tools.
+            browser.clear();
+        }
+        let paths = |of: Vec<Resolved>| of.into_iter().map(|its| its.program).collect();
+        Checked::Agent {
+            programs: paths(programs),
+            browser: paths(browser),
+        }
+    }
 }
 
 /// Why a part does not work.
@@ -124,11 +155,26 @@ async fn there(programs: impl IntoIterator<Item = &PathBuf>) -> Result<(), Check
     Ok(())
 }
 
+/// The browser tools of an agent, which run from `programs`. `None`: it has none.
+async fn browser_support(programs: &[PathBuf]) -> Option<SubCheck> {
+    let label = deps::registry().ok()?.label(server_tool()).ok()?;
+    (!programs.is_empty()).then_some(SubCheck {
+        name: label.to_owned(),
+        failure: there(programs).await.err().map(|fault| fault.reason()),
+    })
+}
+
 #[async_trait]
 impl PartChecks for HostChecks {
     async fn look(&self, of: &Checked) -> Result<Vec<SubCheck>, CheckFault> {
         match of {
-            Checked::Server { .. } | Checked::Agent { .. } => self.check(of).await?,
+            Checked::Server { .. } => self.check(of).await?,
+            Checked::Agent { browser, .. } => {
+                self.check(of).await?;
+                if let Some(row) = browser_support(browser).await {
+                    return Ok(vec![row]);
+                }
+            }
             Checked::EvysModel(target) | Checked::Model(target) => {
                 self.model.listed(target).await?;
             }
@@ -147,7 +193,7 @@ impl PartChecks for HostChecks {
                 self.reads(target).await?;
             }
             Checked::Model(target) => self.model.answers(target).await?,
-            Checked::Agent { programs } => there(programs).await?,
+            Checked::Agent { programs, .. } => there(programs).await?,
         }
         Ok(())
     }
@@ -359,6 +405,36 @@ mod tests {
         assert!(took > limit, "{took:?}");
     }
 
+    /// Pi runs from Node.js itself, and Hermes only for its browser tools.
+    #[test]
+    fn what_only_the_browser_tools_need_is_not_what_the_agent_runs_from() {
+        let found = |tool: &str| Resolved {
+            tool: tool.to_owned(),
+            program: tool.into(),
+            version: None,
+            source: evy_contracts::installs::Source::Found,
+        };
+        for (kind, node_is_its_own) in [(RuntimeKind::Pi, true), (RuntimeKind::Hermes, false)] {
+            let programs = ["node", server_tool()].map(found);
+            let [node, server] = programs.clone().map(|its| its.program);
+            let expected = if node_is_its_own {
+                (vec![node], vec![server])
+            } else {
+                (vec![], vec![node, server])
+            };
+            let Checked::Agent { programs, browser } = Checked::agent(kind, programs.into()) else {
+                panic!("an agent");
+            };
+            assert_eq!((programs, browser), expected, "{kind}");
+        }
+        // Without the server, nothing here is about the browser tools.
+        let node = vec![found("node")];
+        let Checked::Agent { browser, .. } = Checked::agent(RuntimeKind::Hermes, node) else {
+            panic!("an agent");
+        };
+        assert_eq!(browser, Vec::<PathBuf>::new());
+    }
+
     #[tokio::test]
     async fn a_program_that_is_gone_fails_its_part_and_a_look_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
@@ -367,12 +443,27 @@ mod tests {
         let checks = HostChecks::new(&Settings::defaults());
         let agent = |programs: &[&PathBuf]| Checked::Agent {
             programs: programs.iter().map(|program| (*program).clone()).collect(),
+            browser: Vec::new(),
         };
         assert_eq!(checks.look(&agent(&[&one])).await, Ok(Vec::new()));
         let gone = checks.look(&agent(&[&one, &two])).await.unwrap_err();
         assert_eq!(gone, CheckFault::Gone(two.clone()));
         assert!(gone.reason().contains(&two.display().to_string()));
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+        // What only its browser tools need fails no agent.
+        let mut failures = Vec::new();
+        for browser in [&one, &two] {
+            let of = Checked::Agent {
+                programs: vec![one.clone()],
+                browser: vec![browser.clone()],
+            };
+            assert_eq!(checks.check(&of).await, Ok(()));
+            let mut rows = checks.look(&of).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            failures.push(rows.remove(0).failure);
+        }
+        assert_eq!(failures, [None, Some(gone.reason())]);
 
         // The server of a program that is gone is not asked.
         let server = Checked::Server {

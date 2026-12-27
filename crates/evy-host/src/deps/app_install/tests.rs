@@ -1,6 +1,7 @@
 //! The app install with a machine that records what it is asked and moves files instead of
 //! downloading, attaching, checking or copying anything.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -164,15 +165,12 @@ impl Fake {
     }
 
     async fn install(&self) -> Result<()> {
-        install(
-            self,
-            &self.installs(),
-            macos_app(),
-            "Chrome",
-            &self.destination(),
-            &ProgressSink::discard(),
-        )
-        .await
+        self.install_telling(&ProgressSink::discard()).await
+    }
+
+    async fn install_telling(&self, progress: &ProgressSink) -> Result<()> {
+        let (folder, destination) = (self.installs(), self.destination());
+        install(self, &folder, macos_app(), "Chrome", &destination, progress).await
     }
 
     fn writable(&self, writable: bool) {
@@ -205,8 +203,9 @@ impl Fake {
 
 #[async_trait]
 impl Machine for Fake {
-    async fn download(&self, _name: &str, url: &str, file: &Path) -> Result<()> {
+    async fn download(&self, _name: &str, url: &str, file: &Path, told: &Told<'_>) -> Result<()> {
         assert_eq!(url, macos_app().url);
+        told(40);
         self.ask("download").await?;
         std::fs::write(file, "image")?;
         Ok(())
@@ -253,8 +252,15 @@ impl Machine for Fake {
 #[tokio::test]
 async fn an_app_is_checked_copied_and_published() {
     let fake = Fake::new();
-    fake.install().await.unwrap();
+    let (progress, mut told) = ProgressSink::channel();
+    fake.install_telling(&progress).await.unwrap();
     assert_eq!(fake.asked(), ORDER);
+    let steps = &macos_app().progress;
+    let part = fill(&steps.download_part, &[("percent", "40")]);
+    for step in [&steps.download, &part, &steps.check, &steps.copy] {
+        assert_eq!(told.try_recv().as_ref(), Ok(step));
+    }
+    assert!(told.is_empty());
     assert!(fake.app_file(&fake.destination()).is_file());
     fake.assert_nothing_left();
 }
@@ -412,17 +418,23 @@ async fn a_download_over_its_limit_fails() {
         transport: Transport::Plain,
         ..installer(dir.path(), settings)
     };
+    // However long it takes, while something arrives.
+    settings.step_timeout = Duration::ZERO;
     let whole = local(settings);
-    whole.download("Chrome", &url, &file).await.unwrap();
+    let last = AtomicU64::new(0);
+    let told = |percent| last.store(percent, Ordering::SeqCst);
+    (whole.download("Chrome", &url, &file, &told).await).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), image);
+    assert_eq!(last.into_inner(), 100);
 
     settings.max_app_bytes -= 1;
     let smaller = local(settings);
-    let error = smaller.download("Chrome", &url, &file).await.unwrap_err();
+    let ignore = |_| ();
+    let error = (smaller.download("Chrome", &url, &file, &ignore).await).unwrap_err();
     assert!(error.to_string().contains(&FX.too_large), "{error:#}");
 
     let real = installer(dir.path(), settings);
-    let error = real.download("Chrome", &url, &file).await.unwrap_err();
+    let error = (real.download("Chrome", &url, &file, &ignore).await).unwrap_err();
     assert!(
         format!("{error:#}").contains("URL scheme is not allowed"),
         "{error:#}"

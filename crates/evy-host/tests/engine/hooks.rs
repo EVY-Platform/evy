@@ -9,6 +9,9 @@ use evy_host::runtime::fake::FakeOpen;
 use super::waiting::message;
 use super::*;
 
+#[path = "hooks/browser.rs"]
+mod browser;
+
 /// The text the runtime is stopped with, once its stop ended in `stop`.
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
     let stops = &APPROVAL_TEXT["runtime_stops"];
@@ -500,24 +503,26 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     }
 }
 
-/// The browser's first-time step, its server's texts for "cannot reach the browser" and how a
-/// runtime's hook carries a browser step's failure (Hermes inside its envelope).
+/// What the browser needs of the owner, its server's text that says so and how a runtime's hook carries a
+/// browser step's failure (Hermes inside its envelope).
 struct FirstStep {
     text: String,
     marker: String,
 }
 
 impl FirstStep {
-    /// The step of the browser tried first, as the fake launch has it.
-    fn preferred() -> FirstStep {
+    /// The step before the server can attach at all, and the one each time it does, of the browser
+    /// tried first, as the fake launch has it.
+    fn each() -> [FirstStep; 2] {
         let browser: Value =
             serde_json::from_str(include_str!("../../../../config/runtimes/browser.json")).unwrap();
         let entry = &browser["browsers"][browser["preference"][0].as_str().unwrap()];
         let server = &browser["servers"][entry["server"].as_str().unwrap()];
-        FirstStep {
-            text: entry["first_step"].as_str().unwrap().to_owned(),
-            marker: server["unreachable"][0].as_str().unwrap().to_owned(),
-        }
+        [("first_step", "unreachable"), ("waiting_step", "waiting")].map(|(step, texts)| {
+            let marker = server[texts][0].as_str().unwrap().to_owned();
+            let text = entry[step].as_str().unwrap().to_owned();
+            FirstStep { text, marker }
+        })
     }
 
     fn result(kind: RuntimeKind, outcome: Outcome, text: &str) -> String {
@@ -559,7 +564,12 @@ impl FirstStep {
 /// A step that completed, or failed for another reason, shows nothing.
 #[tokio::test]
 async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_once() {
-    let step = FirstStep::preferred();
+    for step in FirstStep::each() {
+        shown_once_in_a_turn(&step).await;
+    }
+}
+
+async fn shown_once_in_a_turn(step: &FirstStep) {
     let (completed, failed) = (Outcome::Completed, Outcome::Failed);
     let unreachable = format!("Error: {}. Is it running?", step.marker);
     let other = &FX.prompts.greeting;

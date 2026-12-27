@@ -14,6 +14,8 @@ mod admission;
 mod agent_fixes;
 mod approval;
 pub(crate) mod audit;
+mod browser_state;
+mod browser_tools;
 mod check_session;
 mod checks;
 mod classifier;
@@ -220,6 +222,10 @@ enum TaskMsg {
         result: step_checker_state::Started,
     },
     Classified(approval::Classified),
+    /// Whether there is a browser by now: `None` when the look did not end within `tools.observe_wait`.
+    BrowserLooked {
+        there: Option<bool>,
+    },
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
     /// end within `tools.observe_wait`.
     Observed {
@@ -313,6 +319,7 @@ pub(crate) struct Core {
     model_rx: Option<watch::Receiver<crate::api::model::ModelStatus>>,
     /// What the fixes of the model go by.
     model_failure: model_fixes::Failure,
+    browser: browser_state::BrowserState,
 
     events: mpsc::UnboundedSender<Event>,
     snapshot_tx: watch::Sender<HostSnapshot>,
@@ -640,6 +647,7 @@ impl Core {
             } => self.on_page_subject(&site, number, result),
             TaskMsg::ClassifierStarted { result } => self.on_checker_started(result),
             TaskMsg::Classified(answer) => self.on_classified(answer),
+            TaskMsg::BrowserLooked { there } => self.on_browser_looked(there),
             TaskMsg::Observed {
                 generation,
                 key,

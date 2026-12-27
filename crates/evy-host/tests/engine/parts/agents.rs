@@ -383,3 +383,41 @@ async fn both_agents_failed_gives_both_reasons() {
     host.wait_snap("Pi works", |s| s.blocked.is_none()).await;
     host.shutdown().await;
 }
+
+/// Its row fails, and nothing else of the agent does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_misses_the_browser_server_has_it_installed_again() {
+    let computer = Computer::new();
+    let (pi, server) = (
+        &computer.host.fakes.pi,
+        computer.tool("chrome-devtools-mcp"),
+    );
+    let (script, _asks) = Script::holding(&[]);
+    let mut host = Box::pin(computer.start_with(checked_by(&script))).await;
+    let row = |failure: Option<&str>| {
+        let failure = failure.map(str::to_owned);
+        let name = "browser support".to_owned();
+        Ok(vec![SubCheck { name, failure }])
+    };
+    script.look_finds(Of::Agent, row(Some("its program is gone")));
+    {
+        let script = script.clone();
+        server.on_install(move || script.look_finds(Of::Agent, row(None)));
+    }
+    let end = server.hold_next_install();
+    server.vanish();
+    host.look();
+    let snap = host
+        .wait_snap("the install", |s| !s.messages.is_empty())
+        .await;
+    let shown = part(&snap, PI);
+    assert_eq!(shown.health, PartHealth::Ready);
+    assert!(shown.sub_checks[0].failure.is_some(), "{shown:?}");
+    assert_eq!(snap.blocked, None);
+    end.notify_one();
+    host.fixed().await;
+    waits::until("the next start", TIMING.timeout(), || pi.starts() == 2).await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(server.installs(), 1);
+    host.shutdown().await;
+}

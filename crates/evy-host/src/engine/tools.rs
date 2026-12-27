@@ -426,6 +426,7 @@ impl Core {
             }
         }
         self.tools.found(looked);
+        self.note_browser_server();
         self.note_mine_changed();
     }
 

@@ -9,16 +9,19 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
 use evy_contracts::parts::{FixKind, PartId, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::time::Instant;
 
 use super::fixes_state::{By, Hand, Mend, State, Stopper, Target, silent};
+use super::supervise::preparing;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason};
 use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
 use crate::config::Component;
 use crate::deps::installs::{MESSAGES, is_install_step};
+use crate::runtime::browser::{ServerInstall, server_tool};
 use crate::store::database_failed;
 
 /// What an agent is prepared for.
@@ -183,6 +186,9 @@ impl Core {
         let Some((of, _)) = self.install_in_hand() else {
             return;
         };
+        if self.stop_browser_install(of) {
+            return;
+        }
         let target = Target::Part(PartId::agent(self.kind));
         let given_up = self.fixes.mend(&target).and_then(Mend::end).is_some();
         // I started it again myself after EVY told me that nothing helps, and that message is still there.
@@ -193,6 +199,59 @@ impl Core {
             self.add_mend(target.clone(), State::Waiting);
         }
         self.stop_fix(&target);
+    }
+
+    /// The install of what the browser tools need, when the preparation `of` is at it.
+    fn browser_install(&self, of: Prepares) -> Option<ServerInstall> {
+        let kind = match of {
+            Prepares::Launch => self.kind,
+            Prepares::Switch => self.switch.as_ref()?.to,
+            Prepares::Trial => self.trial.as_ref()?.kind,
+        };
+        self.adapter(kind).browser_install()
+    }
+
+    /// I stop the install of what the browser tools need, when the preparation `of` is at it: that goes on
+    /// without them. Whether it was.
+    fn stop_browser_install(&mut self, of: Prepares) -> bool {
+        let Some(install) = self.browser_install(of) else {
+            return false;
+        };
+        let line = "I stopped the install of what the browser tools need";
+        self.log.info(Component::Engine, line);
+        if self.keep_hold(server_tool(), &HoldReason::Stopped) {
+            self.go_on_without(of, &install, MESSAGES.by_me.clone());
+        }
+        true
+    }
+
+    /// [`Self::stop_browser_install`] of the launch of the agent in use.
+    pub(super) fn stop_browser_install_of_launch(&mut self) -> bool {
+        let launches = matches!(
+            self.runtime,
+            Runtime::Starting {
+                heard_at: Some(_),
+                ..
+            }
+        );
+        launches && self.stop_browser_install(Prepares::Launch)
+    }
+
+    /// Ends `install` of what the browser tools need, for `why`. The preparation `of` goes on, and is at no
+    /// install from here.
+    fn go_on_without(&mut self, of: Prepares, install: &ServerInstall, why: String) {
+        install.stop(why);
+        let goes_on = match of {
+            Prepares::Launch => match &self.runtime {
+                Runtime::Starting { op, .. } => Some((*op, self.kind)),
+                _ => None,
+            },
+            Prepares::Switch => (self.switch.as_ref()).map(|it| (it.prepare_op, it.to)),
+            Prepares::Trial => self.trial.as_ref().map(|it| (it.op, it.kind)),
+        };
+        if let Some((op, kind)) = goes_on {
+            self.on_progress(op, preparing(kind));
+        }
     }
 
     /// Ends a preparation for `why`, and with it what it is for.
@@ -223,13 +282,18 @@ impl Core {
         ends.min()
     }
 
-    /// The agent whose preparation went silent does not work.
+    /// The agent whose preparation went silent does not work. When it was at what the browser tools need,
+    /// only that ends.
     pub(super) fn end_silent_preparations(&mut self, now: Instant) {
         let limit = self.config.settings.engine().fixes.silent_timeout;
         let silents = self.preparations().filter(|(_, at, _)| *at + limit <= now);
         let silents: Vec<Prepares> = silents.map(|(of, ..)| of).collect();
         for of in silents {
-            self.end_preparation(of, silent(limit));
+            if let Some(install) = self.browser_install(of) {
+                self.go_on_without(of, &install, silent(limit));
+            } else {
+                self.end_preparation(of, silent(limit));
+            }
         }
     }
 

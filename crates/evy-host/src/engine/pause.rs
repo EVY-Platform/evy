@@ -11,6 +11,7 @@ use evy_contracts::fill;
 use evy_contracts::parts::{Blocked, REPAIR_TEXT, troubles};
 
 use super::audit::Code;
+use super::browser_state::BROWSER;
 use super::fixes::Wanted;
 use super::launched::ToolCalls;
 use super::messages_state::Saying;
@@ -101,14 +102,7 @@ impl Core {
             cause,
             then,
         };
-        if let Some(conn) = self.take_paused_conn() {
-            let start = AfterStop::Start {
-                kind: self.kind,
-                reason: StartReason::Supervised,
-                preparation: Preparation::Skip,
-            };
-            self.stop(Some(conn), self.kind, start);
-        }
+        self.start_again_paused();
         if judged {
             self.check_every_part();
         } else {
@@ -116,10 +110,20 @@ impl Core {
         }
     }
 
-    /// The connection of the turn's agent. `None`: it is gone, and what follows is under way.
-    fn take_paused_conn(&mut self) -> Option<std::sync::Arc<crate::acp::AcpConnection>> {
-        self.conn()?;
-        self.take_conn()
+    /// Starts the agent of the paused turn again. Without a connection it is gone, and what follows is
+    /// under way.
+    pub(super) fn start_again_paused(&mut self) {
+        if self.conn().is_none() {
+            return;
+        }
+        if let Some(conn) = self.take_conn() {
+            let start = AfterStop::Start {
+                kind: self.kind,
+                reason: StartReason::Supervised,
+                preparation: Preparation::Skip,
+            };
+            self.stop(Some(conn), self.kind, start);
+        }
     }
 
     /// Nothing of the turn is let through any more, and nothing it asked for is answered later.
@@ -131,6 +135,7 @@ impl Core {
         turn.life.not_started.extend(waiting);
         turn.life.carries_on = false;
         turn.life.asked = None;
+        self.drop_browser_calls();
         self.retire_approvals(Denial::Paused, Code::Cancelled);
         if let Some(launched) = self.launched.as_mut() {
             launched.abandon_open();
@@ -200,6 +205,7 @@ impl Core {
         if then.is_some() {
             return self.judge_end();
         }
+        let for_browser = matches!(cause, PauseCause::Fix(fix) if fix.tool == BROWSER);
         if let PauseCause::Fix(fix) = cause {
             match self.wanted_fix(&fix.tool) {
                 Wanted::Waits(_) => return,
@@ -212,7 +218,7 @@ impl Core {
         if changing || self.blocked_by_parts().is_some() || self.ask_unsure() {
             return;
         }
-        if self.stop.get().is_none() {
+        if self.stop.get().is_none() && !(for_browser && self.starts_for_browser()) {
             self.go_on();
         }
     }

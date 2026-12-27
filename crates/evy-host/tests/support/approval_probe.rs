@@ -35,6 +35,7 @@ use evy_host::deps::InstallHolds;
 use evy_host::deps::progress::ProgressSink;
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
+use evy_host::runtime::browser::ServerInstall;
 use evy_host::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use evy_host::runtime::process::LeftRunning;
 use evy_host::runtime::{HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime};
@@ -181,6 +182,10 @@ impl RuntimeAdapter for Hooked {
 
     fn install_holds(&self) -> InstallHolds {
         self.inner.install_holds()
+    }
+
+    fn browser_install(&self) -> Option<ServerInstall> {
+        self.inner.browser_install()
     }
 
     fn programs(&self) -> Vec<Resolved> {

@@ -27,11 +27,13 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
+use crate::runtime::browser::ServerInstall;
 use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
 use crate::runtime::{HistoryTurn, PutBack, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
+mod browser;
 mod resource;
 pub use resource::{
     FAKE, FakeAdapterDefaults, FakeAgentDefaults, FakeAgentEnv, FakeCard, FakeClarification,
@@ -182,6 +184,7 @@ struct Knobs {
     imports: Vec<FakeImport>,
     lost_turns: Vec<String>,
     fail_lost_turn: usize,
+    browser: browser::BrowserKnobs,
     discarded: Vec<String>,
     closed: Vec<String>,
 }
@@ -686,6 +689,7 @@ impl RuntimeAdapter for FakeAdapter {
             self.reinstall();
         }
         self.features.read(&self.agent())?;
+        self.install_browser_server(progress).await;
         std::fs::create_dir_all(&self.state_dir)
             .with_context(|| format!("creating {}", self.state_dir.display()))?;
         Ok(())
@@ -713,6 +717,10 @@ impl RuntimeAdapter for FakeAdapter {
 
     fn install_holds(&self) -> InstallHolds {
         self.holds.clone()
+    }
+
+    fn browser_install(&self) -> Option<ServerInstall> {
+        self.browser_server_install()
     }
 
     fn programs(&self) -> Vec<Resolved> {
@@ -788,7 +796,7 @@ impl RuntimeAdapter for FakeAdapter {
             conn,
             info,
             model: self.model(),
-            first_step: super::browser::FirstStep::preferred(),
+            browser: self.browser_tools(),
         })
     }
 

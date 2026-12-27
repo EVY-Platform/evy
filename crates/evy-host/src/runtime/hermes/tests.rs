@@ -919,7 +919,7 @@ fn every_launch_runs_the_gateway_with_this_launchs_token() {
         let profile: Value =
             serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
         let mut toolsets = native_tools::hermes_toolsets(groups);
-        toolsets.push(launch.browser.name);
+        toolsets.push(launch.browser.server().unwrap().name.clone());
         assert_eq!(profile["platform_toolsets"]["acp"], json!(toolsets));
     }
 }

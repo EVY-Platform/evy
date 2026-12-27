@@ -500,15 +500,16 @@ pub(crate) fn render_pi(
         })
         .into_iter()
         .collect();
-    let browser = &launch.browser;
-    let mut server = Value::Object(t.pi_mcp.browser.clone());
-    server["command"] = json!(browser.command);
-    server["args"] = json!(browser.args);
-    server["env"] = json!(browser.env);
-    server["toolExposure"] = (browser.tools.iter())
-        .map(|tool| (tool.clone(), json!(t.pi_mcp.browser_tool)))
-        .collect();
-    servers.insert(browser.name.clone(), server);
+    if let Some(browser) = launch.browser.server() {
+        let mut server = Value::Object(t.pi_mcp.browser.clone());
+        server["command"] = json!(browser.command);
+        server["args"] = json!(browser.args);
+        server["env"] = json!(browser.env);
+        server["toolExposure"] = (browser.tools.iter())
+            .map(|tool| (tool.clone(), json!(t.pi_mcp.browser_tool)))
+            .collect();
+        servers.insert(browser.name.clone(), server);
+    }
 
     Ok(PiProfile {
         models_json: serde_json::to_string_pretty(&pi_models(model))?,
@@ -571,17 +572,18 @@ pub(crate) fn render_hermes(
         }});
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
-    let server = &launch.browser;
-    config["platform_toolsets"]["acp"]
-        .as_array_mut()
-        .expect("checked at load")
-        .push(json!(server.name));
-    config["mcp_servers"][&server.name] = json!({
-        "command": server.command,
-        "args": server.args,
-        "env": server.env,
-        "tools": {"include": server.tools},
-    });
+    if let Some(server) = launch.browser.server() {
+        config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load")
+            .push(json!(server.name));
+        config["mcp_servers"][&server.name] = json!({
+            "command": server.command,
+            "args": server.args,
+            "env": server.env,
+            "tools": {"include": server.tools},
+        });
+    }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
 }
 

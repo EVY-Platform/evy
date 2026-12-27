@@ -13,6 +13,8 @@ use super::start::store_file;
 use super::waiting::message;
 use super::*;
 
+#[path = "tools/browser.rs"]
+mod browser;
 #[path = "tools/model.rs"]
 mod model;
 #[path = "tools/pair.rs"]
