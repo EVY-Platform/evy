@@ -515,14 +515,19 @@ struct FirstStep {
 }
 
 impl FirstStep {
-    /// The step before the server can attach at all, and the one each time it does, of the browser
-    /// tried first, as the fake launch has it.
-    fn each() -> [FirstStep; 2] {
+    /// The step before the server can attach at all, the one when macOS blocks it, and the one each time
+    /// it attaches, of the browser tried first, as the fake launch has it.
+    fn each() -> [FirstStep; 3] {
         let browser: Value =
             serde_json::from_str(include_str!("../../../../config/runtimes/browser.json")).unwrap();
         let entry = &browser["browsers"][browser["preference"][0].as_str().unwrap()];
         let server = &browser["servers"][entry["server"].as_str().unwrap()];
-        [("first_step", "unreachable"), ("waiting_step", "waiting")].map(|(step, texts)| {
+        let steps = [
+            ("first_step", "unreachable"),
+            ("blocked_step", "blocked"),
+            ("waiting_step", "waiting"),
+        ];
+        steps.map(|(step, texts)| {
             let marker = server[texts][0].as_str().unwrap().to_owned();
             let text = entry[step].as_str().unwrap().to_owned();
             FirstStep { text, marker }

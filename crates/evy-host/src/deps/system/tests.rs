@@ -128,7 +128,7 @@ async fn refuses_the_signature(computer: &Computer, says: &str) {
     assert!(!computer.path("Applications/Ollama.app").exists());
     let calls = computer.calls();
     let ran = |name: &str| calls.iter().any(|call| call.starts_with(name));
-    assert!(!ran("mv ") && !ran("open "), "{calls:?}");
+    assert!(!ran("mv ") && !ran("ollama "), "{calls:?}");
 }
 
 #[tokio::test]
@@ -199,8 +199,9 @@ async fn an_ollama_evy_installs_serves_at_the_configured_address() {
         let at = |text: &str| calls.iter().position(|call| call.contains(text));
         match os {
             Os::Macos => {
-                let set = at(&format!("launchctl setenv {HOST} {}", FX.host));
-                assert!(set.is_some() && set < at("open "), "{calls:?}");
+                assert!(at(&format!("launchctl setenv {HOST} {}", FX.host)).is_some());
+                let started = format!("ollama serve at {}", FX.host);
+                assert_eq!(calls.last(), Some(&started), "{calls:?}");
             }
             Os::Linux => {
                 let given = format!(" {HOST}={}", FX.host);
@@ -350,7 +351,8 @@ async fn a_server_that_restarts_is_waited_for() {
 #[tokio::test]
 async fn a_server_that_never_answers_fails_the_install() {
     let computer = Computer::new(Os::Macos).await;
-    computer.put_tool("usr/bin/open", "exit 0");
+    // More often than it is asked.
+    *computer.site.answers.lock().unwrap() = [false; 1000].into();
     let mut settings = quick();
     settings.server_timeout = settings.server_settle;
     let error = failed(&computer.tool_with(None, Vec::new(), settings)).await;

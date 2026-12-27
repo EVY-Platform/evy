@@ -348,3 +348,34 @@ async fn the_button_continues_a_stopped_download() {
     );
     scene.end(host).await;
 }
+
+/// The server went away under the download, which ended before EVY saw why.
+#[tokio::test]
+async fn a_download_that_its_server_cut_off_is_made_again_once_the_server_is_back() {
+    let [missing, ..] = repairable();
+    let mut scene = Scene::broken(MODEL, missing.clone(), Program::Found);
+    let mut host = scene.bench.start();
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Download);
+    let checks = scene.bench.checks.clone();
+    let before = checks.count(MODEL);
+    let _checked = checks.hold_next(MODEL);
+    end.send(Some(HoldReason::Network)).unwrap();
+    wait_until("the look at the model", || checks.count(MODEL) > before).await;
+    checks.found().says = Some(silent());
+    scene.bench.break_part(&host, OLLAMA);
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Start);
+
+    checks.found().says = Some(missing);
+    checks.works(OLLAMA);
+    end.send(None).unwrap();
+    let (made, end) = scene.repair().await;
+    assert_eq!(made, Repair::Download);
+    checks.works(MODEL);
+    end.send(None).unwrap();
+    let told = host.fixed().await.text;
+    let did = "EVY downloaded the model EVY thinks with. The model EVY thinks with works again.";
+    assert!(told.contains(did), "{told}");
+    scene.end(host).await;
+}

@@ -76,7 +76,7 @@ pub enum Program {
 /// Each brings back one thing, once, and reports its steps. Dropping it ends it.
 #[async_trait]
 pub trait ModelRepairs: Debug + Send + Sync {
-    /// As it was when no server answered last. It does not wait.
+    /// As it was when no server answered last, and `Found` once one did. It does not wait.
     fn program(&self) -> Program;
 
     /// Installs the server, unless its program is there by now, and has it answer.

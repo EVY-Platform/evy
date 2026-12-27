@@ -19,8 +19,9 @@ use super::notices::{CLOSING, debug_hint};
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
+use crate::composer::content_max_width;
 use crate::format::{capitalized, thousands};
-use crate::settings::ThemeSettings;
+use crate::settings::{DesktopSettings, ThemeSettings};
 
 impl ChatView {
     pub fn status_line(&self) -> SharedString {
@@ -255,8 +256,8 @@ impl ChatView {
             }))
             .when_some(why, |el, why| {
                 el.aria_label(why.clone())
-                    .tooltip_show_delay(settings.chat.switcher_hint_delay)
-                    .tooltip(hint("switcher-hint", why))
+                    .tooltip_show_delay(settings.chat.hint_delay)
+                    .tooltip(hint("switcher-hint", move |_| why.clone(), settings))
             })
             .test_support()
     }
@@ -302,6 +303,15 @@ impl ChatView {
                                     .cursor_pointer()
                                     .aria_label(self.status_line())
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_parts(cx)))
+                                    .tooltip_show_delay(self.settings.chat.hint_delay)
+                                    .tooltip(hint(
+                                        "status-hint",
+                                        {
+                                            let chat = cx.entity();
+                                            move |cx| chat.read(cx).status_line()
+                                        },
+                                        self.settings,
+                                    ))
                                     .child(
                                         div()
                                             .flex_none()
@@ -367,15 +377,22 @@ fn other_model(runtime: RuntimeKind, other: &OtherModel) -> String {
     )
 }
 
-/// What stands by the pointer while it rests on an element.
-fn hint(id: &'static str, text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+/// What stands by the pointer while it rests on an element: all of `text` as it is now, on as many lines
+/// as it takes.
+fn hint(
+    id: &'static str,
+    text: impl Fn(&App) -> SharedString + Clone + 'static,
+    settings: &'static DesktopSettings,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
         let text = text.clone();
-        let line = move |_: &mut Window, _: &mut App| {
+        let line = move |_: &mut Window, cx: &mut App| {
+            let text = text(cx);
             div()
                 .id(id)
+                .max_w(content_max_width(settings))
                 .aria_label(text.clone())
-                .child(text.clone())
+                .child(text)
                 .test_support()
         };
         Tooltip::element(line).build(window, cx)

@@ -15,6 +15,13 @@ use crate::config::limits::ToolLimits;
 use crate::deps::provider::Resolved;
 use crate::runtime::browser::BrowserTools;
 
+pub(super) fn has_ended(status: Option<ToolCallStatus>) -> bool {
+    matches!(
+        status,
+        Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+    )
+}
+
 /// The launch whose runtime is running or starting, as its hook sees it.
 pub(super) struct Launched {
     /// Unique among launches: the route stamps this launch's requests with it.
@@ -285,12 +292,7 @@ impl ToolCalls {
     ) -> bool {
         let calls = self.0.entry(id.to_owned()).or_default();
         calls.starts += usize::from(started);
-        if matches!(
-            end,
-            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-        ) {
-            calls.ended += 1;
-        }
+        calls.ended += usize::from(has_ended(end));
         calls.completed += usize::from(end == Some(ToolCallStatus::Completed));
         match ran {
             Ran::Start => started && calls.starts > calls.allows,

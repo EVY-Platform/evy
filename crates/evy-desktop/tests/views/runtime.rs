@@ -28,22 +28,22 @@ fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
     );
 }
 
-/// The switcher's hint, once I have held the pointer over it.
-fn hint(cx: &mut VisualTestContext) -> Option<String> {
+/// The `hint` of the element `over`, once I have held the pointer over it.
+fn hint(cx: &mut VisualTestContext, over: &'static str, hint: &str) -> Option<String> {
     cx.update(|window, cx| window.hover("chat-header", cx));
     cx.run_until_parked();
-    cx.update(|window, cx| window.hover("runtime-switcher", cx));
-    cx.executor()
-        .advance_clock(desktop().chat.switcher_hint_delay);
+    cx.update(|window, cx| window.hover(over, cx));
+    cx.executor().advance_clock(desktop().chat.hint_delay);
     cx.run_until_parked();
     cx.update(TestWindowExt::render_frame);
-    has(cx, "switcher-hint").then(|| label(cx, "switcher-hint"))?
+    has(cx, hint).then(|| label(cx, hint))?
 }
 
 #[gpui::test]
 fn the_switcher_is_locked_with_the_reason_and_not_by_a_failed_part(cx: &mut TestAppContext) {
     let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
-    assert_eq!(hint(cx), None);
+    let why_locked = |cx: &mut VisualTestContext| hint(cx, "runtime-switcher", "switcher-hint");
+    assert_eq!(why_locked(cx), None);
     let reasons = &REPAIR_TEXT.no_switch;
     for why in [&reasons.paused, &reasons.getting_ready] {
         fx.set_snapshot(|s| s.no_switch = Some(why.clone()));
@@ -52,7 +52,7 @@ fn the_switcher_is_locked_with_the_reason_and_not_by_a_failed_part(cx: &mut Test
         click(cx, "runtime-hermes");
         assert_eq!(fx.commands(), [], "{why}");
     }
-    assert_eq!(hint(cx).as_ref(), Some(&reasons.getting_ready));
+    assert_eq!(why_locked(cx).as_ref(), Some(&reasons.getting_ready));
 
     fx.set_snapshot(|s| s.no_switch = None);
     have_parts(&fx, cx, vec![part(PartId::Pi, "Pi", failed("it is gone"))]);
@@ -495,4 +495,31 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
     );
     assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
     assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));
+}
+
+/// The header has one line for it, and the end of the error is what tells me what to do.
+#[gpui::test]
+fn i_can_read_all_of_why_a_switch_failed(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    let fail = |cx: &mut VisualTestContext, then: &str| {
+        let error = "it needs Git, which does not run on this computer. ".repeat(4) + then;
+        let all = format!("Couldn't switch to Hermes: {error}. Still on Pi");
+        fx.set_snapshot(|s| {
+            s.switch = Some(SwitchStatus {
+                from: RuntimeKind::Pi,
+                to: RuntimeKind::Hermes,
+                keeps_choice: false,
+                step: SwitchStep::Prepare,
+                started_at_ms: 0,
+                error: Some(error),
+            });
+        });
+        cx.run_until_parked();
+        all
+    };
+    let all = fail(cx, "Install it");
+    assert_eq!(hint(cx, "status-line", "status-hint"), Some(all));
+    // It follows the line while the pointer rests there.
+    let all = fail(cx, "Update it");
+    assert_eq!(label(cx, "status-hint"), Some(all));
 }

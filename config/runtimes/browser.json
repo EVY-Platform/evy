@@ -27,6 +27,7 @@
         "linux": "{home}/.config/google-chrome"
       },
       "first_step": "EVY cannot reach your Chrome yet. In Chrome, open chrome://inspect/#remote-debugging and turn on remote debugging. Then ask EVY again.",
+      "blocked_step": "macOS keeps EVY away from your Chrome. In System Settings, open Privacy & Security, then Files & Folders. There, turn on Google Chrome for EVY, or for the app you started EVY from. Then ask EVY again.",
       "waiting_step": "Chrome is waiting for you to allow it. Click Allow in Chrome's \"Allow remote debugging?\" window. Chrome asks each time EVY connects."
     },
     "edge": {
@@ -52,6 +53,7 @@
         "linux": "{home}/.config/microsoft-edge"
       },
       "first_step": "EVY cannot reach your Edge yet. In Edge, open edge://inspect/#remote-debugging and turn on remote debugging. Then ask EVY again.",
+      "blocked_step": "macOS keeps EVY away from your Edge. In System Settings, open Privacy & Security, then Files & Folders. There, turn on Microsoft Edge for EVY, or for the app you started EVY from. Then ask EVY again.",
       "waiting_step": "Edge is waiting for you to allow it. Click Allow in Edge's \"Allow remote debugging?\" window. Edge asks each time EVY connects."
     }
   },
@@ -141,6 +143,7 @@
         "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
       },
       "unreachable": ["Could not connect to Chrome"],
+      "blocked": ["macOS blocked reading"],
       "waiting": ["waiting for the browser connection to be established"]
     }
   }

@@ -26,7 +26,7 @@ const VERSION: &str = "{version}";
 const SOURCE: &str = "{source}";
 
 /// The scripts a command may hold.
-pub(super) const SCRIPTS: [(&str, &str); 3] = [
+pub(super) const SCRIPTS: [(&str, &str); 4] = [
     (
         "config/install/evy-install-ollama.sh",
         include_str!("../../../../../config/install/evy-install-ollama.sh"),
@@ -34,6 +34,10 @@ pub(super) const SCRIPTS: [(&str, &str); 3] = [
     (
         "config/install/evy-replace-app.sh",
         include_str!("../../../../../config/install/evy-replace-app.sh"),
+    ),
+    (
+        "config/install/evy-start-server.sh",
+        include_str!("../../../../../config/install/evy-start-server.sh"),
     ),
     (
         "config/install/evy-stop-app.sh",

@@ -2,7 +2,7 @@
 //! browser's own MCP server that the runtime starts to reach it.
 //!
 //! Everything browser-specific is `config/runtimes/browser.json` (`Catalog`). `choose` picks the
-//! browser, `BrowserServer` is the server that attaches to it, and `FirstStep` is what the owner
+//! browser, `BrowserServer` is the server that attaches to it, and `Hint` is what the owner
 //! does to let it. EVY never starts a browser.
 //!
 //! An agent starts without either: it has no browser tools when the server cannot be installed
@@ -85,6 +85,8 @@ struct Entry {
     user_data_dir: HashMap<Os, String>,
     /// What the owner does once so the server can attach.
     first_step: String,
+    /// What the owner does once when macOS keeps the server away from the browser's folder.
+    blocked_step: String,
     /// What the owner does each time the server attaches.
     waiting_step: String,
 }
@@ -127,6 +129,9 @@ struct ServerRules {
     env: BTreeMap<String, String>,
     /// Texts of the server's replies that mean it could not attach to the browser.
     unreachable: Vec<String>,
+    /// Those that mean macOS did not let it read the browser's folder. Such a reply has one of
+    /// `unreachable` too.
+    blocked: Vec<String>,
     /// Those that mean the browser asked the owner to let it attach, and got no answer.
     waiting: Vec<String>,
 }
@@ -192,6 +197,7 @@ impl Catalog {
             }
             for (step, what) in [
                 (&entry.first_step, "first step"),
+                (&entry.blocked_step, "step for macOS's own block"),
                 (&entry.waiting_step, "step for its own prompt"),
             ] {
                 ensure!(!step.trim().is_empty(), "{browser:?} has no {what}");
@@ -241,8 +247,11 @@ impl Catalog {
                 placeholder(&self.placeholders.user_data_dir)
             );
             ensure!(
-                !rules.unreachable.is_empty() && !rules.waiting.is_empty(),
-                "{name} names no text for a browser that it cannot reach, or that waits for me"
+                [&rules.unreachable, &rules.blocked, &rules.waiting]
+                    .iter()
+                    .all(|texts| !texts.is_empty()),
+                "{name} names no text for a browser that it cannot reach, that macOS blocks, or that waits \
+                 for me"
             );
         }
         native_tools::check_browser_tools(|tool| self.is_server_tool(tool))
@@ -503,50 +512,34 @@ pub(crate) struct BrowserServer {
     pub env: BTreeMap<String, String>,
     /// The only tools of the server the model sees, by the server's own names.
     pub tools: Vec<String>,
-    pub first_step: FirstStep,
+    /// The one it attaches to.
+    pub browser: Browser,
 }
 
-/// What the owner does when the browser server cannot attach, and the texts of the server's replies that
-/// mean it could not. The engine shows each step once in a turn, when a browser step's reported failure
-/// carries one of its texts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FirstStep {
-    /// Once, so that it can at all.
-    text: String,
-    unreachable: Vec<String>,
-    /// Each time it attaches: the browser asks.
-    waiting_text: String,
-    waiting: Vec<String>,
-}
-
-/// The step that a reply of the server calls for.
+/// What the owner does when the server cannot attach. The engine shows each step once in a turn, when a
+/// browser step's reported failure calls for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Hint<'a> {
-    First(&'a str),
+pub(crate) enum Hint {
+    First(&'static str),
+    /// macOS keeps the server away from the browser.
+    Blocked(&'static str),
     /// The browser waits for the owner's answer to its own prompt.
-    Waiting(&'a str),
+    Waiting(&'static str),
 }
 
-impl FirstStep {
-    /// `browser`'s steps, through the server that drives it.
-    fn of(browser: Browser) -> FirstStep {
-        let entry = &CATALOG.browsers[&browser];
-        let rules = &CATALOG.servers[&entry.server];
-        FirstStep {
-            text: entry.first_step.clone(),
-            unreachable: rules.unreachable.clone(),
-            waiting_text: entry.waiting_step.clone(),
-            waiting: rules.waiting.clone(),
-        }
-    }
-
+impl BrowserServer {
     /// What `reply` calls for. `None`: it does not say that the server could not attach.
-    pub(crate) fn needed_for(&self, reply: &str) -> Option<Hint<'_>> {
+    pub(crate) fn needed_for(&self, reply: &str) -> Option<Hint> {
+        let entry = &CATALOG.browsers[&self.browser];
+        let rules = &CATALOG.servers[&entry.server];
         let says = |markers: &[String]| markers.iter().any(|marker| reply.contains(marker));
-        if says(&self.waiting) {
-            return Some(Hint::Waiting(&self.waiting_text));
+        if says(&rules.waiting) {
+            return Some(Hint::Waiting(&entry.waiting_step));
         }
-        says(&self.unreachable).then_some(Hint::First(&self.text))
+        if says(&rules.blocked) {
+            return Some(Hint::Blocked(&entry.blocked_step));
+        }
+        says(&rules.unreachable).then_some(Hint::First(&entry.first_step))
     }
 }
 
@@ -579,7 +572,7 @@ fn server(choice: &BrowserChoice, programs: &Programs, owner_path: &str) -> Resu
             .collect(),
         env,
         tools: native_tools::server_tools(&mcp_tool_name(&entry.server, "")),
-        first_step: FirstStep::of(choice.browser),
+        browser: choice.browser,
     })
 }
 
@@ -622,15 +615,15 @@ impl BrowserTools {
     /// Those of a launch that attaches to nothing, with the browser tried first.
     #[cfg(feature = "test-support")]
     pub(crate) fn preferred(installed: bool) -> BrowserTools {
-        let first_step = FirstStep::of(CATALOG.preference[0]);
+        let browser = CATALOG.preference[0];
         BrowserTools::On {
             server: BrowserServer {
-                name: CATALOG.browsers[&CATALOG.preference[0]].server.clone(),
+                name: CATALOG.browsers[&browser].server.clone(),
                 command: String::new(),
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 tools: Vec::new(),
-                first_step,
+                browser,
             },
             installed,
         }

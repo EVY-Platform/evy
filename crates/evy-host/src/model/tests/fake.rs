@@ -20,6 +20,8 @@ pub(super) struct Fake {
     pub(super) pull_stall_after: Option<usize>,
     pub(super) pull_bodies: Mutex<Vec<Value>>,
     pub(super) ps_calls: AtomicUsize,
+    /// A model loads: `/api/ps` does not answer, and everything else does.
+    pub(super) loading: AtomicBool,
     /// What each model has now that changed since it was there first.
     pub(super) digests: Mutex<BTreeMap<String, String>>,
     /// Each model that was made, by its name.
@@ -112,6 +114,9 @@ async fn ps(State(f): State<Arc<Fake>>) -> Response {
         return unavailable();
     }
     f.ps_calls.fetch_add(1, Ordering::SeqCst);
+    if f.loading.load(Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+    }
     axum::Json(f.ps.lock().unwrap().clone()).into_response()
 }
 

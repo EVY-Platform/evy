@@ -146,7 +146,8 @@ async fn an_update_of_evys_own_waits_for_a_pause_a_question_and_a_fix() {
         if asks {
             run.succeeds();
             host.unsure().await;
-            host.held_then_withdrawn().await;
+            // Every part may work by now: then only the task is in the message's way.
+            host.joins_then_withdrawn().await;
             assert!(!updates(&host, node), "during a question");
             assert!(host.stop(&chat).await.cancelled);
         } else {

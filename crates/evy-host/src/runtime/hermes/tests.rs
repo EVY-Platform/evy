@@ -150,12 +150,13 @@ struct FakeBin {
     gateway: String,
     probe: String,
     /// Answers `gateway attach`: prints `ticket`, and refuses unless the shell condition
-    /// `{ready}` holds.
+    /// `{ready}` holds. Hermes' tables are built from then on.
     attach: String,
-    /// Holds once `acp` noted its start.
+    /// Holds a few attempts after `acp` noted its start, so an early `session/list` is seen.
     acp_started: String,
     never: String,
-    /// Answers every ACP request. Notes its start in the file `acps` of the workspace.
+    /// Answers every ACP request, and `session/list` with an error until the tables are built.
+    /// Notes its start in the file `acps` of the workspace.
     acp: String,
     ticket: String,
 }
@@ -626,8 +627,9 @@ async fn readiness_failure_leaves_nothing_running() {
 }
 
 /// The gateway takes no client until ACP started, so the two run side by side. ACP starts
-/// once, and answers whether or not the gateway takes clients: a start that never sees the
-/// gateway do so fails and takes ACP with it. The ticket reaches no log.
+/// once, and is asked for its sessions only when the gateway takes clients: before that a new
+/// `state.db` has no tables. A start that never sees the gateway do so fails and takes ACP with
+/// it. The ticket reaches no log.
 #[tokio::test]
 async fn acp_starts_once_while_the_gateway_becomes_ready() {
     let bin = &FX.fake_bin;
