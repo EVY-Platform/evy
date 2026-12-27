@@ -53,6 +53,48 @@ Pi reaches EVY's schedule tools and [the browser](#permissions) through [`pi-mcp
 
 **Updates.** The Tools panel does not update the adapter. To move it to another version, change it in [`package.json`](../runtimes/pi/mcp-adapter/package.json), run `npm install --package-lock-only --ignore-scripts --legacy-peer-deps` in a copy of that folder, copy the lock file back, and run the live tests of Pi. `npm audit` found nothing in it on 28 December 2026; the audit in `scripts/check.sh` does not look at it.
 
+## Your Google account
+
+Connect it in the **Tools** panel. Google's page opens in your browser, and EVY keeps the sign-in in the macOS Keychain or the Linux Secret Service. There is one account: connecting another replaces it. After connecting or removing it, EVY writes both agents' profiles and starts the running agent again, once no task runs. While it is connected, Pi and Hermes have the 11 tools of [`config/google.json`](../config/google.json) from Google's own MCP servers for Gmail and Calendar. Their requests go through EVY, which adds a fresh access token and passes the replies back unchanged.
+
+**The client.** EVY needs an OAuth client of Google's to sign you in. EVY has none of its own yet (`client` in `config/google.json` is empty), so name a client file: `EVY_GOOGLE_CLIENT=~/Desktop/client.json cargo run -p evy-desktop`. Without a client the panel shows nothing about Google. To make one, in the Google Cloud console:
+
+1. Under APIs, turn on Gmail, Google Calendar and the MCP service of each.
+2. Make an OAuth client of the type **Desktop app**, and tick **Use this client for an AI-powered agent**.
+3. Allow the scopes `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.calendarlist.readonly` and `calendar.events`.
+4. While the app is in testing, add your address as a test user. Then download the client file.
+
+While Google lists the app as in testing, a sign-in ends after 7 days. EVY then says so, and you connect the account again.
+
+**What EVY asks.** Connecting the account is the permission for everything that stays with you. The [step checker](#permissions) has no say in these tools, and no answer is remembered.
+
+| Step | EVY |
+| --- | --- |
+| Read, search, draft or label; add or change an event without guests in your main calendar; an email to yourself | does it |
+| Send an email, invite somebody, answer an invitation, change an event with guests, use another calendar than your main one | does it when your message asked for that and names everyone it reaches. Otherwise asks, and shows who gets it and the whole text |
+| Delete an email or an event | does it when your message asked for that and names the item by its subject, sender or title. Otherwise asks, and shows which one |
+| Delete an event that repeats, or change every one of an event with guests | asks |
+| Send a draft by its id or an attachment, use the label `TRASH` or `SPAM`, make an event public, or anything else EVY can't show or doesn't know | refuses, and tells the agent why |
+| An id Google didn't list since the agent started | refuses, and tells the agent to search first |
+| Something you said not to do | refuses |
+
+A name counts when it is in the address or is the name Google lists for it, and fits one person only. A request covers one step: a second email asks. Only your own message counts, never the text of an email or words you quote. In a scheduled task a step that would ask waits for the question's time and then doesn't run.
+
+**Google's own question.** Before many of these steps Google asks the agent "Allow once?". EVY has decided by then, so it answers "allow once" for a call it allowed, once for each call, and declines any other. It never picks an answer that lasts, such as "Always allow". If Google offers no "Allow once" that EVY knows, you see the question and can only decline it. The words EVY looks for are `server_questions` in [`tool-facts.json`](../config/contracts/tool-facts.json).
+
+- **Pi** asks in three steps (continue, choose, submit), which EVY answers as one.
+- **Hermes** offers at most 4 choices. For more it wants text, so EVY tells Hermes that it can fill in a form (`elicitation.form` in ACP) and writes Google's value `ALLOW_ONCE`. EVY still skips every other question that wants text.
+- **Two calls at once.** Neither agent says which call a question is about. EVY gives one answer for each call it allowed, in order. Google ties each answer to the arguments of its call, so nothing runs that EVY didn't allow.
+
+**Limits.**
+
+- "Email Bob" also fits `bob@somewhere-else.com`, if the agent picks that address and Google listed no other Bob.
+- The name that Google lists for an address was chosen by whoever wrote the email.
+- EVY asks when it can't tell a name from the text: write "Tell Ana that lunch is ready", not "Tell Ana lunch is ready". It also asks for a name in quotes, and for deleting an event by its day.
+- To answer an invitation without a question, name who invited you.
+- A command that the agent runs could read this launch's token and use the account during a task. Commands are not isolated until [Phase 2](architecture.html#native-tools).
+- Google allows 5,000 requests a day for each of the two services.
+
 ## The Tools panel
 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes, the browser server and the step checker's library: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
@@ -167,7 +209,7 @@ Scheduled turns can read files but not create or change them, and run no command
 EVY's rules decide every step. Two helpers on this computer join them on every chat turn, and there is no setting to turn either one off:
 
 - **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer, unless you [chose Claude](#using-claude-while-you-develop) for it in a development build. Scheduled runs are never read.
-- **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
+- **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It has no say in [your Google account](#your-google-account). It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
 **When one of them fails.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, your messages wait, the status line says why, and EVY [repairs it](#the-parts-evy-needs). The same happens when it fails to check a step twice: that step doesn't run, and the task waits and carries on by itself once the classifier works. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
