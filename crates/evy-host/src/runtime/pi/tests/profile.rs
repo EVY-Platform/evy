@@ -507,7 +507,7 @@ fn installs_of(a: &PiAdapter) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn each_extension_is_installed_once_and_again_when_it_is_gone() {
+async fn each_extension_is_installed_once_and_again_when_it_is_gone_or_another() {
     let tmp = tempfile::tempdir().unwrap();
     let a = with_npm(tmp.path(), INSTALLS);
     let progress = ProgressSink::discard();
@@ -523,11 +523,16 @@ async fn each_extension_is_installed_once_and_again_when_it_is_gone() {
         assert!(!cache.exists(), "the cache is of no more use");
     }
 
-    for extension in [a.mcp_adapter(), a.bridge().unwrap()] {
-        std::fs::remove_dir_all(extension.path()).unwrap();
+    let extensions = || [a.mcp_adapter(), a.bridge().unwrap()];
+    let gone = |extension: &Extension| std::fs::remove_dir_all(extension.path()).unwrap();
+    let ways: [&dyn Fn(&Extension); 2] = [&gone, &Extension::pretend_another_was_installed];
+    for (extension, no_longer_installed) in
+        ways.iter().flat_map(|way| extensions().map(|e| (e, way)))
+    {
+        no_longer_installed(&extension);
         let start = a.start(LogSink::discard(), HookEndpoint::fixture().into());
-        let gone = start.await.expect_err("nothing to load");
-        assert!(gone.is::<ProgramsChanged>(), "{gone:#}");
+        let error = start.await.expect_err("not what EVY installs");
+        assert!(error.is::<ProgramsChanged>(), "{error:#}");
         a.prepare(&progress).await.unwrap();
         assert!(extension.is_installed().unwrap());
         installs.push(String::new());
@@ -549,7 +554,7 @@ async fn an_extension_that_was_not_installed_to_the_end_fails_the_prepare() {
     ] {
         fake_home::put(a.programs.home(), &HOME.npm, INSTALLS);
         a.prepare(&progress).await.unwrap();
-        extension.pretend_another_was_installed();
+        std::fs::remove_dir_all(extension.path()).unwrap();
         fake_home::put(a.programs.home(), &HOME.npm, &halfway);
         for _ in 0..2 {
             let failed = format!("{:#}", a.prepare(&progress).await.unwrap_err());
