@@ -297,7 +297,7 @@ async fn a_step_in_an_account_is_asked_once_and_as_what_it_does() {
         let id = format!("{name} {kind:?}");
         let (question, _) = (host.use_account(&hook, &id, name, &arguments, decision)).await;
         assert_eq!(question.kind, kind, "{name}");
-        assert!(question.question.contains(asks), "{}", question.question);
+        assert!(question.question.contains(asks), "{name}: {asks}");
     }
     assert_eq!(google.sent(), 2);
     assert!(host.stop(&chat).await.cancelled);
