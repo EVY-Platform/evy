@@ -182,6 +182,8 @@ async fn stop_on_the_install_of_the_server_starts_the_agent_without_it_until_i_s
     let _never = pi.hold_browser_server_install();
     let mut host = computer.start_unseen(Opts::default());
     host.installing_server().await;
+    // Twice, as a double click: only the server's install is there to stop.
+    host.send(Command::StopInstall);
     host.send(Command::StopInstall);
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.installing, None);

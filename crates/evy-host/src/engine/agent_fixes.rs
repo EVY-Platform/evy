@@ -15,6 +15,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use tokio::time::Instant;
 
 use super::fixes_state::{By, Hand, Mend, State, Stopper, Target, silent};
+use super::supervise::preparing;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason};
 use crate::acp::UnfitInstall;
 use crate::api::{StoreName, SwitchStep};
@@ -219,7 +220,7 @@ impl Core {
         let line = "I stopped the install of what the browser tools need";
         self.log.info(Component::Engine, line);
         if self.keep_hold(server_tool(), &HoldReason::Stopped) {
-            install.stop(MESSAGES.by_me.clone());
+            self.go_on_without(of, &install, MESSAGES.by_me.clone());
         }
         true
     }
@@ -236,29 +237,20 @@ impl Core {
         launches && self.stop_browser_install(Prepares::Launch)
     }
 
-    /// The preparation `of` goes on, though it said nothing.
-    fn hear_preparation(&mut self, of: Prepares, now: Instant) {
-        let heard_at = match of {
-            Prepares::Launch => match &mut self.runtime {
-                Runtime::Starting { heard_at, .. } => Some(heard_at),
+    /// Ends `install` of what the browser tools need, for `why`. The preparation `of` goes on, and is at no
+    /// install from here.
+    fn go_on_without(&mut self, of: Prepares, install: &ServerInstall, why: String) {
+        install.stop(why);
+        let goes_on = match of {
+            Prepares::Launch => match &self.runtime {
+                Runtime::Starting { op, .. } => Some((*op, self.kind)),
                 _ => None,
             },
-            Prepares::Switch => self.switch.as_mut().map(|switch| &mut switch.heard_at),
-            Prepares::Trial => self.trial.as_mut().map(|trial| &mut trial.heard_at),
+            Prepares::Switch => (self.switch.as_ref()).map(|it| (it.prepare_op, it.to)),
+            Prepares::Trial => self.trial.as_ref().map(|it| (it.op, it.kind)),
         };
-        if let Some(heard_at) = heard_at {
-            *heard_at = Some(now);
-        }
-        match of {
-            Prepares::Launch => self.hear_launch(),
-            Prepares::Switch => {
-                if let Some((op, doing)) =
-                    (self.switch.as_ref()).and_then(|it| Some((it.prepare_op, it.doing.clone()?)))
-                {
-                    self.hear_switch(op, doing);
-                }
-            }
-            Prepares::Trial => {}
+        if let Some((op, kind)) = goes_on {
+            self.on_progress(op, preparing(kind));
         }
     }
 
@@ -298,8 +290,7 @@ impl Core {
         let silents: Vec<Prepares> = silents.map(|(of, ..)| of).collect();
         for of in silents {
             if let Some(install) = self.browser_install(of) {
-                install.stop(silent(limit));
-                self.hear_preparation(of, now);
+                self.go_on_without(of, &install, silent(limit));
             } else {
                 self.end_preparation(of, silent(limit));
             }

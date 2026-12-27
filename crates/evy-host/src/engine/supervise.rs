@@ -727,7 +727,7 @@ pub(super) fn still_running(left: &LeftRunning, error: Option<String>) -> anyhow
 }
 
 /// The step the owner is shown until `kind`'s own preparation names one.
-fn preparing(kind: RuntimeKind) -> String {
+pub(super) fn preparing(kind: RuntimeKind) -> String {
     format!("preparing {kind}…")
 }
 
