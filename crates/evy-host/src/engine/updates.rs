@@ -95,16 +95,14 @@ impl Core {
         })
     }
 
-    /// The tool the agent `kind` runs from whose pending update can be put back: its own ones first.
+    /// The tool the agent `kind` runs from whose pending update can be put back: of several, the one that
+    /// needs the others.
     pub(super) fn to_put_back(&self, kind: RuntimeKind) -> Option<usize> {
         let its = |tool: &usize| {
             let managed = &self.tools.all()[*tool];
             managed.runtimes.contains(&kind) && self.tools.entry(*tool).pending().is_some()
         };
-        let own = self.agent_tools(kind);
-        (0..self.tools.all().len())
-            .filter(its)
-            .max_by_key(|tool| (own.contains(tool), *tool))
+        (0..self.tools.all().len()).rfind(its)
     }
 
     pub(super) fn accept_update(&mut self, tool: usize, manager: &Arc<ToolManager>) {
@@ -203,7 +201,7 @@ impl Core {
         let name = self.tools.all()[tool].name.clone();
         if running.stops_runtime {
             match &result {
-                // The fix goes on from there: nothing starts on what may be half put back.
+                // The fix goes on from there, or I stopped it and nothing is to start.
                 Err(failed) if fixes => self.set_failed(failed.message.clone()),
                 _ => self.launch(self.in_use(), StartReason::Manual, Preparation::Ensure),
             }

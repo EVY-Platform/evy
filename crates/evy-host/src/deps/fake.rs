@@ -50,6 +50,8 @@ struct State {
     on_install: Option<OnChange>,
     /// With the copy that was there before.
     pending: Option<(Pending, Resolved)>,
+    /// The one before is there, and nothing told yet that it is.
+    going_back: bool,
     settled: Vec<FakeSettled>,
     hold_put_back: Option<Arc<Notify>>,
     fail_put_back: Option<String>,
@@ -65,6 +67,7 @@ struct State {
     unreadable: Option<String>,
     /// The looks that may change something.
     locates: usize,
+    hold_locate: Option<Arc<Notify>>,
 }
 
 impl State {
@@ -74,6 +77,19 @@ impl State {
             version: new.to_owned(),
         };
         self.pending = Some((pending, old));
+    }
+
+    fn end_going_back(&mut self) -> Option<WentBack> {
+        if !std::mem::take(&mut self.going_back) {
+            return None;
+        }
+        let (pending, old) = self.pending.take()?;
+        let back = WentBack {
+            new: pending.version,
+            old: old.version.unwrap_or_default(),
+        };
+        self.settled.push(FakeSettled::PutBack(back.clone()));
+        Some(back)
     }
 
     fn take_pending(&mut self, id: &str) -> Option<(Pending, Resolved)> {
@@ -110,6 +126,7 @@ impl FakeTool {
                 on_update: None,
                 on_install: None,
                 pending: None,
+                going_back: false,
                 settled: Vec::new(),
                 hold_put_back: None,
                 fail_put_back: None,
@@ -122,6 +139,7 @@ impl FakeTool {
                 broken: None,
                 unreadable: None,
                 locates: 0,
+                hold_locate: None,
             }),
         })
     }
@@ -285,6 +303,13 @@ impl FakeTool {
         self.state().unreadable = why.map(str::to_owned);
     }
 
+    /// The next look that may change something waits until the returned gate is notified.
+    pub fn hold_next_locate(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_locate = Some(gate.clone());
+        gate
+    }
+
     /// How often it was looked for in the way that may change something.
     pub fn locates(&self) -> usize {
         self.state().locates
@@ -294,7 +319,15 @@ impl FakeTool {
 #[async_trait]
 impl Provider for FakeTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
-        self.state().locates += 1;
+        let held = {
+            let mut state = self.state();
+            state.locates += 1;
+            state.end_going_back();
+            state.hold_locate.take()
+        };
+        if let Some(held) = held {
+            held.notified().await;
+        }
         self.observe(needs).await
     }
 
@@ -414,27 +447,25 @@ impl Maintained for FakeTool {
         _needs: &[PathBuf],
         progress: &ProgressSink,
     ) -> Result<Option<WentBack>> {
-        let (back, held) = {
+        let held = {
             let mut state = self.state();
-            let Some((pending, old)) = state.take_pending(id) else {
+            let ours = state.pending.as_ref().filter(|(its, _)| its.id == id);
+            let Some((_, old)) = ours.cloned() else {
                 return Ok(None);
             };
             if let Some(why) = state.fail_put_back.take() {
+                state.pending = None;
                 bail!("{why}");
             }
-            let back = WentBack {
-                new: pending.version,
-                old: old.version.clone().unwrap_or_default(),
-            };
             state.found = Some(old);
-            state.settled.push(FakeSettled::PutBack(back.clone()));
-            (back, state.hold_put_back.take())
+            state.going_back = true;
+            state.hold_put_back.take()
         };
         progress.report("putting it back");
         if let Some(held) = held {
             held.notified().await;
         }
-        Ok(Some(back))
+        Ok(self.state().end_going_back())
     }
 
     async fn remove(&self, _program: &Resolved) -> Result<()> {

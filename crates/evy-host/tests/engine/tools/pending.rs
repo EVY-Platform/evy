@@ -145,7 +145,8 @@ async fn a_version_evy_was_going_back_from_is_not_brought_again() {
     let _never = adapter.hold_next_put_back();
     let mut host = computer.start().await;
     host.first_check();
-    computer.settled("pi-acp").await;
+    let goes_back = |t: &ToolView| matches!(&t.activity, ToolActivity::GoingBack { step } if step == "putting it back");
+    host.wait_tool("pi-acp", goes_back).await;
     host.kill().await;
     drop(host);
 
@@ -295,6 +296,8 @@ async fn a_pending_update_of_the_agent_not_in_use_is_checked_at_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attach_accepts_only_the_tools_and_versions_it_ran_on() {
     let computer = Computer::new();
+    // Another program has the same version.
+    computer.tool("pi-acp").put(NEW, Source::Found);
     let mut host = computer.start().await;
     // Another host updates what Pi runs from, and Hermes, while EVY runs on the version before.
     computer.tool("node").leave_pending(OLD, NEW, Source::Found);
@@ -354,6 +357,115 @@ async fn a_browser_server_update_that_fails_its_own_check_is_put_back_and_the_ag
     assert_eq!(snap.messages, []);
     let view = host.failed("chrome-devtools-mcp").await;
     assert_eq!(view.version.as_deref(), Some(OLD));
+    // Pi ran from it: as EVY started, on the update, and on the one put back.
+    assert_eq!(computer.host.fakes.pi.starts(), 3);
+    host.shutdown().await;
+}
+
+/// What the agent runs from is changed only between my tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_that_no_agent_judges_is_put_back_after_my_task() {
+    let computer = Computer::new();
+    let (pi, browser) = (&computer.host.fakes.pi, computer.tools[5].clone());
+    let mut host = computer.start().await;
+    pi.hold_turns().unwrap();
+    let chat = host.begin(None, &FX.prompts.greeting).await;
+    browser.leave_pending(OLD, NEW, Source::Found);
+    browser.breaks_at(NEW);
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    let waits = |t: &ToolView| t.activity == ToolActivity::Waiting;
+    host.wait_tool("chrome-devtools-mcp", waits).await;
+    assert_eq!((browser.settled(), pi.starts()), (vec![], 1));
+    pi.release_turns().unwrap();
+    let reply = host.finish(&chat).await;
+    assert!(reply.error.is_none(), "{reply:?}");
+    assert_eq!(computer.settled("chrome-devtools-mcp").await, [put_back()]);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_other_update_begins_until_one_is_judged() {
+    let computer = Computer::new();
+    let (fake, node, pi) = (
+        &computer.host.fakes.pi,
+        computer.tool("node"),
+        computer.tool("pi"),
+    );
+    let mut host = computer.start().await;
+    node.publish(NEW);
+    pi.publish(NEW);
+    fake.hold_check().unwrap();
+    host.first_check();
+    wait_until("the start on the new Node.js", || fake.starts() == 2).await;
+    host.checked(|host| {
+        host.pass_ms(1);
+        host.send(Command::CheckTools);
+    })
+    .await;
+    assert_eq!((node.updates(), pi.updates()), (1, 0));
+    assert_eq!(node.settled(), []);
+    fake.release_check().unwrap();
+    host.updated("pi").await;
+    assert_eq!(node.settled(), [accepted()]);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// Hermes itself does not run from Node.js, but what gives it a browser does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_goes_back_from_all_that_was_updated_under_it() {
+    let computer = Computer::new();
+    let (hermes, node) = (computer.host.fakes.hermes.clone(), computer.tool("node"));
+    let mut host = computer.start().await;
+    host.switch(RuntimeKind::Hermes).await;
+    node.publish(NEW);
+    node.on_update(move || hermes.end_check_as(&[FakeOpen::Die]));
+    host.first_check();
+    let message = host.told(MessageKind::Fix).await;
+    assert_eq!(message.text, back_to_old("Node.js"));
+    assert_eq!(node.settled(), [put_back()]);
+    host.wait_ready(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+}
+
+/// The try could fail for what keeps the agent in use from working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_agent_is_tried_while_the_one_in_use_does_not_work() {
+    let computer = Computer::new();
+    let Fakes { pi, hermes } = &computer.host.fakes;
+    let mut host = computer.start().await;
+    pi.fail_next_starts(1);
+    host.send(Command::RestartRuntime);
+    host.offers(&["try_again"]).await;
+    computer.hermes().leave_pending(OLD, NEW, Source::Found);
+    for _ in 0..2 {
+        host.checked(|host| {
+            host.pass_ms(1);
+            host.send(Command::CheckTools);
+        })
+        .await;
+    }
+    assert_eq!(
+        (hermes.prepares(), computer.hermes().settled()),
+        (0, vec![])
+    );
+    host.send(Command::RestartRuntime);
+    assert_eq!(computer.settled("hermes").await, [accepted()]);
+    host.shutdown().await;
+}
+
+/// Another host changed it meanwhile, so the try says nothing about the update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_accepts_only_the_version_it_ran_on() {
+    let computer = Computer::new();
+    computer.hermes().leave_pending(OLD, NEW, Source::Found);
+    let gate = computer.host.fakes.hermes.hold_next_prepare();
+    let mut host = computer.start().await;
+    computer.hermes().put("1.5.0", Source::Found);
+    gate.notify_one();
+    host.wait_logged("Hermes works").await;
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    assert_eq!(computer.hermes().settled(), []);
     host.shutdown().await;
 }
 

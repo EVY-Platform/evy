@@ -68,6 +68,10 @@ async fn a_pending_update_is_put_back_and_never_reinstalled() {
     );
     assert!(tried[2].starts_with("put_back: tried, and "), "{tried:?}");
     assert_eq!(adapter.settled(), [put_back()]);
+    // Nor once EVY gave up.
+    host.checked(|host| host.send(Command::CheckTools)).await;
+    let still = host.offers(&["try_again"]).await;
+    assert_eq!((&still.id, record(&still)), (&told.id, tried));
     assert_eq!((pi.condemns(), adapter.installs()), (0, 0));
     host.shutdown().await;
 }
@@ -525,12 +529,17 @@ async fn a_newer_release_that_fails_is_put_back_and_evy_stays() {
     let tool = computer.tool("pi");
     tool.publish(NEW);
     host.first_check();
-    host.wait_tool("pi", |t| t.failure == Some(back_to_old("Pi")))
+    let snap = host
+        .wait_snap("the way back", |s| {
+            let mut tools = s.tools.iter();
+            tools.any(|t| t.tool == "pi" && t.failure == Some(back_to_old("Pi")))
+        })
         .await;
+    // It is not looked at again before the next check, and that version is not tried again.
+    assert!(notice(&snap).is_some_and(|n| n.progress.is_none()));
     let snap = host.on_hermes().await;
     assert_eq!(tool.settled(), [put_back()]);
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    // It is not looked at again before the next check, and that version is not tried again.
     host.checked(|host| {
         host.pass_ms(1);
         host.send(Command::CheckTools);
@@ -540,6 +549,106 @@ async fn a_newer_release_that_fails_is_put_back_and_evy_stays() {
     assert_eq!((tool.updates(), hermes.starts()), (1, 1));
     assert_eq!(pi.starts(), 4);
     host.shutdown().await;
+}
+
+/// A look that a start of Hermes brings about finds what I installed. EVY keeps it, although the version it
+/// gave up on is a later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_i_put_in_the_place_of_a_broken_one_is_tried_as_it_is() {
+    for checks in [false, true] {
+        let computer = Computer::new();
+        let pi = computer.tool("pi");
+        let mut host = standing_in_with_tools(&computer, 1).await;
+        pi.put("0.9.0", Source::Found);
+        if checks {
+            host.first_check();
+        } else {
+            host.send(Command::RestartRuntime);
+        }
+        host.back_on_pi(&is_back("Pi 0.9.0")).await;
+        assert_eq!(pi.updates(), 0);
+        host.shutdown().await;
+    }
+}
+
+/// I could not switch to Hermes. Its update was tried since, and it works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_passed_its_try_can_stand_in_again() {
+    let computer = Computer::new();
+    let Fakes { pi, hermes } = &computer.host.fakes;
+    let mut host = Box::pin(computer.start_with(two_agents())).await;
+    hermes.fail_next_starts(1);
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_rollback().await;
+    computer.hermes().leave_pending(OLD, NEW, Source::Found);
+    host.first_check();
+    wait_until("Hermes is tried", || {
+        !computer.hermes().settled().is_empty()
+    })
+    .await;
+    assert_eq!(computer.hermes().settled(), [accepted()]);
+    pi.fail_next_starts(1);
+    host.send(Command::RestartRuntime);
+    host.on_hermes().await;
+    host.shutdown().await;
+}
+
+/// Pi can fail before EVY knows of the update that another start left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_fix_of_an_agent_is_passed_over_before_its_tools_were_looked_at() {
+    let computer = Computer::new();
+    let (tool, Fakes { pi, hermes }) = (computer.tool("pi"), &computer.host.fakes);
+    tool.leave_pending(OLD, NEW, Source::Found);
+    let look = tool.hold_next_locate();
+    pi.end_check_as(&[FakeOpen::Die]);
+    let mut host = computer.start_unseen(two_agents());
+    host.fix("Pi failed", |_| true).await;
+    host.send(Command::CheckPart(PartId::Pi));
+    host.wait_event(|e| matches!(e, Event::PartChecked(_)))
+        .await;
+    look.notify_one();
+    let message = host.fixed().await;
+    assert_eq!(message.text, back_to_old("Pi"));
+    assert_eq!((tool.settled(), hermes.prepares()), (vec![put_back()], 0));
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// Nothing starts on what may be of both versions until I say so. A start of EVY meanwhile ends the way back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_way_back_that_i_stop_waits_until_i_say_so() {
+    for quits in [false, true] {
+        let computer = Computer::new();
+        let Fakes { pi, hermes } = &computer.host.fakes;
+        let tool = computer.tool("pi");
+        let _never = tool.hold_next_put_back();
+        pi.end_check_as(&[FakeOpen::Die]);
+        tool.leave_pending(OLD, NEW, Source::Found);
+        let mut host = Box::pin(computer.start_broken(two_agents())).await;
+        host.wait_snap("the way back", |s| {
+            let progress = s.messages.iter().filter_map(|m| m.progress.as_ref());
+            progress.into_iter().any(|p| p.contains("putting it back"))
+        })
+        .await;
+        let message = host.offers(&[STOP]).await;
+        host.press(&message, STOP);
+        let mut held = host.offers(&["go_on"]).await;
+        let stopped = "I stopped EVY from putting back";
+        assert!(held.text.starts_with(stopped), "{held:?}");
+        host.checked(|host| host.send(Command::CheckTools)).await;
+        assert_eq!([pi.starts(), hermes.starts()], [1, 0]);
+        if quits {
+            host.shutdown().await;
+            drop(host);
+            host = Box::pin(computer.start_broken(two_agents())).await;
+            held = host.offers(&["go_on"]).await;
+        }
+        host.press(&held, "go_on");
+        host.wait_ready(RuntimeKind::Pi).await;
+        assert_eq!(tool.settled(), [put_back()]);
+        assert_eq!(hermes.prepares(), 0);
+        host.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -801,6 +910,9 @@ async fn evy_says_that_my_agent_works_only_once_it_passed_its_check() {
     host.press(&told, "try_again");
     wait_until("Pi is started in its place", || pi.starts() == 2).await;
     host.offers(&["try_again"]).await;
+    host.send(Command::CheckPart(PartId::Pi));
+    host.wait_event(|e| matches!(e, Event::PartChecked(_)))
+        .await;
     let says = |e: &Event| matches!(e, Event::MessageChanged(m) if m.text.contains("is back on"));
     let said: Vec<&Event> = host.seen.iter().filter(|e| says(e)).collect();
     assert!(said.is_empty(), "{said:?}");

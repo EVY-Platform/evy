@@ -72,6 +72,13 @@ impl Computer {
 
     /// [`Self::start_with`], where a part does not work.
     pub(super) async fn start_broken(&self, opts: Opts) -> Host {
+        let mut host = self.start_unseen(opts);
+        host.wait_tool("node", |node| node.program.is_some()).await;
+        host
+    }
+
+    /// [`Self::start_broken`], before EVY looked at any tool.
+    pub(super) fn start_unseen(&self, opts: Opts) -> Host {
         let dir = self.host.dir.parent().unwrap();
         self.host.fakes.pi.run_tools(&self.tools[1..4]);
         self.host.fakes.hermes.run_tools(&self.tools[4..5]);
@@ -80,9 +87,7 @@ impl Computer {
             tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
             ..opts
         };
-        let mut host = Host::start(&self.host.dir, &self.host.fakes, opts);
-        host.wait_tool("node", |node| node.program.is_some()).await;
-        host
+        Host::start(&self.host.dir, &self.host.fakes, opts)
     }
 }
 

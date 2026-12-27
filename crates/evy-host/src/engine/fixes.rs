@@ -277,6 +277,16 @@ impl Core {
         })
     }
 
+    /// What says whether `handler` applies is still to come.
+    fn is_early_for(&self, handler: &FixHandler) -> bool {
+        match handler {
+            FixHandler::Reinstall | FixHandler::PutBack => self.tools.is_first_look_due(),
+            // It would start the agent that is tried now.
+            FixHandler::OtherAgent => self.trial.is_some(),
+            FixHandler::TellMe | FixHandler::Tool(_) | FixHandler::Work(_) => false,
+        }
+    }
+
     /// Whether `handler` can help now.
     fn applies(&self, handler: &FixHandler) -> Applies {
         let or_not = |may: Result<(), String>| may.map_or_else(Applies::Skip, |()| Applies::Yes);
@@ -357,8 +367,7 @@ impl Core {
             self.spend(target, kind, How::NotAvailable);
             return true;
         };
-        // It would start the agent that is tried now.
-        if matches!(handler, FixHandler::OtherAgent) && self.trial.is_some() {
+        if self.is_early_for(&handler) {
             return false;
         }
         match self.applies(&handler) {

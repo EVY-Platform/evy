@@ -257,6 +257,13 @@ impl Tools {
         self.entries.iter().all(|entry| entry.looked.is_some())
     }
 
+    /// Not every tool was looked at once, and they are about to be: an update of one can be pending.
+    pub(super) fn is_first_look_due(&self) -> bool {
+        let running = self.running.iter().map(|running| &running.job);
+        let mut jobs = running.chain(&self.queue);
+        !self.looked() && jobs.any(|job| matches!(job, Job::Look | Job::Check))
+    }
+
     /// The tool whose update holds my messages back.
     pub(super) fn holding(&self) -> Option<&str> {
         let running = self.running.as_ref().filter(|r| r.holds_prompts())?;

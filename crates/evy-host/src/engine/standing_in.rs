@@ -72,36 +72,29 @@ impl Core {
         let reason = reason.unwrap_or_default();
         let agent = StandIn { agent: to, reason };
         self.standing.set(&self.store, Some(agent))?;
-        self.note_version(from, false)?;
+        self.give_up_on_version(from)?;
         let copies = self.copies_of(from);
         self.standing.seen = self.tools.looked().then_some(copies);
         Ok(())
     }
 
-    /// Remembers that the version of `kind` that is there does not work, or forgets it as it `works`. EVY
-    /// does not update to a remembered one by itself. One that EVY went back from is remembered already.
-    fn note_version(&mut self, kind: RuntimeKind, works: bool) -> Result<()> {
+    /// Remembers that the version of `kind` that is there does not work, so EVY does not update to it by
+    /// itself. One that EVY went back from is remembered already.
+    fn give_up_on_version(&mut self, kind: RuntimeKind) -> Result<()> {
         let mut known = Vec::new();
         for tool in self.agent_tools(kind) {
             let entry = self.tools.entry_mut(tool);
-            let version = entry.program().and_then(|program| program.version.clone());
-            let failed = &mut entry.known.failed_version;
-            if works && *failed == version {
-                *failed = None;
-            } else if !works && failed.is_none() {
-                *failed = version;
-            } else {
-                continue;
+            if entry.known.failed_version.is_none() {
+                let version = entry.program().and_then(|program| program.version.clone());
+                entry.known.failed_version = version;
+                known.push(entry.known.clone());
             }
-            known.push(entry.known.clone());
         }
         self.store.save_tool_updates(&known)
     }
 
-    /// `mine` works again, on a version that EVY may have given up on.
+    /// `mine` works again.
     pub(super) fn tell_back(&mut self, mine: RuntimeKind) {
-        let saved = self.note_version(mine, true);
-        self.tools_saved(saved);
         let name = mine.display_name();
         let programs = self.adapter(mine).programs();
         let its = programs.into_iter().find(|p| p.tool == mine.as_str());
@@ -154,7 +147,7 @@ impl Core {
             self.show_standing_in(&other);
         }
         let mine = self.selected;
-        if !self.quiet() || self.tools.running().is_some() || self.has_pending(mine) {
+        if !self.quiet() || self.tools.running().is_some() {
             return;
         }
         if self.standing.returns {
@@ -216,9 +209,11 @@ impl Core {
         (found.map(|program| (program.program.clone(), program.version.clone()))).collect()
     }
 
-    /// The tools were looked at. Another copy of my agent than the one that does not work is tried.
+    /// The tools were looked at. Another copy of my agent than the one that does not work is tried. A
+    /// pending update is tried to judge it.
     pub(super) fn note_mine_changed(&mut self) {
-        if self.standing.agent().is_none() || !self.tools.looked() {
+        let stands_in = self.standing.agent().is_some();
+        if !stands_in || !self.tools.looked() || self.has_pending(self.selected) {
             return;
         }
         let now = self.copies_of(self.selected);
