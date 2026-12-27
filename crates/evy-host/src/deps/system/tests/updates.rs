@@ -29,7 +29,7 @@ fn asked_for_a_password(computer: &Computer) -> usize {
 
 /// The command the app links into `/usr/local/bin` leads to it.
 #[tokio::test]
-async fn the_owners_app_is_replaced_and_opened_again() {
+async fn the_owners_app_is_replaced_and_its_server_started_again() {
     let computer = Computer::new(Os::Macos).await;
     let program = computer.put_program(&FX.mac_app);
     let command = computer.path("usr/local/bin/ollama");
@@ -51,7 +51,7 @@ async fn the_owners_app_is_replaced_and_opened_again() {
         .filter_map(|call| call.split(' ').next())
         .collect();
     // The owner's settings of the session stay as they are.
-    assert_eq!(names, ["ditto", "codesign", "open"], "{calls:?}");
+    assert_eq!(names, ["ditto", "codesign", "ollama"], "{calls:?}");
     let apps = std::fs::read_dir(computer.path("Applications")).unwrap();
     assert_eq!(apps.count(), 1, "nothing is left beside it");
 }
@@ -60,15 +60,17 @@ async fn the_owners_app_is_replaced_and_opened_again() {
 #[tokio::test]
 async fn an_app_that_does_not_bring_a_newer_server_is_put_back() {
     let computer = Computer::new(Os::Macos).await;
-    let program = computer.put_program(&FX.mac_app);
+    computer.put_tool(&FX.mac_app, "touch '{root}/up'");
+    let program = computer.path(&FX.mac_app);
+    let before = std::fs::read(&program).unwrap();
     let tool = computer.tool();
     let current = theirs(&tool, Some(&FX.version)).await;
     let failed = update(&tool, &current).await.unwrap_err();
     assert!(matches!(failed.after, AfterFailure::WentBack), "{failed:?}");
-    assert_eq!(std::fs::read(&program).unwrap(), b"");
+    assert_eq!(std::fs::read(&program).unwrap(), before);
     let calls = computer.calls();
-    let opened = calls.iter().filter(|call| call.starts_with("open "));
-    assert_eq!(opened.count(), 2, "{calls:?}");
+    let started = calls.iter().filter(|call| call.starts_with("ollama serve"));
+    assert_eq!(started.count(), 2, "{calls:?}");
 }
 
 #[tokio::test]
@@ -207,4 +209,30 @@ async fn only_what_runs_from_the_app_is_stopped() {
     let signal = std::os::unix::process::ExitStatusExt::signal(&ended.unwrap());
     assert_eq!(signal, Some(rustix::process::Signal::TERM.as_raw()));
     assert_eq!(other.try_wait().unwrap(), None);
+}
+
+/// Ollama's app would ask for a password before its server runs, so EVY runs the server without it.
+#[tokio::test]
+async fn a_started_server_outlives_its_step_in_a_group_of_its_own() {
+    let computer = Computer::new(Os::Macos).await;
+    let program = computer.path("server");
+    // It says who it is, then waits to be ended.
+    let text = "#!/bin/sh\necho \"$$ $1 $OLLAMA_HOST\"\nread line < \"$0.never\"\n";
+    crate::disk::write_atomic_executable(&program, text.as_bytes()).unwrap();
+    let never = computer.path("server.never");
+    let made = std::process::Command::new("mkfifo").arg(&never).status();
+    assert!(made.unwrap().success());
+    let log = computer.path("data/logs/ollama.log");
+    let address = format!("{HOST}={}", FX.host);
+    let paths = [&program, &log].map(|path| path_text(path).unwrap());
+    let started = run_packaged("evy-start-server", &[paths[0], paths[1], &address]).await;
+    started.unwrap();
+    // Opening the other end waits until the server got there, so its line is in the log by then.
+    let input = tokio::task::spawn_blocking(move || std::fs::File::create(never).unwrap());
+    let input = input.await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    let (pid, rest) = said.trim_end().split_once(' ').unwrap();
+    assert_eq!(rest, format!("serve {}", FX.host));
+    assert!(crate::runtime::process::leads_group(pid.parse().unwrap()));
+    drop(input);
 }

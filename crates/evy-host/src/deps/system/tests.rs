@@ -128,7 +128,7 @@ async fn refuses_the_signature(computer: &Computer, says: &str) {
     assert!(!computer.path("Applications/Ollama.app").exists());
     let calls = computer.calls();
     let ran = |name: &str| calls.iter().any(|call| call.starts_with(name));
-    assert!(!ran("mv ") && !ran("open "), "{calls:?}");
+    assert!(!ran("mv ") && !ran("ollama "), "{calls:?}");
 }
 
 #[tokio::test]
@@ -199,8 +199,9 @@ async fn an_ollama_evy_installs_serves_at_the_configured_address() {
         let at = |text: &str| calls.iter().position(|call| call.contains(text));
         match os {
             Os::Macos => {
-                let set = at(&format!("launchctl setenv {HOST} {}", FX.host));
-                assert!(set.is_some() && set < at("open "), "{calls:?}");
+                assert!(at(&format!("launchctl setenv {HOST} {}", FX.host)).is_some());
+                let started = format!("ollama serve at {}", FX.host);
+                assert_eq!(calls.last(), Some(&started), "{calls:?}");
             }
             Os::Linux => {
                 let given = format!(" {HOST}={}", FX.host);
