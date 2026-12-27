@@ -41,10 +41,11 @@
           }
         },
         {
-          "name": "running its installer, which takes a few minutes",
+          "name": "running its installer, which takes about ten minutes",
           "failure": "its installer failed",
           "do": {
             "run": {
+              "tells": "→ ",
               "command": [
                 "/bin/bash",
                 "{work}/install.sh",
@@ -101,10 +102,11 @@
           }
         },
         {
-          "name": "running its installer, which takes a few minutes",
+          "name": "running its installer, which takes about ten minutes",
           "failure": "its installer failed",
           "do": {
             "run": {
+              "tells": "→ ",
               "command": [
                 "/bin/bash",
                 "{work}/install.sh",

@@ -293,6 +293,24 @@ impl Core {
         }
     }
 
+    /// EVY changed agent under the paused turn. The chat it had is the other agent's: the task starts again
+    /// from my message, and nothing I allowed in it holds.
+    pub(super) fn move_turn(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        turn.runtime = self.kind;
+        if let TurnPhase::Paused { resume, cause, .. } = &mut turn.phase
+            && matches!(resume, Resume::Continue { .. })
+        {
+            *resume = Resume::Send;
+            if matches!(cause, PauseCause::Part(_)) {
+                *cause = PauseCause::Checking;
+            }
+            turn.life.begins_again();
+        }
+    }
+
     /// Opens the turn's chat: the agent's own one `session_id`, or as for a new turn.
     fn open_chat(&mut self, session_id: Option<String>) {
         let Some(chat_id) = self.turn.as_ref().map(|turn| turn.conversation_id.clone()) else {
@@ -337,9 +355,7 @@ impl Core {
         let line = format!("{error:#}; starting the task again");
         self.log.warn(Component::Engine, line);
         if let Some(turn) = self.turn.as_mut() {
-            turn.life.again = true;
-            turn.life.chat = None;
-            turn.life.not_started.clear();
+            turn.life.begins_again();
         }
         self.tell(REPAIR_TEXT.paused.again.clone());
         self.open_chat(None);

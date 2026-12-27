@@ -1,7 +1,7 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness and the
 //! classifier.
 
-use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT};
+use evy_contracts::parts::{Blocked, PartHealth, PartId, PartStatus, REPAIR_TEXT, StandIn};
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_desktop::app_view::AppView;
 use evy_desktop::settings::desktop;
@@ -396,6 +396,49 @@ fn highlighted(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
     cx.update(|window, _| window.find(id).selected())
 }
 
+/// The switcher keeps my choice while EVY goes to the other agent, runs on it and returns.
+#[gpui::test]
+fn the_switcher_keeps_my_choice_while_another_agent_stands_in(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    assert!(!has(cx, "standing-in"));
+    let (mine, other) = (RuntimeKind::Pi, RuntimeKind::Hermes);
+    let switching = |from, to| SwitchStatus {
+        from,
+        to,
+        keeps_choice: true,
+        step: SwitchStep::Start,
+        started_at_ms: 0,
+        error: None,
+    };
+    let steps = [
+        (Some(switching(mine, other)), false),
+        (None, true),
+        (Some(switching(other, mine)), true),
+    ];
+    for (switch, stands_in) in steps {
+        let standing_in = stands_in.then(|| StandIn {
+            agent: other,
+            reason: "its hook did not attach".into(),
+        });
+        fx.set_snapshot(|s| {
+            s.switch = switch;
+            s.standing_in = standing_in;
+        });
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
+        assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));
+        assert_eq!(has(cx, "standing-in"), stands_in);
+    }
+    let says = "EVY is running on Hermes until Pi works again.";
+    assert_eq!(label(cx, "standing-in").as_deref(), Some(says));
+
+    // Mine is tried again, and the other one becomes my choice.
+    for (button, kind) in [("runtime-pi", mine), ("runtime-hermes", other)] {
+        click(cx, button);
+        assert_eq!(fx.commands(), [Command::SwitchRuntime(kind)]);
+    }
+}
+
 #[gpui::test]
 fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
@@ -411,6 +454,7 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
+            keeps_choice: false,
             step: SwitchStep::Start,
             started_at_ms: 0,
             error: None,
@@ -425,6 +469,7 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
+            keeps_choice: false,
             step: SwitchStep::RollBack,
             started_at_ms: 0,
             error: None,

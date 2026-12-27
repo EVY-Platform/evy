@@ -93,6 +93,15 @@ pub(super) struct TaskLife {
     pub(super) own_answers: Vec<(String, serde_json::Value)>,
 }
 
+impl TaskLife {
+    /// The task starts again from my message, in a new chat of the agent.
+    pub(super) fn begins_again(&mut self) {
+        self.again = true;
+        self.chat = None;
+        self.not_started.clear();
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum TurnEnd {
     Committed { turn_id: String },

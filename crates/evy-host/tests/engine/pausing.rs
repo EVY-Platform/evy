@@ -70,7 +70,7 @@ async fn restarted(fixture: &HostFixture, opts: Opts) -> Host {
 }
 
 /// The id of each turn the host told of, in order.
-fn started(host: &Host) -> Vec<String> {
+pub(super) fn started(host: &Host) -> Vec<String> {
     let ids = host.seen.iter().filter_map(|event| match event {
         Event::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
         _ => None,
@@ -237,6 +237,7 @@ async fn a_part_breaking_mid_reply_pauses_and_carries_on_in_the_same_turn() {
     wait_until("the agent has the prompt", || pi.prompted().len() == 2).await;
     let [first, second] = pi.prompted().try_into().unwrap();
     assert_eq!(first, second, "the agent's own chat");
+    assert_eq!(pi.lost_turns().len(), 1, "given up once, before the load");
     pi.release_turns().unwrap();
     let reply = host.finish(&chat).await;
     assert_eq!(reply.turn_id.as_ref(), started(&host).first());

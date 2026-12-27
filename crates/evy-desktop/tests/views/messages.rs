@@ -295,6 +295,24 @@ fn a_fix_shows_its_progress_and_stop(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_install_is_named_in_the_header_with_stop(cx: &mut TestAppContext) {
+    let mut first = ready_snapshot();
+    first.installing = Some("installing Hermes: installing dependencies".into());
+    let parts = Vec::new();
+    first.blocked = Some(Blocked::GettingReady { parts });
+    let (_app, cx, mut fx) = open_app(cx, first);
+    let line = label(cx, "status-line");
+    let says = "Installing Hermes: installing dependencies";
+    assert_eq!(line.as_deref(), Some(says));
+    assert_eq!(label(cx, "stop-fix").as_deref(), Some("Stop"));
+    click(cx, "stop-fix");
+    assert_eq!(fx.commands(), [Command::StopInstall]);
+    fx.set_snapshot(|s| s.installing = None);
+    cx.run_until_parked();
+    assert!(!has(cx, "stop-fix"));
+}
+
+#[gpui::test]
 fn a_stopped_fix_shows_one_button(cx: &mut TestAppContext) {
     let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
     open_ferry_plans(&fx, cx);

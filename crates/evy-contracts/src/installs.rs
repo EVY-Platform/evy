@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::runtime_names::RuntimeKind;
+
 crate::wire_enum! {
     /// Who installed a tool.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +82,8 @@ pub struct ToolView {
     /// When that was looked up.
     pub checked_at_ms: Option<i64>,
     pub update: UpdateState,
+    /// EVY makes that update by itself only once it uses this agent.
+    pub waits_for: Option<RuntimeKind>,
     pub activity: ToolActivity,
     /// What to tell me of the last look, check, install, update or removal, if it failed.
     pub failure: Option<String>,

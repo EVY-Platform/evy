@@ -53,6 +53,10 @@ impl Core {
             Some(Held::Model) => return Some(texts.changing.clone()),
             None => {}
         }
+        // It reads the profile that the change writes.
+        if let Some(trial) = &self.trial {
+            return Some(fill(&texts.trying, &[("agent", trial.kind.display_name())]));
+        }
         if self.turn.as_ref().is_some_and(|turn| !turn.paused()) {
             return Some(texts.running.clone());
         }

@@ -85,6 +85,7 @@ async fn my_stop_survives_start_with_a_new_chat_history_and_its_message_is_writt
     let mut bench = Bench::new(&[]);
     let pi = bench.fixture.fakes.pi.clone();
     let first = pi.hold_next_prepare();
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let mut host = bench.start();
     wait_until("the first install", || pi.prepares() == 1).await;
@@ -382,7 +383,6 @@ async fn a_stop_that_a_quit_cuts_short_is_still_a_stop() {
     bench.end(host).await;
 }
 
-/// A switch reinstalls its target by itself, without the runner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
     let bench = Bench::new(&[]);
@@ -390,6 +390,7 @@ async fn a_switch_does_not_reinstall_an_agent_whose_install_i_stopped() {
     let mut host = bench.fixture.ready_on(RuntimeKind::Hermes).await;
     host.shutdown().await;
     let kept = bench.stopped_before("pi-acp");
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let mut host = bench.start_with(Opts {
         runtime: Some(RuntimeKind::Hermes),
@@ -442,6 +443,7 @@ async fn my_stop_while_the_model_manager_begins_again_leaves_it_at_work() {
 async fn a_reinstall_whose_prompt_i_close_ends_the_list() {
     let bench = Bench::new(&[(PI, FixKind::OtherAgent)]);
     let pi = &bench.fixture.fakes.pi;
+    pi.installed_by_evy();
     pi.speak_other_protocol_on_next_starts(1);
     let first = pi.hold_next_prepare();
     let mut host = bench.start();

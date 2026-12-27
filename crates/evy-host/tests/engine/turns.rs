@@ -4,6 +4,7 @@ use evy_contracts::runtime_names::ModelBinding;
 use evy_host::api::OtherModel;
 use evy_host::runtime::profiles;
 
+use super::history::insert_peer_turn;
 use super::waiting::message;
 use super::*;
 

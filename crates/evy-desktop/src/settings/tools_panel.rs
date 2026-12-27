@@ -144,6 +144,8 @@ pub struct UpdateTexts {
     pub up_to_date: String,
     /// `{latest}`.
     pub available: String,
+    /// `{latest}`, and `{agent}`: EVY does not use the agent that needs it.
+    pub waits: String,
     /// `{latest}` and `{reason}`, which has no full stop.
     pub not_by_evy: String,
     pub mine: String,
@@ -218,10 +220,11 @@ impl ToolsPanelSettings {
                 "the tools panel purpose {purpose} text is empty"
             );
         }
-        let templates: [(&str, &String, &[&str]); 12] = [
+        let templates: [(&str, &String, &[&str]); 13] = [
             ("last checked", &self.last_checked, &["ago"]),
             ("version", &self.version, &["version"]),
             ("update available", &updates.available, &["latest"]),
+            ("update that waits", &updates.waits, &["latest", "agent"]),
             (
                 "update not by EVY",
                 &updates.not_by_evy,

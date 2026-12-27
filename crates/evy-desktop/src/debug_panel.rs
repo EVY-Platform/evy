@@ -165,6 +165,8 @@ impl DebugPanel {
                 if t.cancelling { " · cancelling" } else { "" }
             ),
         };
+        let standing_in = s.standing_in.as_ref();
+        let standing_in = standing_in.map_or("none", |other| other.agent.display_name());
         section(
             ui,
             "Host",
@@ -174,6 +176,7 @@ impl DebugPanel {
                 kv_mono(ui, "data dir", s.data_dir.display().to_string()),
                 kv(ui, "app version", s.app_version.clone()),
                 kv(ui, "selected", s.selected_runtime.display_name()),
+                kv(ui, "standing in", standing_in),
                 kv(ui, "active turn", active),
             ],
         )

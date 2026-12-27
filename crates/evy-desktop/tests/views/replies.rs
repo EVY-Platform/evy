@@ -324,6 +324,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
+            keeps_choice: false,
             step: SwitchStep::Drain,
             started_at_ms: 0,
             error: None,

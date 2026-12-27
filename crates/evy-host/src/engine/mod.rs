@@ -11,6 +11,7 @@
 //! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
 mod admission;
+mod agent_fixes;
 mod approval;
 pub(crate) mod audit;
 mod check_session;
@@ -55,6 +56,8 @@ mod scheduler;
 pub mod scripts;
 mod shutdown;
 mod sources;
+mod standing_in;
+mod standing_state;
 mod steer;
 mod steer_state;
 mod step_checker;
@@ -67,6 +70,8 @@ mod tools;
 mod tools_state;
 mod turn;
 mod turn_state;
+mod updates;
+mod updates_state;
 mod waiting;
 mod waiting_state;
 
@@ -321,9 +326,11 @@ pub(crate) struct Core {
     /// Spawned work; dropping the set aborts it.
     tasks: JoinSet<()>,
     last_op: u64,
-    /// Saved selection (changes only in a switch's Commit step).
+    /// The agent I chose, as it is saved. Only I change it.
     selected: RuntimeKind,
-    /// The runtime `runtime` refers to: the selected one, or the switch target while a switch
+    /// The other agent, while EVY uses it instead ([`Core::in_use`]).
+    standing: standing_state::Standing,
+    /// The runtime `runtime` refers to: the one in use, or the switch target while a switch
     /// starts it.
     kind: RuntimeKind,
     runtime: Runtime,
@@ -354,6 +361,8 @@ pub(crate) struct Core {
     checker: step_checker_state::StepChecker,
     /// The hook of the launch that is running or starting.
     launched: Option<launched::Launched>,
+    /// The agent that is tried beside the one in use.
+    trial: Option<updates_state::Trial>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
@@ -393,6 +402,7 @@ impl Core {
                 self.steer_next();
                 self.start_waiting();
                 self.start_tool_work();
+                self.come_back();
             }
         };
         self.history.signal_stop();
@@ -416,11 +426,14 @@ impl Core {
                 "starting host {} ({}) in {dir}; runtime {}",
                 self.config.name,
                 short_id(&self.host_id),
-                self.selected
+                self.in_use()
             ),
         );
 
         self.folder.log_holds(&self.log);
+        if let Some(other) = self.standing.agent().cloned() {
+            self.agent_failed(self.selected, other.reason);
+        }
         self.keep_holds();
 
         if let Err(failure) = self.start_sync(key, sync).await {
@@ -445,7 +458,7 @@ impl Core {
             let error = supervise::still_running(&left, failed);
             let line = format!("cleaning up {kind} leftovers: {error}");
             self.log.error(Component::Engine, line);
-            if kind == self.selected {
+            if kind == self.in_use() {
                 not_cleaned = Some(error.to_string());
             }
         }
@@ -457,14 +470,14 @@ impl Core {
 
         // EVY's copy of the model is made with the runtime's context, so no copy is made with settings the
         // runtime refuses. The launch below fails on them and says why.
-        if self.adapter(self.selected).check_settings().is_ok() {
+        if self.adapter(self.in_use()).check_settings().is_ok() {
             self.start_model();
         }
 
         if let Some(error) = not_cleaned {
             self.set_failed(error);
         } else {
-            self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
+            self.launch(self.in_use(), StartReason::Initial, Preparation::Ensure);
         }
         self.recover_schedules();
     }
@@ -569,9 +582,10 @@ impl Core {
             Command::UseEvysModel => self.use_evys_model(),
             Command::ListModels { address } => self.list_models(&address),
             Command::ChangeModel(pair) => self.change_pair(pair),
+            Command::StopInstall => self.stop_install(),
             Command::CheckTools => self.tools.ask_check(),
             Command::CheckPart(part) => self.request_full_check(part, health_state::Asker::Owner),
-            Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
+            Command::ChangeTool { tool, action } => self.ask_change(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::AnswerMessage {
@@ -665,6 +679,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
+        self.end_silent_preparations(now);
         self.end_checks(now);
         (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing
@@ -692,6 +707,7 @@ impl Core {
             self.attach_deadline(),
             self.refresh_at,
             backoff,
+            self.preparation_deadline(),
             closing,
             question,
             Some(self.scheduler.tick_at),
@@ -769,11 +785,13 @@ impl Core {
     fn publish(&mut self) {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
+        self.snap.standing_in = self.standing.agent().cloned();
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.parts = self.part_health();
+        self.snap.installing = self.installing().map(str::to_owned);
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.snap.model_use.no_change = self.no_model_change();

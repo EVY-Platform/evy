@@ -26,6 +26,7 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub fix: FixTexts,
+    pub stand_in: StandInTexts,
     pub unchecked: Unchecked,
     pub paused: PausedTexts,
     pub resume_prompt: ResumePrompt,
@@ -60,6 +61,8 @@ pub struct FixTexts {
     pub works_again: String,
     /// EVY runs on the other `{agent}`.
     pub on_other_agent: String,
+    /// Neither agent works. `{other}` is what is wrong with the other one.
+    pub no_agent: String,
     pub told: String,
     /// The model works, and `{doing}` took `{took}` seconds, longer than `{limit}`.
     pub too_slow: String,
@@ -182,6 +185,10 @@ pub struct FixRecordTexts {
     pub installed: String,
     /// It is not there, which this fix needs.
     pub not_installed: String,
+    /// This EVY did not install the program.
+    pub not_evys: String,
+    /// There is no pending update to go back from.
+    pub no_update: String,
     pub repeated: String,
 }
 
@@ -294,6 +301,8 @@ pub struct NoSwitch {
     /// `{tool}`
     pub updating: String,
     /// `{agent}`
+    pub trying: String,
+    /// `{agent}`
     pub switching: String,
     /// `{agent}`
     pub switching_back: String,
@@ -324,11 +333,47 @@ pub struct NoModelChange {
     pub updating: String,
     /// `{agent}`
     pub switching: String,
+    /// `{agent}`
+    pub trying: String,
     pub not_working: String,
     pub closing: String,
     pub changing: String,
     /// `{address}` and `{model}`: the variables that name them.
     pub set_by: String,
+}
+
+/// What EVY says while it runs on another agent than the one I chose, which is `{agent}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandInTexts {
+    /// `{reason}`, and `{other}`: the agent EVY runs on.
+    pub notice: String,
+    /// `{other}`
+    pub status: String,
+    /// The label of the button that has my agent checked again.
+    pub try_again: String,
+    /// `{version}`: my agent, with its version.
+    pub back: String,
+}
+
+/// The agent EVY runs on while the one I chose does not work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandIn {
+    pub agent: RuntimeKind,
+    /// Why mine does not work, in a clause without its full stop.
+    pub reason: String,
+}
+
+impl StandIn {
+    /// What Settings and the agent switcher say of it, where I chose `mine`.
+    pub fn status(&self, mine: RuntimeKind) -> String {
+        let agents = [
+            ("other", self.agent.display_name()),
+            ("agent", mine.display_name()),
+        ];
+        fill(&REPAIR_TEXT.stand_in.status, &agents)
+    }
 }
 
 /// Why EVY did not take a message, which I have back.

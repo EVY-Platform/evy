@@ -246,6 +246,7 @@ fn i_can_send_while_a_switch_waits_for_the_reply_to_end(cx: &mut TestAppContext)
             s.switch = Some(SwitchStatus {
                 from: RuntimeKind::Pi,
                 to,
+                keeps_choice: false,
                 step,
                 started_at_ms: 0,
                 error: None,

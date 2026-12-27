@@ -4,6 +4,7 @@
 
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Commands, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
@@ -240,10 +241,13 @@ impl ToolsPanel {
         let latest = tool.latest.as_deref().unwrap_or_default();
         Some(match &tool.update {
             UpdateState::UpToDate => (updates.up_to_date.clone(), palette.green),
-            UpdateState::Available => (
-                fill(&updates.available, &[("latest", latest)]),
-                palette.accent_hover,
-            ),
+            UpdateState::Available => {
+                let text = match tool.waits_for.map(RuntimeKind::display_name) {
+                    Some(agent) => fill(&updates.waits, &[("latest", latest), ("agent", agent)]),
+                    None => fill(&updates.available, &[("latest", latest)]),
+                };
+                (text, palette.accent_hover)
+            }
             UpdateState::NotByEvy { reason } => (
                 fill(
                     &updates.not_by_evy,

@@ -204,6 +204,7 @@ impl Computer {
             root: Some(self.folder.path().to_owned()),
             data: self.path("data"),
             work: self.path("work"),
+            kept: self.path("kept"),
             named: named.map(|program| NamedProgram {
                 variable: "EVY_OLLAMA".to_owned(),
                 program,

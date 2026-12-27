@@ -28,8 +28,12 @@ use crate::deps::progress::ProgressSink;
 pub enum FixHandler {
     /// Nothing: the list ends.
     TellMe,
-    /// Installs the agent in use again, whose install does not fit.
+    /// Installs the agent in use again, which this EVY installed.
     Reinstall,
+    /// Puts back what the agent in use ran from before an update that is not judged yet.
+    PutBack,
+    /// Has the other agent stand in for the one in use.
+    OtherAgent,
     /// Has the dependency manager install this tool of `config/dependencies.json`, in its queue.
     Tool(String),
     Work(Arc<dyn FixWork>),
@@ -109,6 +113,8 @@ impl Handlers {
         for kind in RuntimeKind::ALL {
             let part = PartId::agent(kind);
             handlers.register(part, FixKind::Reinstall, FixHandler::Reinstall);
+            handlers.register(part, FixKind::PutBack, FixHandler::PutBack);
+            handlers.register(part, FixKind::OtherAgent, FixHandler::OtherAgent);
         }
         handlers
     }
@@ -298,10 +304,14 @@ pub(super) struct Hand {
 pub(super) enum By {
     /// [`FixWork::run`], as the operation `op`.
     Work { op: u64, work: Arc<dyn FixWork> },
-    /// The dependency manager, which installs this tool.
+    /// The dependency manager, which installs this tool or puts it back.
     Tool(String),
     /// The launch of the runtime.
     Launch,
+    /// The preparation of a switch's target, as the operation of this number.
+    Switch(u64),
+    /// The switch to the other agent.
+    OtherAgent,
 }
 
 pub(super) enum State {
@@ -363,6 +373,10 @@ pub(super) struct Mend {
     pub(super) repeated: bool,
     /// How much of the model was there when I stopped its download.
     pub(super) got: Option<String>,
+    /// What I read when the version put back works.
+    pub(super) did: Option<String>,
+    /// What is wrong with the other agent, which cannot stand in for this one.
+    pub(super) other: Option<String>,
     pub(super) state: State,
 }
 
@@ -390,6 +404,7 @@ struct SavedMend {
     no_network: bool,
     repeated: bool,
     got: Option<String>,
+    other: Option<String>,
     /// The fix that was made, which counts as made.
     in_hand: Option<FixKind>,
     end: Option<End>,
@@ -493,6 +508,20 @@ impl Fixes {
         due.min()
     }
 
+    /// `told` is what the fix that put `tool` back did.
+    pub(super) fn note_did(&mut self, tool: &str, told: &str) {
+        for mend in self.works_with(tool) {
+            mend.did = Some(told.to_owned());
+        }
+    }
+
+    /// Those that the change of `tool` is for: several parts can run from it.
+    pub(super) fn works_with(&mut self, tool: &str) -> impl Iterator<Item = &mut Mend> {
+        let its = move |by: &By| matches!(by, By::Tool(name) if name == tool);
+        let mends = self.open.iter_mut().flat_map(|fix| &mut fix.mends);
+        mends.filter(move |mend| mend.works_by(its))
+    }
+
     /// A fix made `part` work.
     pub(super) fn note_mended(&mut self, part: PartId) {
         if !self.mended.iter().any(|(of, _)| *of == part) {
@@ -522,6 +551,8 @@ impl Mend {
             no_network: false,
             repeated: false,
             got: None,
+            did: None,
+            other: None,
             state: State::Waiting,
         }
     }
@@ -555,6 +586,8 @@ impl Mend {
         self.tried.clear();
         self.no_network = false;
         self.repeated = false;
+        self.did = None;
+        self.other = None;
         self.state = State::Waiting;
     }
 
@@ -641,7 +674,11 @@ impl Mend {
     pub(super) fn told(&self, end: &End) -> String {
         let texts = &REPAIR_TEXT.fix;
         match end {
-            End::Ready(None) => capitalized(&self.named(&texts.works_again)),
+            End::Ready(Some(FixKind::PutBack)) if let Some(did) = &self.did => did.clone(),
+            // Nothing was put back.
+            End::Ready(None | Some(FixKind::PutBack)) => {
+                capitalized(&self.named(&texts.works_again))
+            }
             End::Ready(Some(kind)) => {
                 let did = self.named(&self.words(Some(*kind)).did);
                 let name = capitalized(&self.name);
@@ -660,6 +697,10 @@ impl Mend {
             End::Told { .. } if self.no_network => {
                 let network = &texts.held.network;
                 self.with_tried(&self.named(self.pick(&network.text, &network.tool)))
+            }
+            End::Told { .. } if let Some(other) = &self.other => {
+                let values = [("trouble", self.trouble.as_str()), ("other", other)];
+                self.with_tried(&fill(&texts.no_agent, &values))
             }
             End::Told { .. } => self.with_tried(&fill(&texts.told, &[("trouble", &self.trouble)])),
             End::Held { reason, kind, tool } => self.held_text(tool, reason, *kind),
@@ -803,6 +844,7 @@ impl Mend {
             no_network: self.no_network,
             repeated: self.repeated,
             got: self.got.clone(),
+            other: self.other.clone(),
             in_hand,
             end,
         }
@@ -834,6 +876,8 @@ impl Fix {
                 no_network: saved.no_network,
                 repeated: saved.repeated,
                 got: saved.got,
+                did: None,
+                other: saved.other,
                 state: saved.end.map_or(State::Waiting, State::Ended),
             };
             if let Some(kind) = saved.in_hand {

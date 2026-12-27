@@ -73,7 +73,8 @@
     "stop": "Stop",
     "fixed": "EVY {did}. {name} works again.",
     "works_again": "{name} works again.",
-    "on_other_agent": "{trouble}, and EVY could not fix it. EVY is running on {agent} now.",
+    "on_other_agent": "{trouble}, and EVY could not fix it. EVY changed to {agent}.",
+    "no_agent": "EVY can’t run an agent. {trouble}. {other}.",
     "told": "EVY can’t fix this by itself. {trouble}.",
     "too_slow": "The model answers on this computer, but too slowly: {doing} took {took} seconds and the limit is {limit}. Downloading it again would not help. I can use a model on another computer",
     "elsewhere": "The model on the other computer does not work: {reason}. EVY installs and changes nothing there",
@@ -100,8 +101,16 @@
       "installed": "it is there",
       "not_installed": "it is not there",
       "fits": "its install is not at fault",
+      "not_evys": "EVY did not install {program}",
+      "no_update": "no update of it waits for its check",
       "repeated": "it broke again soon after EVY fixed it"
     }
+  },
+  "stand_in": {
+    "notice": "{agent} stopped working ({reason}), and EVY could not fix it. EVY is running on {other} until {agent} works again. Your choice is still {agent}, and EVY returns to it when {agent} passes its check.",
+    "status": "EVY is running on {other} until {agent} works again.",
+    "try_again": "Try {agent} again",
+    "back": "{version} works. EVY is back on {agent}."
   },
   "unchecked": {
     "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",
@@ -142,6 +151,7 @@
     "getting_ready": "EVY is getting ready. I can switch once it is ready.",
     "paused": "A task is paused. I can stop it, and then switch.",
     "updating": "EVY is updating {tool}. I can switch once that is done.",
+    "trying": "EVY is checking {agent}. I can switch once that is done.",
     "switching": "EVY is switching to {agent}.",
     "switching_back": "EVY is going back to {agent}.",
     "closing": "EVY is closing.",
@@ -153,6 +163,7 @@
       "running": "A task is running. I can change the model once it is done.",
       "updating": "EVY is updating {tool}. I can change the model once that is done.",
       "switching": "EVY is switching to {agent}. I can change the model once that is done.",
+      "trying": "EVY is checking {agent}. I can change the model once that is done.",
       "not_working": "EVY’s model does not work now. I can change the model of the agents once it does.",
       "closing": "EVY is closing.",
       "changing": "EVY is checking the model I chose.",

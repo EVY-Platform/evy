@@ -65,6 +65,7 @@ impl Core {
             opening: None,
             calls: Vec::new(),
             limits,
+            programs: Vec::new(),
             first_step: None,
             model: None,
         });
@@ -157,6 +158,10 @@ impl Core {
         session_id: &str,
         reply: oneshot::Sender<AttachReply>,
     ) {
+        if self.attaches_trial(stamp, session_id) {
+            channel::answer(reply, AttachReply::Attached);
+            return;
+        }
         let refused = match self.launched_for(stamp) {
             None => Some("other_launch"),
             Some(launched) => (!launched.attach(session_id, stamp.open)).then_some("no_open"),
