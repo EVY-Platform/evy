@@ -34,8 +34,8 @@ struct NativeCase {
 struct Fixture {
     /// Where the Pi profiles load EVY's hook from.
     hook: PathBuf,
-    /// Where one that chats with Claude loads that from.
-    bridge: PathBuf,
+    /// Where they load the extensions EVY installs from, the last only to chat with Claude.
+    installed: Vec<PathBuf>,
     native_tools: NativeCase,
     overridden: Overridden,
     punctuated_models: Vec<String>,
@@ -128,7 +128,10 @@ fn both_profiles_name_their_provider_and_the_browser_alone() {
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let browser = browser_name();
     let servers = mcp["mcpServers"].as_object().unwrap();
-    assert_eq!(servers.keys().collect::<Vec<_>>(), [&browser]);
+    assert_eq!(
+        servers.keys().collect::<Vec<_>>(),
+        [&pi_server_name(&browser)]
+    );
 
     let hermes = parse_yaml(&plain_hermes(model, None).unwrap());
     assert_eq!(
@@ -203,18 +206,44 @@ fn writes_the_tool_server_into_both_profiles() {
     let pi = plain_pi(settings.model(), Some(&tools)).unwrap();
     let mut mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let browser = browser_name();
-    let others = |servers: &mut Value| {
-        let taken = servers.as_object_mut().unwrap().remove(&browser);
+    let others = |servers: &mut Value, browser: &str| {
+        let taken = servers.as_object_mut().unwrap().remove(browser);
         assert!(taken.is_some(), "the browser server is beside it");
     };
-    others(&mut mcp["mcpServers"]);
-    assert_eq!(mcp, f.pi);
+    others(&mut mcp["mcpServers"], &pi_server_name(&browser));
+    assert_eq!(mcp["mcpServers"], f.pi["mcpServers"]);
     let mut hermes = parse_yaml(&plain_hermes(settings.model(), Some(&tools)).unwrap());
     assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
-    others(&mut hermes["mcp_servers"]);
+    others(&mut hermes["mcp_servers"], &browser);
     assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     assert_eq!(hermes_env(Some(&tools)), f.hermes_env);
     assert_eq!(hermes_env(None), "");
+}
+
+/// The adapter names a tool `mcp__<server>_<tool>`, with the server's name as the profile has it.
+#[test]
+fn pis_adapter_names_a_tool_as_every_runtime_does() {
+    use evy_contracts::runtime_names::mcp_tool_name;
+    let browser = browser_name();
+    let evys = ToolEndpoint::fixture().server_name().to_owned();
+    for (server, tool) in [(browser, "list_pages"), (evys, "schedule_create")] {
+        let named = format!("mcp__{}_{tool}", pi_server_name(&server));
+        assert_eq!(named, mcp_tool_name(&server, tool));
+    }
+}
+
+/// Those of mine too, as I set them.
+#[test]
+fn the_direct_tools_are_those_the_settings_show_the_model() {
+    let mcp = json!({"mcpServers": {
+        "all": {"directTools": true},
+        "off": {"directTools": true, "disabled": true},
+        "two": {"directTools": ["a", "b"]},
+        "none": {"directTools": false},
+        "silent": {},
+    }});
+    assert_eq!(direct_tools(&mcp), "all,two/a,two/b");
+    assert_eq!(direct_tools(&json!({})), "");
 }
 
 /// The rules take out of an old `.env` exactly the lines a launch writes.
@@ -256,14 +285,14 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
     )
     .unwrap();
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
-    let entry = &mcp["mcpServers"][&server.name];
+    let browser = pi_server_name(&server.name);
+    let entry = &mcp["mcpServers"][&browser];
     assert_eq!(entry["command"], json!(server.command));
     assert_eq!(entry["args"], json!(server.args));
     assert_eq!(entry["env"], json!(server.env));
-    assert_eq!(entry["exposure"], json!("hidden"));
-    let direct = (server.tools.iter()).map(|tool| (tool.clone(), json!("direct")));
-    assert_eq!(entry["toolExposure"], direct.collect::<Value>());
-    assert!(mcp["mcpServers"][tools.server_name()].is_object());
+    assert_eq!(entry["includeTools"], json!(server.tools));
+    let evys = pi_server_name(tools.server_name());
+    assert_eq!(direct_tools(&mcp), format!("{evys},{browser}"));
 
     let off = LaunchGroups {
         browser: BrowserTools::Off(Off {
@@ -282,9 +311,12 @@ fn both_profiles_start_the_browser_server_and_show_only_its_groups_tools() {
     .unwrap();
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), &off, &timing).unwrap());
-    for servers in [&mcp["mcpServers"], &hermes["mcp_servers"]] {
+    for (servers, name) in [
+        (&mcp["mcpServers"], evys.as_str()),
+        (&hermes["mcp_servers"], tools.server_name()),
+    ] {
         let names: Vec<_> = servers.as_object().unwrap().keys().collect();
-        assert_eq!(names, [tools.server_name()]);
+        assert_eq!(names, [name]);
     }
     let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
     assert!(!acp.contains(&json!(browser_name())), "{acp:?}");
@@ -569,7 +601,8 @@ fn rendered(
     let settings = Settings::defaults();
     let claude = chats_with_claude();
     let launch = launch(groups);
-    let extensions = [fixture().bridge, fixture().hook];
+    let mut extensions = fixture().installed;
+    extensions.push(fixture().hook);
     let pi = render_pi(claude.model(), tools, &launch, &extensions, prefix).unwrap();
     let hermes = |settings: &Settings| {
         let config = render_hermes(settings.model(), tools, &launch, &settings.tools());
@@ -655,7 +688,7 @@ fn the_managed_paths_cover_what_the_hook_relies_on() {
     let relied_on = [
         &[][..],
         &["/extensions", "/defaultTools", "/shellCommandPrefix"],
-        &["/mcpServers"],
+        &["/settings", "/mcpServers"],
         &[
             "/provider/userSettings",
             "/provider/disableAllHooks",

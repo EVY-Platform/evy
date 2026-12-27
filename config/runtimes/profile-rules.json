@@ -46,7 +46,9 @@
             "-builtin:llama.cpp",
             "-builtin:codemode",
             "-builtin:tool-search",
+            "-builtin:mcp",
             "!extensions/**",
+            "*/mcp-adapter/node_modules/pi-mcp-adapter",
             "*/claude-bridge/node_modules/pi-claude-bridge",
             "*/hooks/evy-hook.ts"
           ]
@@ -74,6 +76,42 @@
       ]
     },
     "mcp": {
+      "format": "json",
+      "private": true,
+      "managed": [
+        {
+          "path": "settings.*",
+          "launches": "all",
+          "entries": [
+            "toolPrefix",
+            "disableProxyTool",
+            "namespaceProxyTools",
+            "freezeDirectTools",
+            "exposeResources",
+            "directToolResultDetails",
+            "outputGuard",
+            "sampling",
+            "semanticSearch",
+            "allowInstall",
+            "allowScriptToolSave",
+            "hostConfigDiscovery",
+            "mcpFooterStatus",
+            "notifyOnStartupConnect",
+            "warnOnLargeDirectTools"
+          ]
+        },
+        {
+          "path": "mcpServers.*",
+          "launches": "some",
+          "entries": [
+            "evy_schedule_",
+            "chrome_devtools_"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "builtin_mcp": {
       "format": "json",
       "private": true,
       "managed": [

@@ -5,6 +5,7 @@
     "-builtin:llama.cpp",
     "-builtin:codemode",
     "-builtin:tool-search",
+    "-builtin:mcp",
     "!extensions/**"
   ],
   "skills": ["!skills/**"],

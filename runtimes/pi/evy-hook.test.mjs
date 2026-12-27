@@ -157,22 +157,24 @@ for (const scenario of wire.cases) {
 	});
 }
 
-// Pi gives the hook an MCP server's whole result; Hermes puts the server's structured content in the
-// result text itself, so the wire cases shared with it do not carry this.
+// pi-mcp-adapter puts an MCP server's whole result in the details; Hermes puts the server's structured
+// content in the result text itself, so the wire cases shared with it do not carry this.
 test("a completed MCP call reports the server's structured content, and a failed one its text", async () => {
 	const handlers = load([]);
 	const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
 	const text = "1: https://example.test/ [selected]";
 	const structuredContent = { pages: [{ id: 1, url: "https://example.test/", title: "é", selected: true }] };
 	const whole = JSON.stringify({ [wire.structured_content]: structuredContent });
-	const report = async (isError, limit) => {
+	const report = async (isError, limit, mcpResult) => {
 		route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: limit } };
 		await handlers.get("tool_call")({ toolCallId: "call-1", toolName: "list_pages", input: {} }, ctx);
 		route.answer = { status: 200, body: {} };
 		route.seen = [];
 		const content = [{ type: "text", text }];
-		const event = { toolCallId: "call-1", content, isError, structuredContent: { content, structuredContent } };
-		assert.equal(await handlers.get("tool_result")(event, ctx), undefined);
+		const kept = { server: "browser", ...(isError ? { error: "tool_error" } : {}) };
+		const details = { ...kept, mcpResult: mcpResult ?? { content, structuredContent } };
+		const changed = await handlers.get("tool_result")({ toolCallId: "call-1", content, isError, details }, ctx);
+		assert.deepEqual(changed, { details: kept, isError });
 		assert.equal(route.seen.length, 1);
 		return route.seen[0].body;
 	};
@@ -182,6 +184,29 @@ test("a completed MCP call reports the server's structured content, and a failed
 	const start = { result: whole.slice(0, 20), truncated: true };
 	assert.deepEqual(await report(false, 20), { ...sent, outcome: "completed", ...start });
 	assert.deepEqual(await report(false, 0), { ...sent, outcome: "completed" });
+	const summary = { omitted: true, structuredContent: { omitted: true, keyCount: 1 } };
+	assert.deepEqual(await report(false, 1000, summary), { ...sent, outcome: "completed", result: text });
+});
+
+test("an error that only pi-mcp-adapter's details tell is one, and unknown when the call was sent", async () => {
+	const ended = async (details, text = "") => {
+		const handlers = load([]);
+		const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
+		route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: 0 } };
+		await handlers.get("tool_call")({ toolCallId: "call-1", toolName: "mcp__x__y", input: {} }, ctx);
+		route.answer = { status: 200, body: {} };
+		route.seen = [];
+		const event = { toolCallId: "call-1", content: [{ type: "text", text }], isError: false, details };
+		const changed = await handlers.get("tool_result")(event, ctx);
+		assert.equal(changed.isError, true);
+		return route.seen[0].body.outcome;
+	};
+	assert.equal(await ended({ error: "call_failed" }, "Failed to call tool: fetch failed"), "unknown");
+	assert.equal(await ended({ error: "aborted" }), "unknown");
+	const returned = { error: "tool_error", mcpResult: { content: [], isError: true } };
+	assert.equal(await ended(returned, "Error: the page timed out"), "failed");
+	const unreached = "MCP server is not available (connection refused)";
+	assert.equal(await ended({ error: "server_unavailable" }, unreached), "failed");
 });
 
 test("an error the tool returned is failed, and an end that may hide a done action is unknown", async () => {

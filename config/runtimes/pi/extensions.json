@@ -1,0 +1,25 @@
+{
+  "install": {
+    "command": ["{node_bin}/npm", "ci", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"],
+    "env": {
+      "npm_config_cache": "{cache}",
+      "npm_config_userconfig": "{folder}/npmrc",
+      "npm_config_globalconfig": "{folder}/npmrc-global",
+      "npm_config_update_notifier": "false"
+    },
+    "cache": "npm-cache",
+    "record": "installed.sha256"
+  },
+  "mcp_adapter": {
+    "folder": "mcp-adapter",
+    "loads": "node_modules/pi-mcp-adapter",
+    "step": "installing what Pi reaches its tools through…",
+    "failure": "pi-mcp-adapter, through which Pi reaches the browser and EVY's own tools, could not be installed"
+  },
+  "claude_bridge": {
+    "folder": "claude-bridge",
+    "loads": "node_modules/pi-claude-bridge",
+    "step": "installing what Pi reaches Claude through…",
+    "failure": "pi-claude-bridge, through which Pi reaches Claude, could not be installed"
+  }
+}

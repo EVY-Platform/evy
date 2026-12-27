@@ -690,7 +690,10 @@ pub struct PiLayout {
     pub extension: String,
     pub models: String,
     pub settings: String,
+    /// The settings and servers of `pi-mcp-adapter`.
     pub mcp: String,
+    /// The servers of the MCP client that is part of Pi.
+    pub builtin_mcp: String,
     pub system_prompt: String,
 }
 
