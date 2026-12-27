@@ -1,0 +1,77 @@
+{
+  "os": "macos",
+  "program": "/usr/bin/osascript",
+  "arguments": ["-l", "JavaScript"],
+  "not_allowed": "-1743",
+  "hermes_toolset": "evy-notes",
+  "limits": {
+    "wait_s": 60,
+    "found": 10,
+    "text_characters": 12000,
+    "result_bytes": 131072
+  },
+  "tools": {
+    "notes_search": {
+      "description": "Find notes in the owner's Apple Notes. Gives the id and title of each, the last changed first.",
+      "changes": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words the note has to contain. Leave out for the latest notes."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "notes_read": {
+      "description": "Read one note.",
+      "changes": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "From notes_search." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    "notes_create": {
+      "description": "Create a note in the owner's Apple Notes.",
+      "changes": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "text": { "type": "string", "description": "Plain text below the title." }
+        },
+        "required": ["title", "text"],
+        "additionalProperties": false
+      }
+    },
+    "notes_append": {
+      "description": "Add text at the end of a note.",
+      "changes": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "From notes_search or notes_create." },
+          "text": { "type": "string", "description": "Plain text." }
+        },
+        "required": ["id", "text"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "errors": {
+    "arguments": "A value this tool needs is missing, so nothing was done.",
+    "no_note": "There is no such note. Find its id with notes_search.",
+    "locked": "This note is locked with a password, so EVY cannot read or change it.",
+    "attachments": "This note has attachments, which it would lose if EVY wrote to it, so EVY left it as it is. Create a new note instead.",
+    "not_allowed": "macOS does not let EVY use the Notes app, so nothing was done. The owner can allow it in System Settings, Privacy & Security, Automation.",
+    "failed": "The Notes app could not do this, and nothing was changed.",
+    "late": "The Notes app gave no answer. macOS may be asking the owner whether EVY may use it.",
+    "unsure": "The connection to the Notes app ended before it confirmed this, so the note may have been written or not. Look with notes_search before trying again. macOS may be asking the owner whether EVY may use the app."
+  }
+}
