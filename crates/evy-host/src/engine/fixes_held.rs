@@ -37,10 +37,18 @@ fn tools_of(part: PartId) -> Vec<&'static str> {
     tool.map_or_default(|tool| registry.needed_first(tool).unwrap_or_default())
 }
 
+/// The tools that are installed before `part` works, those of the browser with an agent's.
+pub(super) fn installed_with(part: PartId) -> Vec<&'static str> {
+    let Some(kind) = part.as_agent() else {
+        return tools_of(part);
+    };
+    let tools = deps::registry().and_then(|registry| registry.run_by(kind));
+    tools.unwrap_or_default()
+}
+
 /// The preparation of the agent `kind` installs `tool`, for itself or for the browser tools.
 fn runs_from(kind: RuntimeKind, tool: &str) -> bool {
-    let tools = deps::registry().and_then(|registry| registry.run_by(kind));
-    tools.is_ok_and(|tools| tools.contains(&tool))
+    installed_with(PartId::agent(kind)).contains(&tool)
 }
 
 impl Core {

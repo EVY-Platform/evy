@@ -201,8 +201,13 @@ impl ToolManager {
     /// Where every tool is now, from reading alone and without waiting for another host. While one
     /// changes the tools, those that are not found are left out: they may be there in a moment.
     pub async fn observe(&self) -> Result<Vec<Looked>> {
+        self.observe_those(|_| true).await
+    }
+
+    /// [`Self::observe`], of the tools whose name is `wanted` alone. What one of them needs is `wanted` too.
+    pub(crate) async fn observe_those(&self, wanted: impl Fn(&str) -> bool) -> Result<Vec<Looked>> {
         let mut all = Vec::new();
-        for tool in &self.tools {
+        for tool in self.tools.iter().filter(|tool| wanted(&tool.name)) {
             let looked = tool.looked(LookBy::Reading, &all).await;
             all.push(looked);
         }

@@ -373,6 +373,8 @@ pub(super) struct Mend {
     pub(super) repeated: bool,
     /// How much of the model was there when I stopped its download.
     pub(super) got: Option<String>,
+    /// What of it was not on this computer when EVY first started here, as I read it.
+    pub(super) absent: Vec<String>,
     /// What I read when the version put back works.
     pub(super) did: Option<String>,
     /// What is wrong with the other agent, which cannot stand in for this one.
@@ -404,6 +406,8 @@ struct SavedMend {
     no_network: bool,
     repeated: bool,
     got: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    absent: Vec<String>,
     other: Option<String>,
     /// The fix that was made, which counts as made.
     in_hand: Option<FixKind>,
@@ -551,6 +555,7 @@ impl Mend {
             no_network: false,
             repeated: false,
             got: None,
+            absent: Vec::new(),
             did: None,
             other: None,
             state: State::Waiting,
@@ -660,6 +665,10 @@ impl Mend {
                 return Some(fill(&texts.still_running, &[("left", &left.join(", "))]));
             }
             State::Stopping { .. } => return Some(texts.stopping.clone()),
+            // Its own start installs it.
+            State::Waiting | State::Judging { .. } if step.is_some() && !self.absent.is_empty() => {
+                (Some(FixKind::Install), step)
+            }
             State::Waiting | State::Judging { .. } => (None, step),
             State::Working(hand) => (Some(hand.kind), hand.step.as_deref().or(step)),
         };
@@ -844,6 +853,7 @@ impl Mend {
             no_network: self.no_network,
             repeated: self.repeated,
             got: self.got.clone(),
+            absent: self.absent.clone(),
             other: self.other.clone(),
             in_hand,
             end,
@@ -863,7 +873,7 @@ impl Fix {
     }
 
     /// The fix of the message about `subject`, as the last run left it in `kept`. What was in hand then
-    /// is spent.
+    /// is spent, but for the first install of what was never there: that goes on.
     pub(super) fn restored(subject: String, kept: String) -> Result<Fix> {
         let saved: Saved = serde_json::from_str(&kept).context("reading how far a fix is")?;
         let mends = saved.0.into_iter().map(|saved| {
@@ -876,11 +886,13 @@ impl Fix {
                 no_network: saved.no_network,
                 repeated: saved.repeated,
                 got: saved.got,
+                absent: saved.absent,
                 did: None,
                 other: saved.other,
                 state: saved.end.map_or(State::Waiting, State::Ended),
             };
-            if let Some(kind) = saved.in_hand {
+            let first = |kind: &FixKind| *kind == FixKind::Install && !mend.absent.is_empty();
+            if let Some(kind) = saved.in_hand.filter(|kind| !first(kind)) {
                 let reason = REPAIR_TEXT.fix.record.interrupted.clone();
                 mend.spend(kind, How::Failed(reason), true);
             }

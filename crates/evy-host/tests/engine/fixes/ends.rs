@@ -13,10 +13,11 @@ fn managed(bench: &Bench) -> (Arc<FakeTool>, Opts) {
     let ollama = FakeTool::new("ollama");
     ollama.publish("1.0.0");
     let opts = with_tools(bench, &[&ollama]);
+    start::ran_before(&bench.fixture);
     (ollama, opts)
 }
 
-fn with_tools(bench: &Bench, tools: &[&Arc<FakeTool>]) -> Opts {
+pub(super) fn with_tools(bench: &Bench, tools: &[&Arc<FakeTool>]) -> Opts {
     let dir = bench.fixture.dir.parent().unwrap();
     let tools: Vec<Arc<FakeTool>> = tools.iter().map(|tool| (*tool).clone()).collect();
     let manager = FakeTool::manager(dir, &tools).unwrap();
@@ -182,6 +183,7 @@ async fn a_fix_that_waits_for_another_install_is_not_silent() {
     for tool in [&ollama, &hermes] {
         tool.publish("1.0.0");
     }
+    start::ran_before(&bench.fixture);
     let mut host = bench
         .ready_with(with_tools(&bench, &[&ollama, &hermes]))
         .await;

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use evy_contracts::fill;
 use evy_contracts::installs::ToolAction;
 use evy_contracts::messages::{HoldReason, MessageButton, MessageKind, STOP_FIX, SettingsPage};
-use evy_contracts::parts::{PartId, REPAIR_TEXT};
+use evy_contracts::parts::{FixKind, PartId, REPAIR_TEXT};
 
 use super::Core;
 use super::fixes_state::{AfterHand, By, End, Fix, FixHandler, Mend, State, Target};
@@ -44,7 +44,7 @@ impl Core {
     pub(super) fn stop_fix(&mut self, target: &Target) {
         let by = match self.fixes.mend(target).map(|mend| &mend.state) {
             Some(State::Working(hand)) => Some(hand.by.clone()),
-            _ => self.launch_of(target).then_some(By::Launch),
+            _ => self.own_start_of(target),
         };
         if matches!(by, Some(By::Launch)) && self.stop_browser_install_of_launch() {
             return;
@@ -112,6 +112,11 @@ impl Core {
         ) && (kind.zip(self.fixes.mend_mut(target)))
             .is_some_and(|(kind, mend)| mend.goes_to(kind, &list));
         match *target {
+            // I stopped its first install, which is no fix of its list.
+            Target::Part(PartId::Classifier) if kind == Some(FixKind::Install) => {
+                self.start_checker();
+                self.set_state(target, State::Waiting);
+            }
             Target::Part(part) if !goes_straight => {
                 let op = self.prove(part);
                 self.set_state(target, State::judging(kind, None, op));
@@ -177,23 +182,35 @@ impl Core {
     fn saying_of(&self, fix: &Fix, open: bool) -> Saying {
         let texts = &REPAIR_TEXT.fix;
         let going: Vec<&Mend> = fix.mends.iter().filter(|mend| mend.goes_on()).collect();
-        let mut lines = Vec::new();
-        if !going.is_empty() {
-            let troubles: Vec<&str> = going.iter().map(|mend| mend.trouble.as_str()).collect();
+        let first = fix.is_first_start();
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(fix.installing());
+        // What is installed for the first time is no trouble.
+        let broke = going.iter().filter(|mend| !first || !mend.is_expected());
+        let troubles: Vec<&str> = broke.map(|mend| mend.trouble.as_str()).collect();
+        if !troubles.is_empty() {
             let values = [("trouble", &*troubles.join(". "))];
             lines.push(fill(&texts.working, &values));
         }
         lines.extend(fix.mends.iter().filter_map(|mend| match &mend.state {
+            // It never broke: it waits for what is told of, or works now.
+            State::Parked | State::Ended(End::Ready(_)) if first => None,
             State::Parked => Some(mend.told(&End::Told { because: None })),
             _ => Some(mend.told(mend.end()?)),
         }));
+        if lines.is_empty() {
+            lines.push(REPAIR_TEXT.first_start.ready.clone());
+        }
         let progress: Vec<String> = (going.iter())
             .filter_map(|mend| {
-                let step = match mend.target {
-                    Target::Part(part) => self.part_now(part).and_then(|status| status.step),
+                let status = match mend.target {
+                    Target::Part(part) => self.part_now(part),
                     Target::Tool(_) | Target::Update(_) => None,
                 };
-                mend.progress(step.as_deref())
+                if first && self.is_in_line(mend, status.as_ref()) {
+                    return None;
+                }
+                mend.progress(status.and_then(|status| status.step).as_deref())
             })
             .collect();
         let stopping = (going.iter()).any(|m| matches!(m.state, State::Stopping { .. }));

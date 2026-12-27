@@ -33,6 +33,9 @@ crate::wire_enum! {
 /// The answer to the message of a fix that ends it.
 pub const STOP_FIX: &str = "stop";
 
+/// The subject of the message about all that EVY installs on a computer it is new to.
+pub const FIRST_START: &str = "first_start";
+
 /// Why EVY does not go on with an install or a fix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

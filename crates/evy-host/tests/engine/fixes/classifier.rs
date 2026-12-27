@@ -15,14 +15,14 @@ const CLASSIFIER: PartId = PartId::Classifier;
 const NAME: &str = "the part that checks each step";
 
 /// The folder of the classifier's library, and the tool that EVY installs into it.
-struct Library {
-    folder: tempfile::TempDir,
-    tool: Arc<FakeTool>,
+pub(super) struct Library {
+    pub(super) folder: tempfile::TempDir,
+    pub(super) tool: Arc<FakeTool>,
 }
 
 impl Library {
     /// `content` stands where the library belongs.
-    fn new(content: Option<&str>) -> Library {
+    pub(super) fn new(content: Option<&str>) -> Library {
         let folder = tempfile::tempdir().unwrap();
         if let Some(content) = content {
             std::fs::write(folder.path().join(file()), content).unwrap();
@@ -32,7 +32,7 @@ impl Library {
     }
 
     /// From now on an install puts the real library there.
-    fn is_published(&self) {
+    pub(super) fn is_published(&self) {
         let place = self.place();
         self.tool.on_install(move || put_real(&place));
     }
@@ -93,6 +93,7 @@ fn manager(fixture: &HostFixture, tool: &Arc<FakeTool>) -> Arc<ToolManager> {
 
 /// A host whose classifier is not ready yet.
 fn starts(fixture: &HostFixture, opts: Opts) -> Host {
+    start::ran_before(fixture);
     Host::start(&fixture.dir, &fixture.fakes, opts)
 }
 

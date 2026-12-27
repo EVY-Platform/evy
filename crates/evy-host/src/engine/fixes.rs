@@ -116,6 +116,7 @@ impl Core {
             self.take_failed_parts();
         }
         self.note_model_failure();
+        self.note_absent_model();
         self.tend_browser_server();
         for target in self.fixes.targets() {
             while self.stop.get().is_none() && self.go_on_with(&target, busy) {}
@@ -542,7 +543,7 @@ impl Core {
             AfterHand::Failed(why) => why.clone(),
             AfterHand::Again => REPAIR_TEXT.fix.record.needs.clone(),
         };
-        let launching = self.launch_of(target);
+        let own = self.own_start_of(target);
         let got = match &self.snap.model.state {
             ModelState::Pulling {
                 completed, total, ..
@@ -557,10 +558,11 @@ impl Core {
         }
         let (kind, by, stopper) = match &mend.state {
             State::Working(hand) => (Some(hand.kind), hand.by.clone(), hand.stopper.clone()),
-            State::Judging { kind, .. } if launching => (*kind, By::Launch, Stopper::default()),
-            State::Waiting if launching => {
-                let kind = Some(FixKind::Install);
-                (kind, By::Launch, Stopper::default())
+            State::Judging { kind, .. } if let Some(by) = &own => {
+                (*kind, by.clone(), Stopper::default())
+            }
+            State::Waiting if let Some(by) = &own => {
+                (Some(FixKind::Install), by.clone(), Stopper::default())
             }
             State::Judging { .. } | State::Waiting => {
                 if let AfterHand::Held(tool) = then {
@@ -587,6 +589,7 @@ impl Core {
             }
             By::Tool(tool) => self.tools.end_for_fix(tool, why).unwrap_or_else(|| {
                 left = Some((Vec::new(), self.clock.now()));
+                self.withdrew(tool);
                 // Another part that waited for the same install asks again, or is held too.
                 for mend in self.fixes.works_with(tool) {
                     mend.state = State::Waiting;
