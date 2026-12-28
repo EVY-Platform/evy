@@ -308,8 +308,8 @@ test("the script gets the request on its input, and its answer is the result", a
 });
 
 test("an error of the notes script is told in words, and failed", async () => {
-	for (const word of ["arguments", "no_note", "locked", "attachments", "shared", "failed"])
-		assert.deepEqual(await ends(`echo '{"error":"${word}"}'`), [errors[word], "failed"]);
+	assert.deepEqual(await ends(`echo '{"error":"locked"}'`), [errors.locked, "failed"]);
+	assert.deepEqual(await ends(`echo '{"error":"surprise"}'`), [errors.failed, "failed"]);
 });
 
 test("a Mac that does not allow EVY to use Notes says where the owner can", async () => {

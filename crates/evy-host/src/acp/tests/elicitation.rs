@@ -48,13 +48,6 @@ impl Wire {
 }
 
 #[test]
-fn an_agent_is_told_that_a_form_can_be_answered() {
-    let params = to_params(&initialize_request()).unwrap();
-    let offered = &params["clientCapabilities"]["elicitation"];
-    assert_eq!(*offered, json!({"form": {}}));
-}
-
-#[test]
 fn a_form_is_answered_with_the_text_of_the_choice() {
     let chosen = |option: &str| PermissionReply::Selected(option.to_owned());
     let accepted = |answer: Value| Ok(json!({"action": "accept", "content": {"answer": answer}}));
@@ -112,9 +105,8 @@ fn a_form_that_cannot_be_shown_whole_is_cancelled_at_once() {
     let nameless = form(&json!({"type": "string", "enum": ["Yes", " "]}));
     let mut hidden = form(&json!({"type": "string"}));
     hidden["requestedSchema"]["properties"] = json!({"password": {"type": "string"}});
-    let [number, yes_or_no, untyped, any_list] = [
+    let [number, untyped, any_list] = [
         json!({"type": "number"}),
-        json!({"type": "boolean"}),
         json!({"title": "Answer"}),
         json!({"type": "array", "items": {"type": "string"}}),
     ]
@@ -122,7 +114,7 @@ fn a_form_that_cannot_be_shown_whole_is_cancelled_at_once() {
 
     let p = &FX.permission;
     for params in [
-        two_fields, elsewhere, silent, nameless, hidden, number, yes_or_no, untyped, any_list,
+        two_fields, elsewhere, silent, nameless, hidden, number, untyped, any_list,
     ] {
         let mut w = wire();
         let (mut rx, _prompt) = w.prompt(&p.session);

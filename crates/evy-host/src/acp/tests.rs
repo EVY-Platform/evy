@@ -793,7 +793,7 @@ async fn close_withdraws_waiting_permission_requests() {
 }
 
 #[test]
-fn initialize_names_this_build_and_offers_no_files_or_terminal() {
+fn initialize_names_this_build_and_offers_forms_but_no_files_or_terminal() {
     let params = to_params(&initialize_request()).unwrap();
     assert_eq!(params["clientInfo"]["name"], ACP.client_name);
     assert_eq!(params["clientInfo"]["version"], APP_VERSION);
@@ -801,6 +801,7 @@ fn initialize_names_this_build_and_offers_no_files_or_terminal() {
     assert_eq!(offered["fs"]["readTextFile"], false);
     assert_eq!(offered["fs"]["writeTextFile"], false);
     assert_eq!(offered["terminal"], false);
+    assert_eq!(offered["elicitation"], json!({"form": {}}));
 }
 
 #[test]

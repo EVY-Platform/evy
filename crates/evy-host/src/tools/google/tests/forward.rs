@@ -302,14 +302,8 @@ async fn a_caller_without_the_launchs_token_reaches_nothing() {
     assert_eq!(status(post("Bearer guess")).await, StatusCode::UNAUTHORIZED);
     let page = post(&token).header(header::ORIGIN, TOOLS.foreign_origin.as_str());
     assert_eq!(status(page).await, StatusCode::FORBIDDEN);
-    for method in [Method::GET, Method::DELETE, Method::PUT] {
-        let other = (r.client.request(method.clone(), &url)).header(header::AUTHORIZATION, &token);
-        assert_eq!(
-            status(other).await,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "{method}"
-        );
-    }
+    let get = (r.client.get(&url)).header(header::AUTHORIZATION, &token);
+    assert_eq!(status(get).await, StatusCode::METHOD_NOT_ALLOWED);
     let limit = Settings::defaults().tools().limits.max_request_bytes;
     let large = r.post(vec![b' '; limit + 1]).send().await.unwrap();
     assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);

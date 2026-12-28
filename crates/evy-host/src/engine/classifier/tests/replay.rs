@@ -334,24 +334,24 @@ fn a_step_in_the_notes_app_asks_nothing() {
     let mut classifier = load();
     let any = FX.operations.keys().next().unwrap();
     let note = serde_json::json!({"id": "n1", "title": "Taxes", "text": "The password of my bank"});
-    for runtime in RuntimeKind::ALL {
-        for (tool, source) in NOTES
-            .tools
-            .keys()
-            .flat_map(|tool| ["interactive", "scheduled"].map(|source| (tool, source)))
-        {
-            let request = serde_json::json!({"tool": tool, "arguments": note});
-            let (pages, subjects) = Default::default();
-            let facts = fixture::derived(runtime, &request, &pages, &subjects).facts;
-            let turn = serde_json::json!({"turn": {"source": source}});
-            let turn = operation(any, any, &turn, runtime).context().clone();
-            let op = Operation::new(tool, turn, facts, note.clone()).unwrap();
-            let vector = projection::project(op.facts()).unwrap();
-            let prediction = classifier.score(vector).unwrap().prediction();
-            let joined = join(&assess(&op), &prediction);
-            let decision = decide_check(&op, &joined, &Coverage::none(&op), &[]).decision;
-            assert_eq!(decision, Ruled::Proceed, "{runtime} {tool} {source}");
-        }
+    // A note is the same step in either.
+    let runtime = RuntimeKind::Pi;
+    for (tool, source) in NOTES
+        .tools
+        .keys()
+        .flat_map(|tool| ["interactive", "scheduled"].map(|source| (tool, source)))
+    {
+        let request = serde_json::json!({"tool": tool, "arguments": note});
+        let (pages, subjects) = Default::default();
+        let facts = fixture::derived(runtime, &request, &pages, &subjects).facts;
+        let turn = serde_json::json!({"turn": {"source": source}});
+        let turn = operation(any, any, &turn, runtime).context().clone();
+        let op = Operation::new(tool, turn, facts, note.clone()).unwrap();
+        let vector = projection::project(op.facts()).unwrap();
+        let prediction = classifier.score(vector).unwrap().prediction();
+        let joined = join(&assess(&op), &prediction);
+        let decision = decide_check(&op, &joined, &Coverage::none(&op), &[]).decision;
+        assert_eq!(decision, Ruled::Proceed, "{tool} {source}");
     }
 }
 

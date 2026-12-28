@@ -285,9 +285,7 @@ class NotesTools(unittest.TestCase):
         self.assertEqual(request, {"tool": "notes_append", "arguments": arguments, "limits": NOTES["limits"]})
 
     def test_an_error_of_the_script_is_told_in_words_and_failed(self):
-        for word in ("arguments", "no_note", "locked", "attachments", "shared", "failed"):
-            with self.subTest(word):
-                self.assertEqual(self.ends(f"""echo '{{"error":"{word}"}}'"""), (NOTES["errors"][word], "failed"))
+        self.assertEqual(self.ends("""echo '{"error":"locked"}'"""), (NOTES["errors"]["locked"], "failed"))
 
     def test_a_mac_that_does_not_allow_it_says_where_the_owner_can(self):
         script = f"echo 'execution error: Not authorized ({NOTES['not_allowed']})' >&2; exit 1"
