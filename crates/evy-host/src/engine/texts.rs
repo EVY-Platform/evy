@@ -44,8 +44,6 @@ pub(super) struct AccountTexts {
     pub not_removed: String,
     /// Google did not end the sign-in of `{account}`.
     pub still_at_google: String,
-    /// With `{agent}` and `{reason}`.
-    pub not_written: String,
 }
 
 #[derive(Debug, Deserialize)]

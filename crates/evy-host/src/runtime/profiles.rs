@@ -65,8 +65,6 @@ pub(crate) struct PiRules {
     pub models: FileRules,
     pub settings: FileRules,
     pub mcp: FileRules,
-    /// The file of the MCP client that is part of Pi, which EVY turns off: EVY's servers leave it.
-    pub builtin_mcp: FileRules,
     /// Written only for a Pi that chats with Claude.
     pub claude_bridge: FileRules,
     pub system_prompt: FileRules,
@@ -562,7 +560,7 @@ pub(crate) fn render_pi(
         .into_iter()
         .collect();
     if launch.google {
-        servers.extend(tools.map_or_default(pi_google));
+        servers.extend(tools.map_or_default(|tools| google::pi_servers(tools, &t.pi_mcp)));
     }
     if let Some(browser) = launch.browser.server() {
         let mut server = t.pi_mcp.server(&browser.tools);
@@ -646,17 +644,14 @@ pub(crate) fn render_hermes(
             "url": format!("${{{}}}", names.url),
             "headers": {"Authorization": format!("${{{}}}", names.authorization)},
         }});
-    }
-    if launch.google && tools.is_some() {
-        let google = hermes_google(true, timing);
-        for (name, server) in google["mcp_servers"].as_object().into_iter().flatten() {
-            config["mcp_servers"][name] = server.clone();
+        let google = google::hermes_servers(hermes_hook_timeout(timing));
+        for (name, server) in google.filter(|_| launch.google) {
+            config["platform_toolsets"]["acp"]
+                .as_array_mut()
+                .expect("checked at load")
+                .push(json!(name));
+            config["mcp_servers"][name] = server;
         }
-        let toolsets = google["platform_toolsets"]["acp"].as_array().cloned();
-        config["platform_toolsets"]["acp"]
-            .as_array_mut()
-            .expect("checked at load")
-            .extend(toolsets.into_iter().flatten());
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
     if let Some(server) = launch.browser.server() {
@@ -672,21 +667,6 @@ pub(crate) fn render_hermes(
         });
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
-}
-
-/// Google's servers in Pi's profile.
-pub(crate) fn pi_google(tools: &ToolEndpoint) -> Map<String, Value> {
-    google::pi_servers(tools, &TEMPLATES.pi_mcp)
-}
-
-/// Google's part of Hermes' `config.yaml`, or that it has none.
-pub(crate) fn hermes_google(connected: bool, timing: &ToolSettings) -> Value {
-    let mut servers = Map::new();
-    if connected {
-        servers = google::hermes_servers(hermes_hook_timeout(timing));
-    }
-    let toolsets: Vec<&String> = servers.keys().collect();
-    json!({"platform_toolsets": {"acp": toolsets}, "mcp_servers": servers})
 }
 
 /// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway

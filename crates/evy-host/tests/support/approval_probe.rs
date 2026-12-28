@@ -184,10 +184,6 @@ impl RuntimeAdapter for Hooked {
         self.inner.use_google(connected);
     }
 
-    fn write_google(&self, connected: bool) -> Result<()> {
-        self.inner.write_google(connected)
-    }
-
     fn write_model(&self, model: &ModelSettings) -> Result<PutBack> {
         self.inner.write_model(model)
     }

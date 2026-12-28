@@ -35,7 +35,7 @@ async fn host(kind: RuntimeKind, reading: Value) -> (HostFixture, Host) {
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     // The account was connected in an earlier run, so the agent starts once more with it.
     waits::until("a launch with the account", TIMING.timeout(), || {
-        fake.google() == (true, 1) && fake.starts() == 2
+        fake.google() && fake.starts() == 2
     })
     .await;
     host.wait_ready(kind).await;

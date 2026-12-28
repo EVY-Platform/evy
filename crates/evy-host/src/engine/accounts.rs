@@ -95,10 +95,6 @@ impl Core {
             Ok(Some(left)) => fill(&TEXT.accounts.still_at_google, &[("account", &left)]),
             Err(why) => fill(failed, &[("reason", &why)]),
         };
-        self.account_failed(failure);
-    }
-
-    fn account_failed(&mut self, failure: String) {
         self.log.warn(Component::Engine, failure.clone());
         self.accounts.failure = Some(failure);
     }
@@ -127,18 +123,9 @@ impl Core {
             "the agents have no Google account now"
         };
         self.log.info(Component::Engine, line);
-        let mut in_use = true;
         for kind in RuntimeKind::ALL {
-            if let Err(e) = self.adapter(kind).write_google(connected) {
-                let (agent, reason) = (kind.display_name(), format!("{e:#}"));
-                let told = [("agent", agent), ("reason", &reason)];
-                self.account_failed(fill(&TEXT.accounts.not_written, &told));
-                in_use &= kind != self.kind;
-            }
+            self.adapter(kind).use_google(connected);
         }
-        // It would not start on a profile that EVY cannot write.
-        if in_use {
-            self.restart_by_me();
-        }
+        self.restart_by_me();
     }
 }

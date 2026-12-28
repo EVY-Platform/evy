@@ -4,6 +4,7 @@ use evy_contracts::fill;
 use evy_contracts::runtime_names::{Feature, Features, ToolGroup};
 use evy_test_support::environment;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
@@ -94,7 +95,6 @@ struct Layout {
     sessions: String,
     workspace: String,
     mcp: String,
-    builtin_mcp: String,
     system: String,
     settings: String,
     models: String,

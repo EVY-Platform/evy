@@ -3,6 +3,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
+use crate::config::google::GOOGLE;
 
 fn launch(a: &HermesAdapter) -> Result<ModelBinding> {
     a.write_files(&a.launch_now(), None)
@@ -182,9 +183,6 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
 fn googles_servers_enter_and_leave_the_profile_with_the_account() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter(tmp.path());
-    a.write_google(true).unwrap();
-    assert!(!a.config_path().exists(), "the next launch writes it");
-    a.write_google(false).unwrap();
     launch_with(&a, &ToolEndpoint::fixture()).unwrap();
     edit(&a, |mine| {
         mine["mcp_servers"]["mine"] = json!({"url": FX.mine.address});
@@ -192,25 +190,22 @@ fn googles_servers_enter_and_leave_the_profile_with_the_account() {
     });
     let before = tree(&a);
 
-    a.write_google(true).unwrap();
-    let with = tree(&a);
-    let google = profiles::hermes_google(true, &a.timing);
-    let names = google["platform_toolsets"]["acp"].as_array().unwrap();
-    let mut toolsets = before["platform_toolsets"]["acp"]
-        .as_array()
-        .unwrap()
-        .clone();
-    toolsets.extend(names.iter().cloned());
-    assert_eq!(with["platform_toolsets"]["acp"], json!(toolsets));
-    let mut servers = before["mcp_servers"].as_object().unwrap().clone();
-    servers.extend(google["mcp_servers"].as_object().unwrap().clone());
-    assert_eq!(with["mcp_servers"], json!(servers));
-    // The next launch has them too, and changes nothing.
+    a.use_google(true);
     launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
-    assert_eq!(tree(&a), with);
+    let with = tree(&a);
+    let (mut toolsets, mut servers) = (
+        before["platform_toolsets"]["acp"].clone(),
+        before["mcp_servers"].clone(),
+    );
+    for name in GOOGLE.servers.keys() {
+        push(&mut toolsets, name);
+        servers[name] = with["mcp_servers"][name].clone();
+        assert!(servers[name].is_object(), "{name}");
+    }
+    assert_eq!(with["platform_toolsets"]["acp"], toolsets);
+    assert_eq!(with["mcp_servers"], servers);
 
-    a.write_google(false).unwrap();
-    assert_eq!(tree(&a), before);
+    a.use_google(false);
     launch_with(&a, &ToolEndpoint::fixture()).unwrap();
     assert_eq!(tree(&a), before);
 }

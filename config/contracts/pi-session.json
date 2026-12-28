@@ -20,7 +20,6 @@
     "models": "models.json",
     "settings": "settings.json",
     "mcp": "mcp-adapter.json",
-    "builtin_mcp": "mcp.json",
     "system_prompt": "SYSTEM.md"
   }
 }

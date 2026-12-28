@@ -507,8 +507,6 @@
     "allow_once": {"value": "ALLOW_ONCE", "label": "Allow once"},
     "refuse": {"value": "DENY_ONCE", "label": "Don't allow"},
     "in_steps": {
-      "method": {"field": "method", "is": "select"},
-      "title": "title",
       "opens": "MCP Input Request\nServer: {server}\n\n",
       "go_on": "Continue",
       "choice": "{label} ({value})",
@@ -518,7 +516,6 @@
       "decline": "Decline"
     },
     "at_once": {
-      "question": "question",
       "opens": "{server} asks: ",
       "choices": {"from": "(one of: ", "between": ", ", "to": "; "}
     }

@@ -186,10 +186,6 @@ pub(crate) struct Choice {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InSteps {
-    /// What the raw input of every such question has.
-    pub method: RawField,
-    /// The raw input's field with the text.
-    pub title: String,
     /// How the first starts, with `{server}`, and how EVY goes on.
     pub opens: String,
     pub go_on: String,
@@ -204,16 +200,7 @@ pub(crate) struct InSteps {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawField {
-    pub field: String,
-    pub is: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AtOnce {
-    /// The raw input's field with the text.
-    pub question: String,
     /// How it starts, with `{server}`.
     pub opens: String,
     /// Where the text names the choices, when they are too many for Hermes to offer.

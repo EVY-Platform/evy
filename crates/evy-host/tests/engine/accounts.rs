@@ -68,16 +68,18 @@ impl HostFixture {
         Box::pin(Host::ready(&self.dir, &self.fakes, with(google))).await
     }
 
-    /// Whether each agent has Google's servers, and how often its profile was changed for them.
-    fn google(&self) -> [(bool, usize); 2] {
+    /// Whether the next start of each agent has Google's servers.
+    fn google(&self) -> [bool; 2] {
         [self.fakes.pi.google(), self.fakes.hermes.google()]
     }
 
-    async fn until_given(&self, want: (bool, usize)) {
-        waits::until("both profiles", TIMING.timeout(), || {
-            self.google() == [want; 2]
+    /// Waits until Pi was started `times` times and is ready.
+    async fn until_started(&self, host: &mut Host, times: usize) -> HostSnapshot {
+        waits::until("the restart", TIMING.timeout(), || {
+            self.fakes.pi.starts() == times
         })
         .await;
+        host.wait_ready(RuntimeKind::Pi).await
     }
 }
 
@@ -118,15 +120,11 @@ async fn both_agents_get_the_account_i_connect_and_the_one_that_runs_starts_agai
     let mut host = fixture.start_with_google(&google).await;
     let shown = host.snap().google;
     assert!(shown.set_up && shown.account.is_none() && !shown.signing_in);
-    assert_eq!(fixture.google(), [(false, 0); 2]);
+    assert_eq!(fixture.google(), [false; 2]);
 
     assert_eq!(host.connect("code=good").await, StatusCode::OK);
-    fixture.until_given((true, 1)).await;
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 2
-    })
-    .await;
-    let shown = host.wait_ready(RuntimeKind::Pi).await.google;
+    let shown = fixture.until_started(&mut host, 2).await.google;
+    assert_eq!(fixture.google(), [true; 2]);
     assert!(!shown.signing_in, "{shown:?}");
     assert_eq!(shown.account.unwrap().email, ME);
     assert_eq!(shown.failure, None);
@@ -142,7 +140,7 @@ async fn both_agents_get_the_account_i_connect_and_the_one_that_runs_starts_agai
         .wait_snap("the locked store", |s| s.google.failure.is_some())
         .await;
     assert_eq!(locked.google.account, None);
-    assert_eq!(next.google(), [(true, 0); 2]);
+    assert_eq!(next.google(), [true; 2]);
     assert_eq!(next.fakes.pi.starts(), 1);
     host.shutdown().await;
 }
@@ -152,12 +150,8 @@ async fn removing_the_account_waits_for_the_task_before_the_agent_starts_again()
     let (google, refused) = google(Some(ME)).await;
     let fixture = HostFixture::new();
     let mut host = fixture.start_with_google(&google).await;
-    fixture.until_given((true, 1)).await;
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 2
-    })
-    .await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    fixture.until_started(&mut host, 2).await;
+    assert_eq!(fixture.google(), [true; 2]);
 
     refused.also("/revoke");
     fixture.fakes.pi.hold_turns().unwrap();
@@ -175,22 +169,18 @@ async fn removing_the_account_waits_for_the_task_before_the_agent_starts_again()
     assert!(!google.keeps_a_sign_in());
     let refusal = host.list_mail_tools().await["error"]["message"].to_string();
     assert!(refusal.contains("No Google account"), "{refusal}");
-    let changed = || fixture.google() != [(true, 1); 2] || fixture.fakes.pi.starts() != 2;
+    let changed = || fixture.google() != [true; 2] || fixture.fakes.pi.starts() != 2;
     waits::never("a change during the task", changed).await;
 
     assert!(host.stop(&chat).await.cancelled);
-    fixture.until_given((false, 2)).await;
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 3
-    })
-    .await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    fixture.until_started(&mut host, 3).await;
+    assert_eq!(fixture.google(), [false; 2]);
     host.shutdown().await;
 
     let next = HostFixture::new();
     std::fs::rename(&fixture.dir, &next.dir).unwrap();
     let mut host = next.start_with_google(&google).await;
-    assert_eq!(next.google(), [(false, 0); 2]);
+    assert_eq!(next.google(), [false; 2]);
     host.shutdown().await;
 }
 
@@ -200,11 +190,7 @@ async fn an_account_i_connect_during_a_task_is_not_used_before_the_agent_starts_
     let (google, _) = google(Some("old@example.com")).await;
     let fixture = HostFixture::new();
     let mut host = fixture.start_with_google(&google).await;
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 2
-    })
-    .await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    fixture.until_started(&mut host, 2).await;
     assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
 
     fixture.fakes.pi.hold_turns().unwrap();
@@ -216,11 +202,7 @@ async fn an_account_i_connect_during_a_task_is_not_used_before_the_agent_starts_
     assert!(refusal.contains("another Google account"), "{refusal}");
 
     assert!(host.stop(&chat).await.cancelled);
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 3
-    })
-    .await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    fixture.until_started(&mut host, 3).await;
     assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
     host.shutdown().await;
 }
@@ -250,46 +232,15 @@ async fn the_app_shows_when_google_ends_the_sign_in() {
     let (google, refused) = google(Some(ME)).await;
     let fixture = HostFixture::new();
     let mut host = fixture.start_with_google(&google).await;
-    fixture.until_given((true, 1)).await;
-    waits::until("the restart", TIMING.timeout(), || {
-        fixture.fakes.pi.starts() == 2
-    })
-    .await;
-    host.wait_ready(RuntimeKind::Pi).await;
+    fixture.until_started(&mut host, 2).await;
+    assert_eq!(fixture.google(), [true; 2]);
     refused.also("/token");
     host.list_mail_tools().await;
     let ended = |s: &HostSnapshot| s.google.account.as_ref().is_some_and(|a| a.signed_out);
     host.wait_snap("the signed-out account", ended).await;
     // The agents keep the servers, which say what I have to do.
-    assert_eq!(fixture.google(), [(true, 1); 2]);
+    assert_eq!(fixture.google(), [true; 2]);
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_agent_whose_profile_cannot_be_written_is_told_and_goes_on() {
-    for broken in RuntimeKind::ALL {
-        let (google, _) = google(None).await;
-        let fixture = HostFixture::new();
-        let mut host = fixture.start_with_google(&google).await;
-        let agent = match broken {
-            RuntimeKind::Pi => &fixture.fakes.pi,
-            RuntimeKind::Hermes => &fixture.fakes.hermes,
-        };
-        agent.fail_next_write();
-        host.connect("code=good").await;
-        let told = host
-            .wait_snap("the reason", |s| s.google.failure.is_some())
-            .await;
-        let why = told.google.failure.unwrap();
-        assert!(why.contains(broken.display_name()), "{why}");
-        let restarted = || fixture.fakes.pi.starts() > 1;
-        if broken == RuntimeKind::Pi {
-            waits::never("a restart on that profile", restarted).await;
-        } else {
-            waits::until("the restart", TIMING.timeout(), restarted).await;
-        }
-        host.shutdown().await;
-    }
 }
 
 /// A copy of EVY without a Google client leaves the secret store alone.

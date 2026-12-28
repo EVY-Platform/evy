@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::account::{Account, Token};
-use super::http::{Request, send};
+use super::http::send;
 use crate::config::google::{Client, GoogleSettings};
 use crate::fresh::secret;
 use crate::tools::ingress::same_secret;
@@ -116,18 +116,15 @@ impl SignIn {
         settings: &GoogleSettings,
         code: String,
     ) -> Result<(Account, Token)> {
-        let request = Request::Form(
-            settings.endpoints.token.clone(),
-            vec![
-                ("client_id", self.client.id.clone()),
-                ("client_secret", self.client.secret.clone()),
-                ("code", code),
-                ("code_verifier", self.verifier.clone()),
-                ("grant_type", "authorization_code".to_owned()),
-                ("redirect_uri", self.redirect.clone()),
-            ],
-        );
-        let (status, answer) = send(http, request, settings).await?;
+        let request = http.post(settings.endpoints.token.clone()).form(&[
+            ("client_id", self.client.id.as_str()),
+            ("client_secret", &self.client.secret),
+            ("code", &code),
+            ("code_verifier", &self.verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", &self.redirect),
+        ]);
+        let (status, answer) = send(request, settings).await?;
         ensure!(
             status.is_success(),
             "Google refused the sign-in: {}",
@@ -147,8 +144,8 @@ impl SignIn {
             .context("Google gave no lasting sign-in")?;
         let token = Token::of(&answer).context("Google gave no access")?;
 
-        let profile = Request::Read(settings.endpoints.profile.clone(), token.value.clone());
-        let (status, profile) = send(http, profile, settings).await?;
+        let profile = http.get(settings.endpoints.profile.clone());
+        let (status, profile) = send(profile.bearer_auth(&token.value), settings).await?;
         ensure!(
             status.is_success(),
             "Google did not say which account this is"

@@ -212,8 +212,8 @@ pub struct FakeAdapter {
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
     writes: AtomicUsize,
-    /// Whether its next start has Google's servers, and how often they were put in its profile or taken out.
-    google: Mutex<(bool, usize)>,
+    /// Whether its next start has Google's servers.
+    google: AtomicBool,
     /// What its profile names. `None`: EVY's packaged model.
     model: Arc<Mutex<Option<ModelBinding>>>,
     prompts: AtomicUsize,
@@ -248,7 +248,7 @@ impl FakeAdapter {
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
-            google: Mutex::default(),
+            google: AtomicBool::default(),
             model: Arc::default(),
             prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
@@ -307,13 +307,9 @@ impl FakeAdapter {
         self.knobs().unreachable = why.map(str::to_owned);
     }
 
-    /// Whether its next start has Google's servers, and how often its profile was changed for them.
-    pub fn google(&self) -> (bool, usize) {
-        *self.googles()
-    }
-
-    fn googles(&self) -> MutexGuard<'_, (bool, usize)> {
-        (self.google.lock()).unwrap_or_else(PoisonError::into_inner)
+    /// Whether its next start has Google's servers.
+    pub fn google(&self) -> bool {
+        self.google.load(Ordering::SeqCst)
     }
 
     /// How often the model in its profile was changed.
@@ -760,17 +756,7 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     fn use_google(&self, connected: bool) {
-        self.googles().0 = connected;
-    }
-
-    fn write_google(&self, connected: bool) -> Result<()> {
-        self.use_google(connected);
-        ensure!(
-            !take(&mut self.knobs().fail_write),
-            "scripted profile write failure"
-        );
-        self.googles().1 += 1;
-        Ok(())
+        self.google.store(connected, Ordering::SeqCst);
     }
 
     async fn ensure_reach(&self, _model: &ModelSettings, progress: &ProgressSink) -> Result<()> {

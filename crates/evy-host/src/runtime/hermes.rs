@@ -704,17 +704,6 @@ impl RuntimeAdapter for HermesAdapter {
         self.native.use_google(connected);
     }
 
-    fn write_google(&self, connected: bool) -> Result<()> {
-        self.use_google(connected);
-        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
-        if !self.config_path().exists() {
-            return Ok(());
-        }
-        let rules = (profiles::PROFILE_RULES.hermes.config).of_entries(&profiles::google::NAMES);
-        let evys = serde_saphyr::to_string(&profiles::hermes_google(connected, &self.timing))?;
-        (self.profile_set(&rules, evys, None)).settle(|_| Ok(()))
-    }
-
     async fn ensure_reach(&self, model: &ModelSettings, _progress: &ProgressSink) -> Result<()> {
         let named = profiles::binding(RuntimeKind::Hermes, model);
         (self.check_signed_in(&self.programs.found(), model, &named)).await

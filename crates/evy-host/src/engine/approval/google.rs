@@ -40,8 +40,8 @@ impl Heard {
                 .find(|server| text.starts_with(&fill(template, &[("server", &name(server))])))
         };
         let steps = &words.in_steps;
-        if raw[&steps.method.field] == steps.method.is {
-            let title = raw[&steps.title].as_str()?;
+        if raw["method"] == "select" {
+            let title = raw["title"].as_str()?;
             if let Some(server) = starts(title, &steps.opens, pi_server_name) {
                 return Some(Heard::Opens(server));
             }
@@ -52,7 +52,7 @@ impl Heard {
             let once = title.ends_with(&chosen);
             return Some(Heard::Review { server, once });
         }
-        let question = raw[&words.at_once.question].as_str()?;
+        let question = raw["question"].as_str()?;
         starts(question, &words.at_once.opens, str::to_owned).map(Heard::Whole)
     }
 }
@@ -73,7 +73,7 @@ fn offered(request: &PermissionRequest, choice: &Choice) -> Option<PermissionRep
 /// than that only in the text.
 fn written(request: &PermissionRequest, choice: &Choice) -> Option<PermissionReply> {
     let words = &TOOL_FACTS.server_questions.at_once;
-    let question = (request.raw_input.as_ref()?)[&words.question].as_str()?;
+    let question = (request.raw_input.as_ref()?)["question"].as_str()?;
     let (_, list) = question.rsplit_once(&words.choices.from)?;
     let (list, _) = list.split_once(&words.choices.to)?;
     let named = (list.split(&words.choices.between))

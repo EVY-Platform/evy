@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{PI_SESSION, embedded, fill};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::claude::CLAUDE;
@@ -361,9 +361,6 @@ impl PiAdapter {
             let settings = profiles::PI_CLAUDE_BRIDGE_JSON.to_owned();
             file(&CLAUDE.pi.bridge_settings, &rules.claude_bridge, settings)
         });
-        // Nothing reads it now, and an earlier EVY left its servers and a token there.
-        let builtin_mcp = file(&names.builtin_mcp, &rules.builtin_mcp, "{}".to_owned());
-        let builtin_mcp = builtin_mcp.path.exists().then_some(builtin_mcp);
         // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile.
         let set = ProfileSet {
@@ -380,7 +377,6 @@ impl PiAdapter {
             ]
             .into_iter()
             .chain(bridge_settings)
-            .chain(builtin_mcp)
             .collect(),
         };
         let model = settle(&self.model(), &set)?;
@@ -545,30 +541,6 @@ impl RuntimeAdapter for PiAdapter {
 
     fn use_google(&self, connected: bool) {
         self.native.use_google(connected);
-    }
-
-    fn write_google(&self, connected: bool) -> Result<()> {
-        self.use_google(connected);
-        let _writing = (self.profile.lock()).unwrap_or_else(PoisonError::into_inner);
-        let path = self.agent_dir().join(&PI_SESSION.layout.mcp);
-        if !path.exists() {
-            return Ok(());
-        }
-        let rules = (profiles::PROFILE_RULES.pi.mcp).of_entries(&profiles::google::PI_NAMES);
-        let servers = if connected {
-            profiles::pi_google(&ToolEndpoint::unissued())
-        } else {
-            Map::new()
-        };
-        let set = ProfileSet {
-            agent: RuntimeKind::Pi.display_name(),
-            files: vec![ProfileFile {
-                path,
-                rules: &rules,
-                evys: json!({"mcpServers": servers}).to_string(),
-            }],
-        };
-        set.settle(|_| Ok(()))
     }
 
     /// It reaches Claude through the bridge, on the login of Claude Code, which has a check of its own.

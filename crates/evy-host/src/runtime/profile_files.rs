@@ -50,31 +50,6 @@ impl FileRules {
             ..self.clone()
         }
     }
-
-    /// The rules of a write that is about these entries of EVY's and nothing else.
-    pub(crate) fn of_entries(&self, names: &[String]) -> FileRules {
-        let among = |owned: &[String]| {
-            let kept: Vec<String> =
-                (owned.iter().filter(|name| names.contains(name)).cloned()).collect();
-            (!kept.is_empty()).then_some(kept)
-        };
-        let managed = (self.managed.iter()).filter_map(|managed| {
-            let owns = match &managed.owns {
-                Owns::Entries(owned) => Owns::Entries(among(owned)?),
-                Owns::Names(owned) => Owns::Names(among(owned)?),
-                Owns::Whole | Owns::Fields { .. } => return None,
-            };
-            Some(Managed {
-                owns,
-                ..managed.clone()
-            })
-        });
-        FileRules {
-            managed: managed.collect(),
-            required: Vec::new(),
-            ..self.clone()
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

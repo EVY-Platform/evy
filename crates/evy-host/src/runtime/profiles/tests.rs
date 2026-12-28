@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::google::GOOGLE;
 use crate::config::{Environment, Settings};
 use crate::runtime::browser::{BrowserTools, Off};
 use crate::runtime::profile_files::{Launches, Managed, Owns, apply};
@@ -247,22 +248,8 @@ fn both_profiles_have_googles_servers_only_while_an_account_is_connected() {
     };
     let (pi, hermes) = shown(true);
     let toolsets = hermes["platform_toolsets"]["acp"].as_array().unwrap();
-    let mail = [
-        "search_threads",
-        "get_thread",
-        "create_draft",
-        "send_message",
-        "trash_thread",
-        "update_message_labels",
-    ];
-    let calendar = [
-        "list_events",
-        "create_event",
-        "update_event",
-        "delete_event",
-        "respond_to_event",
-    ];
-    for (name, seen) in [("google-mail", &mail[..]), ("google-calendar", &calendar)] {
+    for (name, server) in &GOOGLE.servers {
+        let seen = &server.tools;
         let entry = &pi[pi_server_name(name)];
         assert_eq!(entry["url"], json!(format!("{}/{name}", tools.url())));
         let headers = json!({"Authorization": tools.authorization()});

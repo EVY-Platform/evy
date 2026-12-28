@@ -80,39 +80,22 @@ fn googles_servers_enter_and_leave_the_profile_with_the_account() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     let mcp = &FX.layout.mcp;
-    a.write_google(true).unwrap();
-    assert!(!path(&a, mcp).exists(), "the next launch writes it");
-    a.write_google(false).unwrap();
-    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    let endpoint = ToolEndpoint::fixture();
+    launch_with(&a, &endpoint).unwrap();
     edit(&a, mcp, |mine| {
         mine["mcpServers"]["mine"] = json!({"url": FX.mine.address});
     });
     let before = tree(&a, mcp);
 
-    a.write_google(true).unwrap();
-    let with = tree(&a, mcp);
-    let servers = with["mcpServers"].as_object().unwrap();
-    let google = profiles::pi_google(&ToolEndpoint::unissued());
-    assert_eq!(
-        servers.len(),
-        before["mcpServers"].as_object().unwrap().len() + google.len()
-    );
-    for (name, entry) in &google {
-        assert_eq!(&servers[name], entry);
-    }
-    // The next launch fills in where they are.
-    launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
-    let filled = tree(&a, mcp)["mcpServers"]["google_mail_"].clone();
-    let rotated = ToolEndpoint::rotated_fixture();
-    assert_eq!(
-        filled["headers"]["Authorization"],
-        json!(rotated.authorization())
-    );
+    a.use_google(true);
+    launch_with(&a, &endpoint).unwrap();
+    let mut with: Value = serde_json::from_str(&rendered(&a, Some(&endpoint)).mcp_json).unwrap();
+    with["mcpServers"]["mine"] = before["mcpServers"]["mine"].clone();
+    assert_eq!(tree(&a, mcp), with);
+    assert_ne!(with, before);
 
-    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
-    a.write_google(false).unwrap();
-    assert_eq!(tree(&a, mcp), before);
-    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    a.use_google(false);
+    launch_with(&a, &endpoint).unwrap();
     assert_eq!(tree(&a, mcp), before);
 }
 
@@ -402,35 +385,6 @@ fn a_server_i_added_stays() {
     let servers = &tree(&a, mcp)["mcpServers"];
     assert_eq!(servers["mine"], json!({"command": "mine"}));
     assert_eq!(servers[&browser], evys[&browser]);
-}
-
-/// The profile of an EVY that used the MCP client that is part of Pi.
-#[test]
-fn an_older_profile_moves_to_the_adapter_and_my_own_servers_stay_where_they_were() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (l, a) = (&FX.layout, adapter_in(tmp.path()));
-    launch(&a).unwrap();
-    assert!(!path(&a, &l.builtin_mcp).exists(), "nothing makes one");
-    let old = json!({"mcpServers": {
-        "evy-schedule": {"headers": {"Authorization": "Bearer old"}},
-        "mine": {"command": "mine"},
-        "chrome-devtools": {"command": "old"},
-    }});
-    std::fs::write(path(&a, &l.builtin_mcp), old.to_string()).unwrap();
-    std::fs::remove_file(path(&a, &l.mcp)).unwrap();
-    let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-    edit(&a, &l.settings, |mine| {
-        mine["extensions"] = json!(["-builtin:tool-search", hook]);
-    });
-    let endpoint = ToolEndpoint::fixture();
-    launch_with(&a, &endpoint).unwrap();
-    let mine = json!({"mcpServers": {"mine": {"command": "mine"}}});
-    assert_eq!(tree(&a, &l.builtin_mcp), mine);
-    assert_eq!(read(&a, &l.mcp), rendered(&a, Some(&endpoint)).mcp_json);
-    let loaded = tree(&a, &l.settings)["extensions"].clone();
-    for entry in [json!("-builtin:mcp"), json!(a.mcp_adapter().path())] {
-        assert!(loaded.as_array().unwrap().contains(&entry), "{loaded}");
-    }
 }
 
 #[test]

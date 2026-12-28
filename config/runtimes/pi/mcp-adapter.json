@@ -9,12 +9,7 @@
     "outputGuard": { "maxBytes": 20480, "detailsMaxBytes": 134217728 },
     "sampling": false,
     "semanticSearch": false,
-    "allowInstall": false,
-    "allowScriptToolSave": false,
-    "hostConfigDiscovery": "off",
-    "mcpFooterStatus": "off",
-    "notifyOnStartupConnect": false,
-    "warnOnLargeDirectTools": false
+    "mcpFooterStatus": "off"
   },
   "server": {
     "directTools": true,

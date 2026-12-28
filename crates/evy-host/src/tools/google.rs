@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use self::account::{Account, Token};
-use self::http::{Request, send};
+use self::http::send;
 use self::keychain::Secrets;
 use self::sign_in::{Code, SignIn};
 use crate::channel;
@@ -271,8 +271,8 @@ impl Google {
     /// The address of `account`, unless Google says that its sign-in ended.
     async fn end_at_google(&self, account: Account) -> Option<String> {
         let revoke = self.settings.endpoints.revoke.clone();
-        let revoke = Request::Form(revoke, vec![("token", account.refresh_token)]);
-        let ended = match send(&self.http, revoke, &self.settings).await {
+        let revoke = (self.http.post(revoke)).form(&[("token", &account.refresh_token)]);
+        let ended = match send(revoke, &self.settings).await {
             // It had ended before.
             Ok((status, answer)) => status.is_success() || answer["error"] == "invalid_token",
             Err(_) => false,
@@ -325,16 +325,14 @@ impl Google {
         let Some(client) = &self.settings.client else {
             return Err(NoToken::NotConnected);
         };
-        let renewal = Request::Form(
-            self.settings.endpoints.token.clone(),
-            vec![
-                ("client_id", client.id.clone()),
-                ("client_secret", client.secret.clone()),
-                ("refresh_token", account.refresh_token.clone()),
-                ("grant_type", "refresh_token".to_owned()),
-            ],
-        );
-        let sent = send(&self.http, renewal, &self.settings).await;
+        let endpoint = self.settings.endpoints.token.clone();
+        let renewal = self.http.post(endpoint).form(&[
+            ("client_id", client.id.as_str()),
+            ("client_secret", &client.secret),
+            ("refresh_token", &account.refresh_token),
+            ("grant_type", "refresh_token"),
+        ]);
+        let sent = send(renewal, &self.settings).await;
         let (status, answer) = sent.map_err(|e| NoToken::Failed(e.to_string()))?;
         let token = Token::of(&answer).filter(|_| status.is_success());
         let access = match token {

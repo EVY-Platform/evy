@@ -200,11 +200,6 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Whether a Google account is connected: only then has the next start Google's MCP servers.
     fn use_google(&self, connected: bool);
 
-    /// [`RuntimeAdapter::use_google`], and puts Google's servers in the runtime's profile, or takes them
-    /// out, and changes nothing else in it. A profile that is not there yet is left for the runtime's
-    /// next `prepare`. When it fails, the profile is as it was.
-    fn write_google(&self, connected: bool) -> Result<()>;
-
     /// Makes sure the runtime, as it is installed now, can reach `model`, and installs what only that model
     /// needs. The error says what I have to do. The profile stays as it is.
     async fn ensure_reach(&self, model: &ModelSettings, progress: &ProgressSink) -> Result<()>;

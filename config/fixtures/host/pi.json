@@ -12,7 +12,6 @@
     "sessions": "sessions/evy",
     "workspace": "runtimes/pi/workspace",
     "mcp": "mcp-adapter.json",
-    "builtin_mcp": "mcp.json",
     "system": "SYSTEM.md",
     "settings": "settings.json",
     "models": "models.json"

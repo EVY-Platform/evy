@@ -93,12 +93,7 @@
             "outputGuard",
             "sampling",
             "semanticSearch",
-            "allowInstall",
-            "allowScriptToolSave",
-            "hostConfigDiscovery",
-            "mcpFooterStatus",
-            "notifyOnStartupConnect",
-            "warnOnLargeDirectTools"
+            "mcpFooterStatus"
           ]
         },
         {
@@ -109,21 +104,6 @@
             "chrome_devtools_",
             "google_calendar_",
             "google_mail_"
-          ]
-        }
-      ],
-      "required": []
-    },
-    "builtin_mcp": {
-      "format": "json",
-      "private": true,
-      "managed": [
-        {
-          "path": "mcpServers.*",
-          "launches": "some",
-          "entries": [
-            "evy-schedule",
-            "chrome-devtools"
           ]
         }
       ],
