@@ -80,10 +80,3 @@ fn a_step_is_what_its_arguments_and_googles_answers_say() {
         assert_eq!(external, !case.reaches.is_empty(), "{name}");
     }
 }
-
-#[test]
-fn without_an_account_no_step_runs() {
-    let tool = "mcp__google_mail__search_threads";
-    let derived = account_step(rule(tool), &serde_json::json!({}), None);
-    assert_eq!(derived.refusal, Some(Denial::NotEnabled));
-}

@@ -55,7 +55,7 @@ Pi reaches EVY's schedule tools and [the browser](#permissions) through [`pi-mcp
 
 ## Your Google account
 
-Connect it in the **Tools** panel. Google's page opens in your browser, and EVY keeps the sign-in in the macOS Keychain or the Linux Secret Service. There is one account: connecting another replaces it. After connecting or removing it, EVY writes both agents' profiles and starts the running agent again, once no task runs. While it is connected, Pi and Hermes have the 11 tools of [`config/google.json`](../config/google.json) from Google's own MCP servers for Gmail and Calendar. Their requests go through EVY, which adds a fresh access token and passes the replies back unchanged.
+Connect it in the **Tools** panel. Google's page opens in your browser, and EVY keeps the sign-in in the macOS Keychain or the Linux Secret Service. There is one account: connecting another replaces it. After connecting or removing it, EVY starts the running agent again, once no task runs. The other agent has the change at its next start. A task that runs while you connect another account can use neither: EVY refuses its requests until the agent has started again. If the Keychain was locked when EVY started, EVY reads it again once in each task that needs the account. While it is connected, Pi and Hermes have the 11 tools of [`config/google.json`](../config/google.json) from Google's own MCP servers for Gmail and Calendar. Their requests go through EVY, which adds a fresh access token and passes the replies back unchanged.
 
 **The client.** EVY needs an OAuth client of Google's to sign you in. EVY has none of its own yet (`client` in `config/google.json` is empty), so name a client file: `EVY_GOOGLE_CLIENT=~/Desktop/client.json cargo run -p evy-desktop`. Without a client the panel shows nothing about Google. To make one, in the Google Cloud console:
 
@@ -75,10 +75,10 @@ While Google lists the app as in testing, a sign-in ends after 7 days. EVY then 
 | Delete an email or an event | does it when your message asked for that and names the item by its subject, sender or title. Otherwise asks, and shows which one |
 | Delete an event that repeats, or change every one of an event with guests | asks |
 | Send a draft by its id or an attachment, use the label `TRASH` or `SPAM`, make an event public, or anything else EVY can't show or doesn't know | refuses, and tells the agent why |
-| An id Google didn't list since the agent started | refuses, and tells the agent to search first |
+| An id Google didn't list since the agent started, or of an event that changed since, unless Google's answer to the change shows the event | refuses, and tells the agent to search first |
 | Something you said not to do | refuses |
 
-A name counts when it is in the address or is the name Google lists for it, and fits one person only. A request covers one step: a second email asks. Only your own message counts, never the text of an email or words you quote. In a scheduled task a step that would ask waits for the question's time and then doesn't run.
+A name counts when it is in the address or is the name Google lists for it, and fits one person only. It must be the name of somebody you address: "Email Ana that Ben is late" names Ana. A request covers one step: a second email asks. One about an email covers no invitation, and one about an invitation covers no email. Only your own message counts, never the text of an email or words you quote. In a scheduled task a step that would ask waits for the question's time and then doesn't run.
 
 **Google's own question.** Before many of these steps Google asks the agent "Allow once?". EVY has decided by then, so it answers "allow once" for a call it allowed, once for each call, and declines any other. It never picks an answer that lasts, such as "Always allow". If Google offers no "Allow once" that EVY knows, you see the question and can only decline it. The words EVY looks for are `server_questions` in [`tool-facts.json`](../config/contracts/tool-facts.json).
 
@@ -91,7 +91,8 @@ A name counts when it is in the address or is the name Google lists for it, and 
 - "Email Bob" also fits `bob@somewhere-else.com`, if the agent picks that address and Google listed no other Bob.
 - The name that Google lists for an address was chosen by whoever wrote the email.
 - EVY asks when it can't tell a name from the text: write "Tell Ana that lunch is ready", not "Tell Ana lunch is ready". It also asks for a name in quotes, and for deleting an event by its day.
-- To answer an invitation without a question, name who invited you.
+- EVY also asks when a request names one person and says "her" or "him" for another, such as "Invite her and Ben".
+- To answer an invitation without a question, name who invited you and say that it is an invitation, or "accept" or "decline".
 - A command that the agent runs could read this launch's token and use the account during a task. Commands are not isolated until [Phase 2](architecture.html#native-tools).
 - Google allows 5,000 requests a day for each of the two services.
 

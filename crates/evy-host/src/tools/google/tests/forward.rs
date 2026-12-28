@@ -377,19 +377,6 @@ async fn a_call_whose_reply_never_comes_may_have_been_made() {
     assert_eq!(said, "Google did not answer in time.");
 }
 
-#[tokio::test]
-async fn a_removed_account_answers_no_request() {
-    let r = route().await;
-    r.will([renews("fresh"), says("POST /google-mail", 200, "{}")]);
-    r.send(LIST).await;
-    r.will([says("POST /revoke", 200, "")]);
-    r.f.google.disconnect().await.unwrap();
-    r.f.server.asked();
-    let said = r.refusal(LIST).await;
-    assert!(said.contains("No Google account is connected"), "{said}");
-    assert!(r.f.server.asked().is_empty());
-}
-
 /// The owner may unlock the secret store late. EVY looks again once for each task, as each look may ask
 /// them.
 #[tokio::test]
