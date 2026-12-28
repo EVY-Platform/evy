@@ -257,7 +257,8 @@ async fn a_removed_account_is_gone_here_even_when_google_does_not_end_it() {
     f.script.lock_secrets(false);
     f.server.will([says("POST /revoke", 503, "")]);
     let left = f.google.disconnect().await.unwrap();
-    assert_eq!(left, Revocation::StillAtGoogle(ME.to_owned()));
+    let (address, why) = (ME.to_owned(), "no reason (503)".to_owned());
+    assert_eq!(left, Revocation::StillAtGoogle { address, why });
     assert_eq!(f.server.asked()[0].field("token").as_deref(), Some(ME));
     assert_eq!(f.google.usable(), Ok(None));
     assert!(!f.script.keeps_a_sign_in());
@@ -270,14 +271,15 @@ fn a_client_is_read_from_googles_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("client.json");
     let write = |content: Value| std::fs::write(&file, content.to_string()).unwrap();
-    write(json!({"installed": {"client_id": "i", "client_secret": "s", "project_id": "p"}}));
+    write(json!({"installed": {"client_id": "i", "client_secret": "shh", "project_id": "p"}}));
     let want = Client {
         id: "i".to_owned(),
-        secret: "s".to_owned(),
+        secret: "shh".to_owned(),
     };
     assert_eq!(Client::from_file(&file).unwrap(), want);
     write(json!({"web": {"client_id": "i", "client_secret": "hidden"}}));
     let error = format!("{:#}", Client::from_file(&file).unwrap_err());
     assert!(error.contains("no desktop client file"), "{error}");
     assert!(!error.contains("hidden"), "{error}");
+    assert!(!format!("{want:?}").contains(&want.secret), "{want:?}");
 }

@@ -6,6 +6,7 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
 use crate::config::google::GoogleSettings;
+use crate::text::clip;
 
 /// What Google answered: its status and its JSON, `Null` when it sent none.
 pub(super) type Answer = (StatusCode, Value);
@@ -21,6 +22,13 @@ pub(super) async fn send(request: RequestBuilder, settings: &GoogleSettings) -> 
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// Why Google refused, from its answer: the status and the start of the reason, which it writes.
+pub(super) fn refusal((status, answer): &Answer, settings: &GoogleSettings) -> String {
+    let reason = answer["error"].as_str().unwrap_or("no reason");
+    let reason = clip(reason, settings.limits.reason_bytes);
+    format!("{reason} ({})", status.as_u16())
 }
 
 async fn body(response: Response, max: usize) -> Result<Vec<u8>> {

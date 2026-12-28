@@ -23,11 +23,12 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use self::account::{Account, Token};
-use self::http::send;
+use self::http::{refusal, send};
 use self::keychain::Secrets;
 use self::sign_in::{Code, SignIn};
 use crate::channel;
 use crate::config::google::GoogleSettings;
+use crate::text::clip;
 
 enum Store {
     /// The secret store has not answered yet.
@@ -70,7 +71,7 @@ pub(crate) enum Revocation {
     /// It ended at Google too, or there was none.
     Ended,
     /// Google did not end the one of the account with this address.
-    StillAtGoogle(String),
+    StillAtGoogle { address: String, why: String },
 }
 
 /// Why there is no access token.
@@ -80,7 +81,22 @@ enum NoToken {
     /// The account that is connected is not the one the agent was started with.
     Another,
     SignedOut,
+    /// What Google said instead.
+    NotRenewed(String),
     Failed(String),
+}
+
+impl NoToken {
+    /// For the log.
+    fn cause(&self) -> String {
+        match self {
+            NoToken::NotConnected => "no account is connected".to_owned(),
+            NoToken::Another => "the launch had another account".to_owned(),
+            NoToken::SignedOut => "Google ended the sign-in".to_owned(),
+            NoToken::NotRenewed(why) => format!("Google did not renew it: {why}"),
+            NoToken::Failed(why) => why.clone(),
+        }
+    }
 }
 
 /// For the model, and through it for the owner.
@@ -95,6 +111,9 @@ impl fmt::Display for NoToken {
             ),
             NoToken::SignedOut => f.write_str(
                 "Google ended the sign-in of the owner's account. The owner must connect it again in EVY's Tools panel.",
+            ),
+            NoToken::NotRenewed(_) => f.write_str(
+                "EVY could not get access to the Google account: Google did not renew it.",
             ),
             NoToken::Failed(why) => write!(f, "EVY could not get access to the Google account: {why}."),
         }
@@ -257,7 +276,10 @@ impl Google {
         sign_in: &SignIn,
         code: Result<String, String>,
     ) -> Result<Option<Account>> {
-        let code = code.map_err(|why| anyhow!("Google did not connect the account: {why}"))?;
+        let code = code.map_err(|why| {
+            let why = clip(&why, self.settings.limits.reason_bytes);
+            anyhow!("Google did not connect the account: {why}")
+        })?;
         let (account, token) = sign_in.exchange(&self.http, &self.settings, code).await?;
         let _saving = self.saving.lock().await;
         self.secrets.write(serde_json::to_vec(&account)?).await?;
@@ -290,15 +312,16 @@ impl Google {
     async fn end_at_google(&self, account: Account) -> Revocation {
         let revoke = self.settings.endpoints.revoke.clone();
         let revoke = (self.http.post(revoke)).form(&[("token", &account.refresh_token)]);
-        let ended = match send(revoke, &self.settings).await {
+        let why = match send(revoke, &self.settings).await {
             // It had ended before.
-            Ok((status, answer)) => status.is_success() || answer["error"] == "invalid_token",
-            Err(_) => false,
+            Ok((_, answer)) if answer["error"] == "invalid_token" => return Revocation::Ended,
+            Ok((status, _)) if status.is_success() => return Revocation::Ended,
+            Ok(answer) => refusal(&answer, &self.settings),
+            Err(e) => e.to_string(),
         };
-        if ended {
-            Revocation::Ended
-        } else {
-            Revocation::StillAtGoogle(account.email)
+        Revocation::StillAtGoogle {
+            address: account.email,
+            why,
         }
     }
 
@@ -362,10 +385,10 @@ impl Google {
             ("grant_type", "refresh_token"),
         ]);
         let sent = send(renewal, &self.settings).await;
-        let (status, answer) = sent.map_err(|e| NoToken::Failed(e.to_string()))?;
-        let token = Token::of(&answer).filter(|_| status.is_success());
-        if token.is_none() && answer["error"] != "invalid_grant" {
-            return Err(NoToken::Failed("Google did not renew it".to_owned()));
+        let answer = sent.map_err(|e| NoToken::Failed(e.to_string()))?;
+        let token = Token::of(&answer.1).filter(|_| answer.0.is_success());
+        if token.is_none() && answer.1["error"] != "invalid_grant" {
+            return Err(NoToken::NotRenewed(refusal(&answer, &self.settings)));
         }
         self.renewed(&account, token)
     }

@@ -76,7 +76,6 @@ pub(super) fn strip_possessive(word: &str) -> Option<&str> {
 }
 
 /// One name, in lower case.
-#[derive(Debug)]
 pub(super) struct Name {
     /// Its words, those inside an address too.
     parts: Vec<String>,

@@ -169,7 +169,7 @@ impl ToolServer {
             ..Stamp::default()
         };
         ingress.account = account;
-        ingress.refused.clear();
+        ingress.logged.clear();
         endpoints
     }
 

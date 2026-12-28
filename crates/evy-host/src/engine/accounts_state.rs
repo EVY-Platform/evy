@@ -30,8 +30,12 @@ pub(super) struct SigningIn {
 }
 
 pub(super) enum AccountsMsg {
-    /// The secret store was read, or Google ended the sign-in.
+    /// The secret store was read after all, or Google ended the sign-in.
     Changed,
+    /// The secret store was asked as the engine started. `failure`: why it did not answer.
+    Read {
+        failure: Option<String>,
+    },
     PageReady {
         op: u64,
         page: Url,

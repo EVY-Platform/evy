@@ -8,13 +8,14 @@ use evy_test_support::timing::TIMING;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use serde::Deserialize;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
 use super::*;
 use crate::config::Settings;
 use crate::config::google::{GOOGLE, GoogleSettings};
 use crate::config::timing::millis;
-use crate::log::LogSink;
+use crate::log::{LogLine, LogSink};
 use crate::runtime::endpoints::ToolEndpoint;
 use crate::tools::ToolServer;
 
@@ -52,6 +53,7 @@ struct Route {
     tools: ToolServer,
     endpoint: ToolEndpoint,
     client: reqwest::Client,
+    log: UnboundedReceiver<LogLine>,
 }
 
 /// An agent in a live turn, with [`ME`] connected and no access token yet.
@@ -64,7 +66,8 @@ async fn route_with(change: impl FnOnce(&mut GoogleSettings)) -> Route {
     let mut settings = f.script.settings();
     change(&mut settings);
     f.google = f.script.service_with(settings);
-    let (tools, _, _) = ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
+    let (log, lines) = LogSink::channel();
+    let (tools, _, _) = ToolServer::start(&Settings::defaults(), log).unwrap();
     tools.use_google(f.google.clone());
     let endpoint = tools.issue_launch(1, Some(ME.to_owned())).tools.unwrap();
     tools.publish(|stamp| stamp.turn = Some(TURN));
@@ -73,6 +76,7 @@ async fn route_with(change: impl FnOnce(&mut GoogleSettings)) -> Route {
         tools,
         endpoint,
         client: reqwest::Client::new(),
+        log: lines,
     }
 }
 
@@ -95,6 +99,13 @@ impl Route {
 
     fn will(&self, answers: impl IntoIterator<Item = Script>) {
         self.f.server.will(answers);
+    }
+
+    /// What was logged since the last call.
+    fn logged(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.log.try_recv().ok())
+            .map(|line| line.message)
+            .collect()
     }
 
     fn tokens(&self) -> Vec<String> {
@@ -268,13 +279,21 @@ async fn a_launch_never_reaches_another_account_than_its_own() {
 
 #[tokio::test]
 async fn a_refused_renewal_signs_the_account_out() {
-    let r = route().await;
+    let mut r = route().await;
     let (ended, told) = std::sync::mpsc::channel();
     r.f.google.when_changed(move || ended.send(()).unwrap());
     let refuses = |status, error: &str| says("POST /token", status, json!({"error": error}));
-    r.will([refuses(503, "unavailable")]);
+    let long = "x".repeat(GOOGLE.limits.reason_bytes + 1);
+    r.will([refuses(503, &long), refuses(503, &long)]);
     let said = r.refusal(LIST).await;
     assert!(said.contains("did not renew"), "{said}");
+    // The log says why, once in a launch, and repeats only the start of what Google wrote.
+    assert_eq!(r.refusal(LIST).await, said);
+    let logged = r.logged();
+    let [line] = &logged[..] else {
+        panic!("{logged:?}");
+    };
+    assert!(line.contains("(503)") && !line.contains(&long), "{line}");
     assert!(!r.f.google.shown().account.unwrap().signed_out);
     assert!(told.try_recv().is_err());
 

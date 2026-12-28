@@ -146,6 +146,7 @@ async fn an_agent_that_asked_before_the_secret_store_opened_starts_again_after_i
     let mut host = fixture.start_with_google(&google).await;
     let refusal = host.list_mail_tools().await["error"]["message"].to_string();
     assert!(refusal.contains("locked"), "{refusal}");
+    host.wait_logged("could not be read").await;
 
     google.lock_secrets(false);
     fixture.fakes.pi.hold_turns().unwrap();
@@ -192,6 +193,9 @@ async fn removing_the_account_waits_for_the_task_before_the_agent_starts_again()
     fixture.until_started(&mut host, 3).await;
     assert_eq!(fixture.google(), [false; 2]);
     host.shutdown().await;
+    let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
+    assert!(log.contains("Google did not end the sign-in"), "{log}");
+    assert!(!log.contains(ME), "{log}");
 
     let next = HostFixture::new();
     std::fs::rename(&fixture.dir, &next.dir).unwrap();

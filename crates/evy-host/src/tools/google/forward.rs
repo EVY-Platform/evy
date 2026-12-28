@@ -16,11 +16,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Google;
+use crate::config::ToolSettings;
 use crate::config::google::GOOGLE;
-use crate::config::{Component, ToolSettings};
 use crate::log::LogSink;
 use crate::runtime::endpoints::below;
-use crate::tools::ingress::{IngressSlot, Stamp, read_body, rpc_error, tools_caller};
+use crate::tools::ingress::{IngressSlot, Stamp, read_body, rpc_error, tools_caller, warn_once};
 
 #[derive(Clone)]
 pub(crate) struct ForwardState {
@@ -75,7 +75,7 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
     // (docs/upstream/hermes-mcp-questions.md); refused, it connects again.
     if method == MCP.methods.initialize {
         let why = format!("{name}: refused an agent that asked for the old protocol");
-        state.log.warn(Component::Engine, why);
+        warn_once(&state.ingress, &state.log, why);
         let why = format!("This server speaks protocol {} only", GOOGLE.protocol);
         return Err(rpc_error(&id, RPC.codes.method_not_found, &why));
     }
@@ -90,8 +90,8 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
         let token = google.token(account.as_deref(), came.turn, refused.as_deref());
         let token = token.await;
         let token = token.map_err(|e| {
-            let line = format!("{name}: no access token: {e}");
-            state.log.warn(Component::Engine, line);
+            let line = format!("{name}: no access token: {}", e.cause());
+            warn_once(&state.ingress, &state.log, line);
             failed(&e.to_string())
         })?;
         // The launch or the turn may have ended meanwhile.
@@ -101,8 +101,8 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
         }
         let reply = google.ask(name, &caller, body.clone(), &token).await;
         let reply = reply.map_err(|lost| {
-            let line = format!("{name}: {}", lost.why);
-            state.log.warn(Component::Engine, line);
+            let line = format!("{name}: {}", lost.cause);
+            warn_once(&state.ingress, &state.log, line);
             failed(&lost.told(calls))
         })?;
         if reply.status() != StatusCode::UNAUTHORIZED {
@@ -111,7 +111,7 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
         // Google did nothing with it. The agent would take a 401 for one of its own token.
         if refused.replace(token).is_some() {
             let why = format!("{name}: Google refused a new access token");
-            state.log.warn(Component::Engine, why);
+            warn_once(&state.ingress, &state.log, why);
             return Err(failed(
                 "Google refused EVY's access to the account. The owner can connect it again in EVY's Tools panel.",
             ));
@@ -126,6 +126,8 @@ fn allowed(state: &ForwardState, caller: &HeaderMap) -> Result<Stamp, Response> 
 /// A request that has no reply.
 struct Lost {
     why: &'static str,
+    /// For the log. It never holds what was sent.
+    cause: String,
     /// It may have reached Google.
     sent: bool,
 }
@@ -161,9 +163,11 @@ impl Google {
             Ok(Err(e)) => Err(Lost {
                 why: "The connection to Google failed",
                 sent: !e.is_connect() && !e.is_builder(),
+                cause: format!("{:#}", anyhow::Error::from(e.without_url())),
             }),
             Err(_) => Err(Lost {
                 why: "Google did not answer in time",
+                cause: "no answer in time".to_owned(),
                 sent: true,
             }),
         }

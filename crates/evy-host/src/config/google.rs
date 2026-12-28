@@ -2,6 +2,7 @@
 //! Google's MCP servers with the tools of each that the agents get.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -40,12 +41,18 @@ pub(crate) struct GoogleSettings {
 }
 
 /// An installed app's client. Google does not treat its secret as one: every copy of EVY has it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Client {
     #[serde(rename = "client_id")]
     pub id: String,
     #[serde(rename = "client_secret")]
     pub secret: String,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (f.debug_struct("Client").field("id", &self.id)).finish_non_exhaustive()
+    }
 }
 
 /// The file Google's console gives for a desktop client.
@@ -127,6 +134,8 @@ pub(crate) struct Timing {
 pub(crate) struct Limits {
     /// The largest answer about the sign-in that EVY reads.
     pub response_bytes: usize,
+    /// How much EVY repeats of the reason Google gave for a refusal.
+    pub reason_bytes: usize,
 }
 
 impl GoogleSettings {

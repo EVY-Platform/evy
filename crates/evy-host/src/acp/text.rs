@@ -29,7 +29,8 @@ impl Dispatcher {
         };
         if let Some(level) = update["_meta"]["piAcp"]["notify"]["level"].as_str() {
             let line = format!(
-                "{level} from an extension of Pi: {}",
+                "{} from an extension of Pi: {}",
+                clip(level, max),
                 clip(text.trim(), max)
             );
             if level == "info" {

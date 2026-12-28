@@ -15,7 +15,8 @@ use super::contract::{IdOf, Listing};
 use super::reported_answer;
 
 /// Somebody else of whom an answer of Google's had the address.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Person {
     pub address: String,
     /// The names Google gave for it.

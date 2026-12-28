@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::account::{Account, Token};
-use super::http::send;
+use super::http::{refusal, send};
 use crate::config::google::{Client, GoogleSettings};
 use crate::fresh::secret;
 use crate::tools::ingress::same_secret;
@@ -124,12 +124,13 @@ impl SignIn {
             ("grant_type", "authorization_code"),
             ("redirect_uri", &self.redirect),
         ]);
-        let (status, answer) = send(request, settings).await?;
+        let answer = send(request, settings).await?;
         ensure!(
-            status.is_success(),
+            answer.0.is_success(),
             "Google refused the sign-in: {}",
-            answer["error"].as_str().unwrap_or("no reason")
+            refusal(&answer, settings)
         );
+        let (_, answer) = answer;
         let granted = answer["scope"].as_str().unwrap_or_default();
         let granted: Vec<&str> = granted.split(' ').collect();
         // Google writes the short scopes, `openid` and `email`, in its own way.

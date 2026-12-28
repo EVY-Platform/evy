@@ -14,7 +14,9 @@ use evy_contracts::{MCP, PREFLIGHT, RPC};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use crate::config::Component;
 use crate::fresh::secret;
+use crate::log::LogSink;
 
 /// What the engine had published when a request's token was checked, before its body was read.
 ///
@@ -44,8 +46,8 @@ pub(super) struct Ingress {
     pub account: Option<String>,
     /// The launch of an agent that is tried beside the one that runs, with its credentials.
     pub trial: Option<(u64, Tokens)>,
-    /// The reasons the permission route logged a refusal for since that launch started.
-    pub refused: HashSet<&'static str>,
+    /// What [`warn_once`] logged since that launch started.
+    pub logged: HashSet<String>,
 }
 
 /// What one launch presents, each on its own routes. The model can use the token of the MCP routes, EVY's
@@ -72,8 +74,16 @@ impl Default for Ingress {
             stamp: Stamp::default(),
             account: None,
             trial: None,
-            refused: HashSet::new(),
+            logged: HashSet::new(),
         }
+    }
+}
+
+/// Logs `line` the first time in each launch: an agent repeats a call that was refused.
+pub(super) fn warn_once(ingress: &IngressSlot, log: &LogSink, line: String) {
+    let shown = format!("{line} (logged once per launch)");
+    if ingress.lock().expect("ingress lock").logged.insert(line) {
+        log.warn(Component::Engine, shown);
     }
 }
 

@@ -21,12 +21,13 @@ impl Core {
         let tasks = self.tasks_tx.clone();
         let changed = || TaskMsg::Accounts(AccountsMsg::Changed);
         google.when_changed(move || channel::tell(&tasks, changed()));
+        let read = |failure| TaskMsg::Accounts(AccountsMsg::Read { failure });
         self.spawn_task(
             async move {
                 google.load().await;
-                changed()
+                read(google.shown().failure)
             },
-            move |_| changed(),
+            move |panic| read(Some(panic)),
         );
     }
 
@@ -74,7 +75,11 @@ impl Core {
     pub(super) fn on_accounts(&mut self, msg: AccountsMsg) {
         let texts = &TEXT.accounts;
         match msg {
-            AccountsMsg::Changed => {}
+            AccountsMsg::Changed | AccountsMsg::Read { failure: None } => {}
+            AccountsMsg::Read { failure: Some(why) } => {
+                let line = format!("my Google account could not be read: {why}");
+                self.log.warn(Component::Engine, line);
+            }
             AccountsMsg::PageReady { op, page } => {
                 if (self.accounts.signing_in.as_ref()).is_some_and(|open| open.op == op) {
                     self.emit(Event::OpenPage(page));
@@ -91,14 +96,19 @@ impl Core {
     }
 
     fn account_changed(&mut self, result: Result<Revocation, String>, failed: &str) {
-        let failure = match result {
+        let (failure, line) = match result {
             Ok(Revocation::Ended) => return,
-            Ok(Revocation::StillAtGoogle(address)) => {
-                fill(&TEXT.accounts.still_at_google, &[("account", &address)])
+            // The log never has an address of mine.
+            Ok(Revocation::StillAtGoogle { address, why }) => (
+                fill(&TEXT.accounts.still_at_google, &[("account", &address)]),
+                format!("Google did not end the sign-in of an account I removed: {why}"),
+            ),
+            Err(why) => {
+                let failure = fill(failed, &[("reason", &why)]);
+                (failure.clone(), failure)
             }
-            Err(why) => fill(failed, &[("reason", &why)]),
         };
-        self.log.warn(Component::Engine, failure.clone());
+        self.log.warn(Component::Engine, line);
         self.accounts.failure = Some(failure);
     }
 

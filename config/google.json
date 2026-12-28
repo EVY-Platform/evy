@@ -57,6 +57,7 @@
     "refresh_margin_ms": 60000
   },
   "limits": {
-    "response_bytes": 1048576
+    "response_bytes": 1048576,
+    "reason_bytes": 200
   }
 }
