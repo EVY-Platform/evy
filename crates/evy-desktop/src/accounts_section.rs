@@ -4,18 +4,10 @@
 
 use evy_contracts::accounts::{GoogleAccount, GoogleAccounts};
 use evy_host::api::{Command, Commands, HostSnapshot};
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div,
-};
-use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{
-    Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Render, Window, div};
+use gpui_kit::component::{Sizable as _, button::Button, v_flex};
 
-use crate::panel::line;
+use crate::panel::{self, line};
 use crate::settings::{DesktopSettings, current};
 
 #[derive(Debug)]
@@ -41,8 +33,9 @@ impl AccountsSection {
         if self.google == snapshot.google {
             return;
         }
-        let email = |google: &GoogleAccounts| google.account.as_ref().map(|a| a.email.clone());
-        self.removing &= email(&self.google) == email(&snapshot.google);
+        let [before, now] = [&self.google, &snapshot.google]
+            .map(|google| google.account.as_ref().map(|a| &a.email));
+        self.removing &= before == now;
         self.google = snapshot.google.clone();
         cx.notify();
     }
@@ -53,11 +46,7 @@ impl AccountsSection {
         cx.notify();
     }
 
-    fn confirm_removal(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
-        // The second click of a double-click on Remove, which this button replaces, confirms nothing.
-        if event.click_count() > 1 {
-            return;
-        }
+    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
         self.commands.tell(Command::DisconnectGoogle);
         self.cancel(cx);
     }
@@ -78,20 +67,11 @@ impl AccountsSection {
     }
 
     fn render_buttons(&self, cx: &Context<Self>) -> AnyElement {
-        let t = &self.settings.theme;
-        let texts = &self.settings.tools_panel;
-        let row = h_flex().pt(t.spacing.xs).gap(t.spacing.md);
+        let ui = self.settings;
+        let texts = &ui.tools_panel;
         if self.removing {
-            let confirm = Button::new("confirm-remove-google")
-                .small()
-                .label(texts.actions.confirm_remove.as_str())
-                .on_click(cx.listener(|this, event, _, cx| this.confirm_removal(event, cx)));
-            let cancel = Button::new("cancel-remove-google")
-                .small()
-                .ghost()
-                .label(texts.actions.cancel.as_str())
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
-            return row.child(confirm).child(cancel).into_any_element();
+            let (confirm, cancel) = (Self::confirm_removal, Self::cancel);
+            return panel::confirm_remove_row("google", ui, cx, confirm, cancel);
         }
         let accounts = &texts.accounts;
         let connect = match &self.google.account {
@@ -114,7 +94,7 @@ impl AccountsSection {
                 }))
         });
         // Remove is first, so that the button that confirms it is under the pointer.
-        row.children(remove).child(connect).into_any_element()
+        (panel::section_buttons(ui).children(remove).child(connect)).into_any_element()
     }
 }
 
@@ -131,20 +111,12 @@ impl Render for AccountsSection {
             .then(|| line("google-signing-in", &texts.signing_in, t.palette.yellow));
         let failure = (google.failure.as_deref())
             .map(|failure| line("google-failure", failure, t.palette.red));
-        v_flex()
-            .id("accounts-section")
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
-            .child(
-                line("google-title", &texts.title, t.palette.foreground)
-                    .text_size(t.text.normal)
-                    .font_weight(FontWeight::MEDIUM),
-            )
+        panel::section("accounts-section", self.settings)
+            .child(panel::section_title(
+                "google-title",
+                &texts.title,
+                self.settings,
+            ))
             .child(line(
                 "google-purpose",
                 &texts.purpose,

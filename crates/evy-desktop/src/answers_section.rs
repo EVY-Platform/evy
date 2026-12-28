@@ -6,13 +6,12 @@ use evy_contracts::fill;
 use evy_host::api::model::Sources;
 use evy_host::api::{Command, Commands, HostSnapshot};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div,
+    AnyElement, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, div,
 };
-use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, radio::Radio, v_flex};
 
-use crate::panel::line;
+use crate::panel::{self, line};
 use crate::settings::{AnswersTexts, DesktopSettings, current};
 
 #[derive(Debug)]
@@ -125,20 +124,12 @@ impl Render for AnswersSection {
         let uses = (sources.choices.iter()).map(|(layer, choice)| (*layer, *choice));
         let busy = sources.change.as_ref().is_some_and(|c| c.failed.is_none());
         let why = sources.no_change.as_deref().filter(|_| !busy);
-        v_flex()
-            .id("answers-section")
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
-            .child(
-                line("answers-title", &texts.title, t.palette.foreground)
-                    .text_size(t.text.normal)
-                    .font_weight(FontWeight::MEDIUM),
-            )
+        panel::section("answers-section", self.settings)
+            .child(panel::section_title(
+                "answers-title",
+                &texts.title,
+                self.settings,
+            ))
             .child(line("answers-about", &about, muted))
             .children(why.map(|why| line("answers-no-change", why, muted)))
             .children(uses.map(|(layer, choice)| self.render_use(layer, choice, cx)))
