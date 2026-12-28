@@ -128,6 +128,7 @@ async fn the_start_screen_waits_for_the_last_writer() {
     window.ask(StartRequest::Start);
     let mut host = window.host().await;
     let db = store_file(&fixture, StartPart::ChatStore);
+    fixture.fakes.pi.hold_turns().unwrap();
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
     let next = waiting::message(&chat, &FX.prompts.probe);
