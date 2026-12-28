@@ -29,18 +29,26 @@ pub(super) fn takes_several(params: &Value) -> bool {
     field(params)["type"] == "array"
 }
 
-/// The `params` of the permission request that asks the same. One that is not a form with that one
-/// field names no question, so it is refused.
-pub(super) fn as_permission(params: &Value) -> Value {
+/// The choices of the form's one field, `Null` when it wants text. `None`: it is another form than
+/// Hermes makes, so EVY cannot say what an answer to it would do.
+fn choices(params: &Value) -> Option<&Value> {
+    let fields = params["requestedSchema"]["properties"].as_object()?;
     let field = field(params);
-    let fields = params["requestedSchema"]["properties"].as_object();
-    let choices = if takes_several(params) {
-        &field["items"]["enum"]
-    } else {
-        &field["enum"]
+    let choices = match field["type"].as_str()? {
+        "string" => &field["enum"],
+        "array" => &field["items"]["enum"],
+        _ => return None,
     };
-    let question = (params["message"].as_str())
-        .filter(|_| params["mode"] == "form" && fields.is_some_and(|f| f.len() == 1));
+    let known = choices.is_array() || (choices.is_null() && field["type"] == "string");
+    (params["mode"] == "form" && fields.len() == 1 && known).then_some(choices)
+}
+
+/// The `params` of the permission request that asks the same. A form that is not Hermes' names no
+/// question, so it is refused.
+pub(super) fn as_permission(params: &Value) -> Value {
+    let choices = choices(params);
+    let question = params["message"].as_str().filter(|_| choices.is_some());
+    let choices = choices.unwrap_or(&Value::Null);
     let mut options: Vec<Value> = (choices.as_array().into_iter().flatten().enumerate())
         .map(|(at, choice)| {
             json!({
