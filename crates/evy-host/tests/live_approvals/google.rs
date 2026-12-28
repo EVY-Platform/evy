@@ -263,7 +263,7 @@ pub(super) async fn decisions_are_followed(kind: RuntimeKind) {
         .finished();
     let facts: Value =
         serde_json::from_str(include_str!("../../../../config/contracts/tool-facts.json")).unwrap();
-    let known: BTreeSet<String> = facts["account_tools"]
+    let known: BTreeSet<String> = facts["google_rules"]
         .as_object()
         .unwrap()
         .keys()

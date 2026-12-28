@@ -263,7 +263,7 @@
     },
     "invitations": ["invite", "invites", "invitation", "invitations", "calendar", "accept", "decline"]
   },
-  "account_tools": {
+  "google_rules": {
     "mcp__google_mail__search_threads": {
       "route": "account",
       "nature": "correspondence",

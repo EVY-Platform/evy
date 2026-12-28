@@ -245,7 +245,7 @@ impl AccountRules {
     ) -> Result<()> {
         ensure!(
             tools.keys().copied().eq(SERVERS.keys()),
-            "account_tools must name exactly the tools of config/google.json"
+            "google_rules must name exactly the tools of config/google.json"
         );
         let verbs = &PERMISSIONS.intent.operations;
         for (name, tool) in tools {

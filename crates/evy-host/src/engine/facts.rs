@@ -165,13 +165,13 @@ pub(crate) fn derive(
             page_facts(*effect, target, subjects)
         }
         Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
-        Some(ToolRule::Account(rule)) => account_step(rule, arguments, account),
+        Some(ToolRule::Account(rule)) => google_step(rule, arguments, account),
         None => unresolved(Route::Api, Shown::Tool),
     }
 }
 
 /// A step in my Google account, which `account` has.
-pub(crate) fn account_step(
+pub(crate) fn google_step(
     rule: &'static AccountTool,
     arguments: &Value,
     account: Option<&Account>,

@@ -110,8 +110,8 @@ fn a_form_that_cannot_be_shown_whole_is_cancelled_at_once() {
     let mut silent = one_of(&["Yes"]);
     silent["message"] = Value::Null;
     let nameless = form(&json!({"type": "string", "enum": ["Yes", " "]}));
-    let mut secret = form(&json!({"type": "string"}));
-    secret["requestedSchema"]["properties"] = json!({"password": {"type": "string"}});
+    let mut hidden = form(&json!({"type": "string"}));
+    hidden["requestedSchema"]["properties"] = json!({"password": {"type": "string"}});
     let [number, yes_or_no, untyped, any_list] = [
         json!({"type": "number"}),
         json!({"type": "boolean"}),
@@ -122,7 +122,7 @@ fn a_form_that_cannot_be_shown_whole_is_cancelled_at_once() {
 
     let p = &FX.permission;
     for params in [
-        two_fields, elsewhere, silent, nameless, secret, number, yes_or_no, untyped, any_list,
+        two_fields, elsewhere, silent, nameless, hidden, number, yes_or_no, untyped, any_list,
     ] {
         let mut w = wire();
         let (mut rx, _prompt) = w.prompt(&p.session);

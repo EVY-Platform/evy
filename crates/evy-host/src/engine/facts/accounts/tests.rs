@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::engine::facts::contract::ToolRule;
-use crate::engine::facts::{Derived, Shown, account_step};
+use crate::engine::facts::{Derived, Shown, google_step};
 
 /// `config/fixtures/host/google.json`, as far as the facts read it.
 #[derive(Deserialize)]
@@ -42,7 +42,7 @@ pub(crate) static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn rule(tool: &str) -> &'static AccountTool {
-    match &TOOL_FACTS.account_tools[tool] {
+    match &TOOL_FACTS.google_rules[tool] {
         ToolRule::Account(rule) => rule,
         other => panic!("{tool} has {other:?}"),
     }
@@ -60,7 +60,7 @@ pub(crate) static ACCOUNT: LazyLock<Account> = LazyLock::new(|| {
 });
 
 pub(crate) fn derived(tool: &str, arguments: &Value) -> Derived {
-    account_step(rule(tool), arguments, Some(&ACCOUNT))
+    google_step(rule(tool), arguments, Some(&ACCOUNT))
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn is_of(nature: &str, verb: &str, about: &BTreeSet<String>) -> bool {
         matches!(rule, ToolRule::Account(tool)
             if tool.effect == EffectKind::Send && means(&tool.asked_by, verb))
     };
-    let may_be_an_email = TOOL_FACTS.account_tools.values().any(sends);
+    let may_be_an_email = TOOL_FACTS.google_rules.values().any(sends);
     let email = !about.is_disjoint(&accounts.kinds[EMAIL]);
     let invites = !email && !about.is_disjoint(&accounts.invitations);
     if nature == EMAIL {

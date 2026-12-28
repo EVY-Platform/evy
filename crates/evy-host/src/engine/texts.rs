@@ -118,7 +118,7 @@ impl AccountSteps {
             "every tool of an account needs words, and no other"
         );
         for (tool, texts) in &self.steps {
-            let Some(ToolRule::Account(rule)) = TOOL_FACTS.account_tools.get(tool) else {
+            let Some(ToolRule::Account(rule)) = TOOL_FACTS.google_rules.get(tool) else {
                 bail!("{tool} has no rule");
             };
             let reaches = rule.effect != EffectKind::Read
