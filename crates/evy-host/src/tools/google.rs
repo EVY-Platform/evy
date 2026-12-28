@@ -14,6 +14,7 @@ mod sign_in;
 mod tests;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -96,6 +97,8 @@ pub(crate) struct Google {
     http: reqwest::Client,
     secrets: Arc<dyn Secrets>,
     store: Mutex<Store>,
+    /// An agent asked for access before the store was read.
+    asked_early: AtomicBool,
     /// Held while the entry of the secret store is read or changed.
     saving: tokio::sync::Mutex<()>,
     /// Held while a token is renewed, so that requests that need one at the same time share it.
@@ -116,6 +119,7 @@ impl Google {
             http,
             secrets,
             store: Mutex::new(Store::Reading),
+            asked_early: AtomicBool::new(false),
             saving: tokio::sync::Mutex::new(()),
             renewing: tokio::sync::Mutex::new(()),
             on_change: OnceLock::new(),
@@ -199,6 +203,13 @@ impl Google {
             Store::Read(connected) => Ok(connected.as_ref().map(|c| c.account.email.clone())),
             Store::Reading | Store::Failed { .. } => Err(NotRead),
         }
+    }
+
+    /// Whether an agent asked for access before the secret store was read, since this was last asked. It
+    /// may have given up on Google's servers by now: Hermes waits longer before each new try, and Pi
+    /// makes none.
+    pub(crate) fn was_asked_early(&self) -> bool {
+        self.asked_early.swap(false, Ordering::Relaxed)
     }
 
     /// Starts a sign-in. `Err` says why there can be none, for the owner. The owner may have unlocked the
@@ -295,6 +306,9 @@ impl Google {
             Store::Failed { turn: last, .. } => (turn.is_some() && *last != turn, true),
             Store::Read(_) => (false, false),
         };
+        if self.usable().is_err() {
+            self.asked_early.store(true, Ordering::Relaxed);
+        }
         if read {
             self.read_in(turn).await;
             if failed && self.usable().is_ok() {

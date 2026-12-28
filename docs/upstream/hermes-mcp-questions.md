@@ -30,7 +30,7 @@ DRAFT, not posted. Target: `NousResearch/hermes-agent`, GitHub issues, one for e
 
 **Ask.** Let `2026-07-28` mean that version alone, and keep the change to the old one for `auto`.
 
-**What EVY does.** `tools/google/forward.rs` refuses `initialize`, so the connection fails and Hermes tries again.
+**What EVY does.** `tools/google/forward.rs` refuses `initialize`, so the connection fails and Hermes tries again. It waits longer each time, so EVY starts it again when the owner's secret store was what took so long.
 
 ## Before posting (for the owner)
 

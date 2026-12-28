@@ -100,12 +100,17 @@ impl Core {
     }
 
     /// Gives both agents the account that is connected, or takes it from them, and starts the one in use
-    /// again with it. It waits for a task that runs, and for everything else that uses the agents.
+    /// again with it. It does so too when the secret store answered later than the agent asked. It waits
+    /// for a task that runs, and for everything else that uses the agents.
     pub(super) fn use_account(&mut self) {
         let Ok(account) = self.accounts.google.usable() else {
             return;
         };
-        if account == self.accounts.given || self.agents_are_busy().is_some() {
+        if self.agents_are_busy().is_some() {
+            return;
+        }
+        let late = self.accounts.google.was_asked_early();
+        if account == self.accounts.given && !late {
             return;
         }
         let saved = match &account {

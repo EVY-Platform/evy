@@ -145,6 +145,36 @@ async fn both_agents_get_the_account_i_connect_and_the_one_that_runs_starts_agai
     host.shutdown().await;
 }
 
+/// It may have given up on Google's servers while the owner had yet to unlock the store.
+#[tokio::test]
+async fn an_agent_that_asked_before_the_secret_store_opened_starts_again_after_it() {
+    let (google, _) = google(Some(ME)).await;
+    let first = HostFixture::new();
+    let mut host = first.start_with_google(&google).await;
+    first.until_started(&mut host, 2).await;
+    host.shutdown().await;
+
+    google.lock_secrets(true);
+    let fixture = HostFixture::new();
+    std::fs::rename(&first.dir, &fixture.dir).unwrap();
+    let mut host = fixture.start_with_google(&google).await;
+    let refusal = host.list_mail_tools().await["error"]["message"].to_string();
+    assert!(refusal.contains("locked"), "{refusal}");
+
+    google.lock_secrets(false);
+    fixture.fakes.pi.hold_turns().unwrap();
+    let (chat, _hook) = host.streaming(&FX.approvals.prompt).await;
+    assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
+    assert_eq!(fixture.fakes.pi.starts(), 1);
+    assert!(host.stop(&chat).await.cancelled);
+    fixture.until_started(&mut host, 2).await;
+    // Once is enough.
+    assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
+    let again = || fixture.fakes.pi.starts() != 2;
+    waits::never("another start", again).await;
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn removing_the_account_waits_for_the_task_before_the_agent_starts_again() {
     let (google, refused) = google(Some(ME)).await;
