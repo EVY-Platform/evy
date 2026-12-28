@@ -59,7 +59,7 @@ pub(crate) enum Shown {
         text: String,
     },
     /// A step in my Google account.
-    Account(Box<Step>),
+    Google(Box<Step>),
     /// A tool EVY does not know.
     Tool,
     Unknown,
@@ -180,7 +180,7 @@ pub(crate) fn google_step(
     let read = (account.ok_or(Denial::NotEnabled))
         .and_then(|account| accounts::step(rule, arguments, account, private));
     match read {
-        Ok((facts, step)) => Derived::of(facts, Shown::Account(Box::new(step))),
+        Ok((facts, step)) => Derived::of(facts, Shown::Google(Box::new(step))),
         Err(why) => Derived {
             refusal: Some(why),
             ..unresolved(Route::Account, Shown::Unknown)

@@ -69,7 +69,7 @@ fn a_step_is_what_its_arguments_and_googles_answers_say() {
         let name = &case.name;
         let derived = derived(&case.tool, &case.arguments);
         assert_eq!(derived.refusal, case.refused, "{name}");
-        let Shown::Account(step) = &derived.shown else {
+        let Shown::Google(step) = &derived.shown else {
             assert!(case.refused.is_some(), "{name}");
             continue;
         };

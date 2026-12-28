@@ -84,7 +84,7 @@ fn wording(
         );
     }
     match (shown, check.kind) {
-        (Shown::Account(step), _) => (
+        (Shown::Google(step), _) => (
             &text.questions.account,
             vec![("step", text.account_steps.words(tool, step))],
             (text.account_steps.lines(step))

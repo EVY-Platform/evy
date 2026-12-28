@@ -83,7 +83,7 @@ impl Case {
             ..
         } = derived(&self.tool, &self.arguments);
         assert_eq!(refusal, None, "{}", self.name);
-        let Shown::Account(step) = &shown else {
+        let Shown::Google(step) = &shown else {
             panic!("{} is no step in an account", self.name);
         };
         let turn = policy::TurnContext {

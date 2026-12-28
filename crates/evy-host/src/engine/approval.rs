@@ -610,7 +610,7 @@ impl Core {
         let account = (self.launched.as_ref()).and_then(|launched| launched.account.as_ref());
         let mut coverage = match &approvals.intent {
             Intent::Ready { text, candidates } => match (&entry.shown, account) {
-                (Shown::Account(step), Some(account)) => {
+                (Shown::Google(step), Some(account)) => {
                     consent::covers(candidates, text, op, (step, account), &approvals.consumed)
                 }
                 _ => coverage::match_intent(candidates, text, op, &approvals.consumed),
