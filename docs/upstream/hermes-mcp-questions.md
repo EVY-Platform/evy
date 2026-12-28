@@ -22,6 +22,16 @@ DRAFT, not posted. Target: `NousResearch/hermes-agent`, GitHub issues, one for e
 
 **What EVY does.** `approval/google.rs` gives one answer for each call it allowed to that server.
 
+## 3. A server set to `2026-07-28` is connected with the old protocol
+
+**What happens.** With `protocol: 2026-07-28` in a server's entry, any failure of `server/discover`, a request that timed out included, is followed by the old `initialize` (`_negotiate_session` in `tools/mcp/connection.py`). If that is answered, the session keeps the old protocol until it ends.
+
+**Why it is a problem.** One slow answer decides for the whole session. Google's servers ask before a change only in the new protocol. In the old one they refuse it: "This action requires user confirmation, which this client does not support".
+
+**Ask.** Let `2026-07-28` mean that version alone, and keep the change to the old one for `auto`.
+
+**What EVY does.** `tools/google/forward.rs` refuses `initialize`, so the connection fails and Hermes tries again.
+
 ## Before posting (for the owner)
 
 - [ ] Run it again on the latest release, and look for issues that say the same.

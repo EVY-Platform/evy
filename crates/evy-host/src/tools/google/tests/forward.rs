@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::config::Settings;
-use crate::config::google::GoogleSettings;
+use crate::config::google::{GOOGLE, GoogleSettings};
 use crate::config::timing::millis;
 use crate::log::LogSink;
 use crate::runtime::endpoints::ToolEndpoint;
@@ -363,6 +363,16 @@ async fn a_body_that_is_not_one_request_is_refused() {
     ] {
         assert_eq!(r.refusal(body).await, "Invalid request", "{body}");
     }
+    assert!(r.f.server.asked().is_empty());
+}
+
+/// Google cannot ask me anything in it, and would refuse each email and event.
+#[tokio::test]
+async fn an_agent_cannot_settle_on_the_old_protocol() {
+    let r = route().await;
+    let old = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#;
+    let refused = r.refusal(old).await;
+    assert!(refused.contains(&GOOGLE.protocol), "{refused}");
     assert!(r.f.server.asked().is_empty());
 }
 

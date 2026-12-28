@@ -70,6 +70,15 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
         let (code, why) = (RPC.codes.invalid_request, "Invalid request");
         return Err(rpc_error(&Value::Null, code, why));
     };
+    // Of the protocol before the one in `config/google.json`, in which Google cannot ask the owner and so
+    // refuses each change. Hermes turns to it when its first request is not answered in time
+    // (docs/upstream/hermes-mcp-questions.md); refused, it connects again.
+    if method == MCP.methods.initialize {
+        let why = format!("{name}: refused an agent that asked for the old protocol");
+        state.log.warn(Component::Engine, why);
+        let why = format!("This server speaks protocol {} only", GOOGLE.protocol);
+        return Err(rpc_error(&id, RPC.codes.method_not_found, &why));
+    }
     let calls = method == MCP.methods.tools_call;
     let google = state.google.get();
     let google = google.ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
