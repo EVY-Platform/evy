@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, bail};
 use axum::Router;
 use futures::future::BoxFuture;
+use serde_json::{Value, json};
 use url::Url;
 
 use super::Google;
@@ -110,6 +111,32 @@ impl ScriptedGoogle {
         };
         let secret = serde_json::to_vec(&account).expect("a sign-in is JSON");
         (self.secrets.with(|kept| *kept = Some(secret))).expect("a store that is open");
+    }
+
+    /// What Google's token endpoint answers to a sign-in to which I allowed everything EVY asks for.
+    pub fn token_answer() -> Value {
+        json!({
+            "access_token": "token",
+            "expires_in": 3600,
+            "refresh_token": "lasting",
+            "scope": GOOGLE.scopes.join(" "),
+        })
+    }
+
+    /// Where Google's `page` sends the browser back to with `answer`, and with `state` in place of the
+    /// page's own.
+    ///
+    /// # Panics
+    ///
+    /// When it is no page of a sign-in.
+    pub fn callback_url(page: &Url, answer: &str, state: Option<&str>) -> String {
+        let asked = |name: &str| {
+            let mut pairs = page.query_pairs();
+            let found = pairs.find_map(|(key, value)| (key == name).then(|| value.into_owned()));
+            found.unwrap_or_else(|| panic!("the page has no {name}"))
+        };
+        let state = state.map_or_else(|| asked("state"), str::to_owned);
+        format!("{}?state={state}&{answer}", asked("redirect_uri"))
     }
 
     /// From now on the secret store answers nothing, or it does again.

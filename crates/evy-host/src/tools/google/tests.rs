@@ -128,13 +128,7 @@ fn email(google: &Google) -> Option<String> {
 
 /// Opens Google's page as the browser would, which then comes back with `answer` and `state`.
 async fn come_back(page: &url::Url, answer: &str, state: Option<&str>) -> (StatusCode, String) {
-    let asked = |name: &str| {
-        (page.query_pairs())
-            .find_map(|(n, value)| (n == name).then(|| value.into_owned()))
-            .unwrap()
-    };
-    let state = state.map_or_else(|| asked("state"), str::to_owned);
-    let back = format!("{}?state={state}&{answer}", asked("redirect_uri"));
+    let back = ScriptedGoogle::callback_url(page, answer, state);
     let response = reqwest::get(back).await.unwrap();
     (response.status(), response.text().await.unwrap())
 }
@@ -142,9 +136,9 @@ async fn come_back(page: &url::Url, answer: &str, state: Option<&str>) -> (Statu
 impl Fixture {
     /// Google's answers to a sign-in of the account `id`, whose address is `email`.
     fn signs_in(&self, scopes: &str, id: &str, email: &str) {
-        let token = json!({
-            "access_token": "first", "expires_in": 3600, "refresh_token": "lasting", "scope": scopes,
-        });
+        let mut token = ScriptedGoogle::token_answer();
+        token["access_token"] = json!("first");
+        token["scope"] = json!(scopes);
         let profile = json!({"sub": id, "email": email});
         (self.server).will([
             says("POST /token", 200, token),

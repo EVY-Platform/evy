@@ -26,18 +26,8 @@ async fn answer(State(refused): State<Refused>, method: Method, uri: Uri) -> (St
         let why = json!({"error": "invalid_grant"});
         return (StatusCode::BAD_REQUEST, why.to_string());
     }
-    let scopes: Value =
-        serde_json::from_str(include_str!("../../../../config/google.json")).unwrap();
-    let scopes: Vec<&str> = (scopes["scopes"].as_array().unwrap().iter())
-        .map(|scope| scope.as_str().unwrap())
-        .collect();
     let body = match (method, uri.path()) {
-        (Method::POST, "/token") => json!({
-            "access_token": "token",
-            "expires_in": 3600,
-            "refresh_token": "lasting",
-            "scope": scopes.join(" "),
-        }),
+        (Method::POST, "/token") => ScriptedGoogle::token_answer(),
         (Method::GET, "/profile") => json!({"sub": "42", "email": ME}),
         (Method::POST, "/revoke") => json!({}),
         (Method::POST, "/google-mail") => json!({"google": "answered"}),
@@ -92,11 +82,7 @@ impl Host {
             unreachable!()
         };
         assert!(self.snap().google.signing_in);
-        let asked: BTreeMap<String, String> = page.query_pairs().into_owned().collect();
-        let back = format!(
-            "{}?state={}&{answer}",
-            asked["redirect_uri"], asked["state"]
-        );
+        let back = ScriptedGoogle::callback_url(&page, answer, None);
         reqwest::get(back).await.unwrap().status()
     }
 

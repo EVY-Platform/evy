@@ -165,16 +165,7 @@ async fn mcp(State(google): State<Google>, method: Method, uri: Uri, body: Strin
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     match server {
-        "token" => {
-            let scopes: Value =
-                serde_json::from_str(include_str!("../../../../config/google.json")).unwrap();
-            let scopes: Vec<&str> = (scopes["scopes"].as_array().unwrap().iter())
-                .map(|scope| scope.as_str().unwrap())
-                .collect();
-            return Json(json!({"access_token": "token", "expires_in": 3600,
-                "refresh_token": "lasting", "scope": scopes.join(" ")}))
-            .into_response();
-        }
+        "token" => return Json(ScriptedGoogle::token_answer()).into_response(),
         server if SERVERS.get(server).is_none() => return StatusCode::NOT_FOUND.into_response(),
         _ => {}
     }
@@ -209,11 +200,7 @@ impl Bench {
             }
         });
         let page = page.await.expect("Google's page");
-        let asked: BTreeMap<String, String> = page.query_pairs().into_owned().collect();
-        let back = format!(
-            "{}?state={}&code=good",
-            asked["redirect_uri"], asked["state"]
-        );
+        let back = ScriptedGoogle::callback_url(&page, "code=good", None);
         assert!(reqwest::get(back).await.unwrap().status().is_success());
         let again = async {
             while (self.observed.hook.current()).is_none_or(|launch| launch.token() == before) {
