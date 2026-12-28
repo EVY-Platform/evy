@@ -32,7 +32,7 @@ use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
-use crate::runtime::endpoints::ToolEndpoint;
+use crate::runtime::endpoints::{ToolEndpoint, below};
 use crate::runtime::native_tools;
 use crate::runtime::profile_files::FileRules;
 
@@ -551,9 +551,7 @@ pub(crate) fn render_pi(
 
     let mut servers: Map<String, Value> = tools
         .map(|tools| {
-            let mut server = t.pi_mcp.server(&[]);
-            server["url"] = json!(tools.url());
-            server["headers"] = json!({"Authorization": tools.authorization()});
+            let server = (t.pi_mcp).http_server(tools.url(), &tools.authorization(), &[]);
             (pi_server_name(tools.server_name()), server)
         })
         .into_iter()
@@ -621,51 +619,45 @@ pub(crate) fn render_hermes(
         "enabled": [native_tools::hermes_plugin()],
         "hook_callback_timeout": hermes_hook_timeout(timing),
     });
-    config["platform_toolsets"]["acp"]
-        .as_array_mut()
-        .expect("checked at load")
-        .extend(
-            native_tools::hermes_toolsets(&launch.groups, launch.os)
-                .into_iter()
-                .map(Value::from),
-        );
+    let mut servers = Map::new();
     if let Some(tools) = tools {
-        let name = tools.server_name();
-        // The ACP toolset must name the server, or Hermes hides its tools from the model.
-        config["platform_toolsets"]["acp"]
-            .as_array_mut()
-            .expect("checked at load")
-            .push(json!(name));
-        // The address and the token are other ones at every start of the host, so they are in the
-        // profile's `.env` ([`hermes_env`]) and this file stays the same.
-        let names = &native_tools::hermes().tools_env;
-        config["mcp_servers"] = json!({name: {
-            "url": format!("${{{}}}", names.url),
-            "headers": {"Authorization": format!("${{{}}}", names.authorization)},
-        }});
-        let google = google::hermes_servers(hermes_hook_timeout(timing));
-        for (name, server) in google.filter(|_| launch.google) {
-            config["platform_toolsets"]["acp"]
-                .as_array_mut()
-                .expect("checked at load")
-                .push(json!(name));
-            config["mcp_servers"][name] = server;
+        servers.insert(tools.server_name().to_owned(), hermes_http_server(None));
+        if launch.google {
+            servers.extend(google::hermes_servers(hermes_hook_timeout(timing)));
         }
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
     if let Some(server) = launch.browser.server() {
-        config["platform_toolsets"]["acp"]
-            .as_array_mut()
-            .expect("checked at load")
-            .push(json!(server.name));
-        config["mcp_servers"][&server.name] = json!({
+        let entry = json!({
             "command": server.command,
             "args": server.args,
             "env": server.env,
             "tools": {"include": server.tools},
         });
+        servers.insert(server.name.clone(), entry);
+    }
+    let toolsets = native_tools::hermes_toolsets(&launch.groups, launch.os).into_iter();
+    // The ACP toolset must name a server too, or Hermes hides its tools from the model.
+    config["platform_toolsets"]["acp"]
+        .as_array_mut()
+        .expect("checked at load")
+        .extend((toolsets.map(Value::from)).chain(servers.keys().map(|name| json!(name))));
+    if !servers.is_empty() {
+        config["mcp_servers"] = Value::Object(servers);
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+/// Hermes' entry of EVY's own tools, or of Google's server `google`, which EVY has below them. The
+/// address and the token are other ones at every start of the host, so they are in the profile's `.env`
+/// ([`hermes_env`]) and `config.yaml` stays the same.
+fn hermes_http_server(google: Option<&str>) -> Value {
+    let names = &native_tools::hermes().tools_env;
+    let tools = format!("${{{}}}", names.url);
+    json!({
+        "url": google.map_or_else(|| tools.clone(), |name| below(&tools, name)),
+        "headers": {"Authorization": format!("${{{}}}", names.authorization)},
+    })
 }
 
 /// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway

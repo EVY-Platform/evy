@@ -23,6 +23,14 @@ impl PiMcp {
         }
         server
     }
+
+    /// The entry of a server that Pi reaches at `url`.
+    pub(super) fn http_server(&self, url: &str, authorization: &str, tools: &[String]) -> Value {
+        let mut server = self.server(tools);
+        server["url"] = json!(url);
+        server["headers"] = json!({"Authorization": authorization});
+        server
+    }
 }
 
 /// What the server `name` is called in Pi's profile, so that Pi names its tools as every runtime does

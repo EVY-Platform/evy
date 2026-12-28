@@ -53,6 +53,14 @@ const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.js
 const PI: &str = "pi";
 const PI_ACP: &str = "pi-acp";
 
+/// What only a launch has, in the environment of pi-acp.
+struct LaunchInput<'a> {
+    hook: &'a HookEndpoint,
+    mark: &'a CommandMark,
+    /// See [`profiles::direct_tools`].
+    direct_tools: &'a str,
+}
+
 /// `config/runtimes/pi/launch.json`. Its templates name the programs found, `{pi}` and `{pi_acp}`, the
 /// folder of the Node.js found, `{node_bin}`, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent
 /// directory), `{launcher}` (what pi-acp runs as Pi), `{direct_tools}` (see
@@ -156,9 +164,13 @@ impl PiAdapter {
         let servers = self.agent_dir().join(&PI_SESSION.layout.mcp);
         let servers = read_tree(&servers, Format::Json)?.context("Pi has no MCP servers")?;
         let direct_tools = profiles::direct_tools(&servers);
-        let launched = Some((&endpoints.hook, &mark, direct_tools.as_str()));
+        let launched = LaunchInput {
+            hook: &endpoints.hook,
+            mark: &mark,
+            direct_tools: &direct_tools,
+        };
         Ok(Launch {
-            spec: self.spec(programs, &owner_path, launched)?,
+            spec: self.spec(programs, &owner_path, Some(&launched))?,
             browser: groups.browser.clone(),
             model,
         })
@@ -181,7 +193,7 @@ impl PiAdapter {
         &self,
         programs: &Programs,
         owner_path: &str,
-        launch: Option<(&HookEndpoint, &CommandMark, &str)>,
+        launch: Option<&LaunchInput<'_>>,
     ) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
@@ -196,7 +208,10 @@ impl PiAdapter {
             ("agent", path_text(&agent)?),
             ("launcher", path_text(&launcher)?),
             ("data_home", path_text(&data_home)?),
-            ("direct_tools", launch.map_or("", |(_, _, tools)| tools)),
+            (
+                "direct_tools",
+                launch.map_or("", |launch| launch.direct_tools),
+            ),
             ("owner_home", path_text(&owner_home)?),
             ("owner_path", owner_path),
         ];
@@ -209,8 +224,10 @@ impl PiAdapter {
         let claude = profiles::chats_with_claude(&self.model());
         let pass: &[String] = if claude { &CLAUDE.pi.pass } else { &[] };
         let mut env = self.programs.owner().child(pass, &path, &set)?;
-        env.extend(HookEndpoint::launch_env(launch.map(|(hook, ..)| hook)));
-        env.extend(launch.map(|(_, mark, _)| ((&mark.variable).into(), (&mark.value).into())));
+        env.extend(HookEndpoint::launch_env(launch.map(|launch| launch.hook)));
+        env.extend(
+            launch.map(|LaunchInput { mark, .. }| ((&mark.variable).into(), (&mark.value).into())),
+        );
         Ok(LaunchSpec {
             program: fill(&LAUNCH.program, &values).into(),
             args: Vec::new(),
