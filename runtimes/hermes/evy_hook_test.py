@@ -96,6 +96,8 @@ def load(unset, folder=SOURCE, platform="linux"):
     parent = types.ModuleType("hermes_plugins")
     parent.__path__ = []
     modules = {parent.__name__: parent, spec.name: module}
+    # Under the machine's own platform: on Linux it cannot be imported as if on a Mac.
+    importlib.import_module("urllib.request")
     try:
         with mock.patch.dict(sys.modules, modules), mock.patch.object(sys, "platform", platform):
             spec.loader.exec_module(module)
