@@ -36,7 +36,7 @@ pub(crate) enum Item {
 #[derive(Clone)]
 pub(crate) struct Event {
     pub title: String,
-    pub start: String,
+    pub(super) start: String,
     /// Everybody else who has it. Rooms are left out.
     pub guests: Vec<Person>,
     /// Who invited me, when that is somebody else.
@@ -85,7 +85,7 @@ struct Key {
 /// The owner's account, as the agent of one launch has it.
 pub(crate) struct Account {
     /// Its address.
-    pub holder: String,
+    pub(super) holder: String,
     /// The most ids kept, and the most people. The oldest makes room.
     max: usize,
     items: VecDeque<(Key, Item)>,
@@ -176,7 +176,7 @@ impl Account {
     /// Learns what the answer `result` lists. `calendar` is the one that was asked about, unless that
     /// is the main one. The answer to a change is not believed when it has nobody of `guests`, who must
     /// be guests now.
-    pub(crate) fn learn(
+    pub(super) fn learn(
         &mut self,
         lists: Listing,
         calendar: Option<&str>,

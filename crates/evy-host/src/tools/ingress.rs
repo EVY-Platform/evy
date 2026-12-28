@@ -31,13 +31,13 @@ pub(crate) struct Stamp {
     pub open: u64,
 }
 
-/// What both routes stamp a request with when it arrives, as the engine published it.
+/// What every route stamps a request with when it arrives, as the engine published it.
 pub(super) type IngressSlot = Arc<Mutex<Ingress>>;
 
 pub(super) struct Ingress {
     /// Reads the engine's clock.
     pub now: Box<dyn Fn() -> Instant + Send>,
-    /// The credentials of the launch that runs now. `None`: neither route opens.
+    /// The credentials of the launch that runs now. `None`: no route opens.
     pub tokens: Option<Tokens>,
     pub stamp: Stamp,
     /// The address of the Google account that the launch has.
@@ -48,8 +48,8 @@ pub(super) struct Ingress {
     pub refused: HashSet<&'static str>,
 }
 
-/// What one launch presents, each on its own route. The model can use the token of the MCP route, so
-/// that one opens nothing else.
+/// What one launch presents, each on its own routes. The model can use the token of the MCP routes, EVY's
+/// own and Google's, so that one opens nothing else.
 pub(super) struct Tokens {
     pub hook: String,
     pub tools: String,
@@ -129,7 +129,7 @@ fn caller(
     )
 }
 
-/// Only native clients can call either route: a request from a browser page is refused before
+/// Only native clients can call a route: a request from a browser page is refused before
 /// its credential is looked at.
 fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
     if headers.contains_key(header::ORIGIN) {

@@ -33,23 +33,23 @@ pub struct NotesContract {
     pub not_allowed: String,
     /// The toolset Hermes' plugin puts the tools in, which its profile has to name.
     pub hermes_toolset: String,
-    pub limits: NotesLimits,
+    limits: NotesLimits,
     /// By the name both runtimes show the model.
     pub tools: BTreeMap<String, NotesTool>,
     /// What the model is told, by the script's word for it or by how the script ended.
-    pub errors: BTreeMap<String, String>,
+    errors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NotesLimits {
+struct NotesLimits {
     /// Seconds for one call. My answer to macOS, the first time, has to fit in it too.
-    pub wait_s: u64,
-    pub found: usize,
+    wait_s: u64,
+    found: usize,
     /// How much of a note is read.
-    pub text_characters: usize,
+    text_characters: usize,
     /// The longest answer the script may give.
-    pub result_bytes: usize,
+    result_bytes: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,7 +58,7 @@ pub struct NotesTool {
     pub description: String,
     /// A call that did not say how it ended may have written a note.
     pub changes: bool,
-    pub input_schema: serde_json::Value,
+    input_schema: serde_json::Value,
 }
 
 impl NotesContract {

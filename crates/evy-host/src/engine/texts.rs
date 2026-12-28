@@ -69,21 +69,21 @@ pub(super) struct Questions {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AccountSteps {
-    pub labels: BTreeMap<Line, String>,
+    labels: BTreeMap<Line, String>,
     /// By tool.
-    pub steps: BTreeMap<String, AccountStep>,
+    steps: BTreeMap<String, AccountStep>,
     /// What Google calls something, and what I would.
-    pub values: BTreeMap<Line, BTreeMap<String, String>>,
+    values: BTreeMap<Line, BTreeMap<String, String>>,
     /// In the place of a value that is empty, as when a step clears a field.
-    pub empty: String,
+    empty: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct AccountStep {
-    pub alone: String,
+struct AccountStep {
+    alone: String,
     /// When it reaches others, with `{people}`: their addresses, as their names are what others say.
-    pub reaching: Option<String>,
+    reaching: Option<String>,
 }
 
 impl AccountSteps {

@@ -85,7 +85,7 @@ pub mod settings_keys {
         &STORAGE.settings_keys.model_downloads
     }
 
-    pub fn google_account() -> &'static str {
+    pub(crate) fn google_account() -> &'static str {
         &STORAGE.settings_keys.google_account
     }
 }

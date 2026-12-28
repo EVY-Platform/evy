@@ -184,12 +184,12 @@ impl PermissionRequest {
     }
 
     /// Whether [`PermissionReply::Text`] can answer it: it offers nothing to allow it with.
-    pub fn takes_text(&self) -> bool {
+    pub(crate) fn takes_text(&self) -> bool {
         matches!(self.asks, Asks::Answer { .. }) && !self.options.iter().any(|o| allows(o.kind))
     }
 
     /// Refuse once where offered, else answer `cancelled` (which grants nothing either).
-    pub fn refusal(&self) -> PermissionReply {
+    pub(crate) fn refusal(&self) -> PermissionReply {
         (self.options.iter())
             .find(|option| option.kind == PermissionOptionKind::RejectOnce)
             .map_or(PermissionReply::Cancelled, |option| {

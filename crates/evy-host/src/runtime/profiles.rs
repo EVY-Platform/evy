@@ -13,7 +13,7 @@
 //! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
 //! is what a new one names). `profile_files.rs` applies the rules.
 
-pub(crate) mod google;
+mod google;
 mod pi_mcp;
 
 use std::path::{Path, PathBuf};
@@ -39,8 +39,7 @@ use crate::runtime::profile_files::FileRules;
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
     include_str!("../../../../config/runtimes/pi/settings.json");
-pub(crate) const PI_MCP_JSON: &str =
-    include_str!("../../../../config/runtimes/pi/mcp-adapter.json");
+const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp-adapter.json");
 /// Its Claude Code runs with neither the owner's settings nor their hooks, and says to Claude only
 /// what Pi says.
 pub(crate) const PI_CLAUDE_BRIDGE_JSON: &str =

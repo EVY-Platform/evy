@@ -35,7 +35,7 @@ impl Memory {
         self.0.lock().expect("secrets lock").reads
     }
 
-    pub(super) fn lock(&self, locked: bool) {
+    fn lock(&self, locked: bool) {
         self.0.lock().expect("secrets lock").locked = locked;
     }
 

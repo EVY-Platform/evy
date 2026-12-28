@@ -171,7 +171,7 @@ pub(crate) fn derive(
 }
 
 /// A step in my Google account, which `account` has.
-pub(crate) fn google_step(
+fn google_step(
     rule: &'static AccountTool,
     arguments: &Value,
     account: Option<&Account>,

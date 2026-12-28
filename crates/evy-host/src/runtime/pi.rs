@@ -331,7 +331,7 @@ impl PiAdapter {
     /// `!extensions/**` keeps Pi from loading what is in its own extensions folder, `-builtin:mcp`
     /// turns off the MCP client that is part of Pi, and `defaultTools` turns on the built-in tools of
     /// the enabled groups; an extension or a tool the owner named there stays. `mcp-adapter.json`
-    /// supplies EVY's tools and the browser's server to `pi-mcp-adapter`. In a new profile,
+    /// supplies EVY's tools, Google's servers and the browser's to `pi-mcp-adapter`. In a new profile,
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
     /// placeholder `apiKey`.
     ///

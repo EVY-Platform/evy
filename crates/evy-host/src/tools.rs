@@ -76,7 +76,7 @@ pub(crate) struct ToolServer {
     /// The queue of the permission route, without keeping it open.
     #[cfg(feature = "test-support")]
     permission_queue: mpsc::WeakSender<HookRequest>,
-    /// Dropping the server closes both routes.
+    /// Dropping the server closes every route.
     _stop: DropGuard,
 }
 
@@ -159,7 +159,7 @@ impl ToolServer {
     }
 
     /// Fresh tokens for the launch `launch`: one for its hook and one for its model's tools. Those of
-    /// any earlier launch stop opening either route at once.
+    /// any earlier launch stop opening any route at once.
     pub(crate) fn issue_launch(&self, launch: u64) -> LaunchEndpoints {
         let mut ingress = self.ingress.lock().expect("ingress lock");
         let endpoints = endpoints(self.local, ingress.tokens.insert(Tokens::fresh()));

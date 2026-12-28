@@ -91,11 +91,7 @@ fn other_calendar<'a>(account: &Account, id: Option<&'a str>) -> Option<&'a str>
 }
 
 /// The calendar a call with `arguments` is on, unless it is the main one.
-pub(crate) fn calendar<'a>(
-    rule: &AccountTool,
-    account: &Account,
-    arguments: &'a Value,
-) -> Option<&'a str> {
+fn calendar<'a>(rule: &AccountTool, account: &Account, arguments: &'a Value) -> Option<&'a str> {
     let named = (rule.arguments.iter())
         .find(|(_, argument)| matches!(argument, Argument::Calendar))
         .and_then(|(name, _)| arguments.get(name)?.as_str());

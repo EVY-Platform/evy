@@ -1,5 +1,6 @@
-//! `config/contracts/tool-facts.json`: what each runtime's native tools do, and how its file tools
-//! read a path.
+//! `config/contracts/tool-facts.json`: what the tools of each runtime, of the browser, of the Notes app
+//! and of my Google account do, how a file tool reads a path, how my words name days and people, and how
+//! a server's own questions read.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -13,10 +14,9 @@ use serde::Deserialize;
 use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 
 mod accounts;
-use accounts::AccountRules;
+use accounts::{AccountRules, DateWords, PeopleWords, ServerQuestions};
 pub(crate) use accounts::{
-    AccountTool, Argument, Choice, DateWords, IdOf, Line, Listing, PeopleWords, ServerQuestions,
-    google_server, google_servers, google_tools,
+    AccountTool, Argument, Choice, IdOf, Line, Listing, google_server, google_servers, google_tools,
 };
 
 const TOOL_FACTS_JSON: &str = include_str!("../../../../../config/contracts/tool-facts.json");

@@ -8,7 +8,7 @@ use crate::engine::facts::{Derived, Shown, google_step};
 
 /// `config/fixtures/host/google.json`, as far as the facts read it.
 #[derive(Deserialize)]
-pub(crate) struct Fixture {
+struct Fixture {
     owner: String,
     answers: Vec<Answer>,
     steps: Vec<Case>,
@@ -34,7 +34,7 @@ struct Case {
     lines: Vec<(Line, String)>,
 }
 
-pub(crate) static FX: LazyLock<Fixture> = LazyLock::new(|| {
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../../../config/fixtures/host/google.json"
     ))

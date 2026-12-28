@@ -47,8 +47,9 @@ pub(super) enum Google {
 enum Heard {
     /// Pi: `server` has something to ask.
     Opens(&'static str),
-    /// Pi: one of the things asked, by whichever server.
-    Field,
+    /// Pi: perhaps one of the things asked. It names no server, so it may as well be a question of any
+    /// other extension.
+    MaybeField,
     /// Pi: the answer for `server`, to send or not. `once` says it is the one EVY chose.
     Review { server: &'static str, once: bool },
     /// Hermes: all of it.
@@ -70,7 +71,7 @@ impl Heard {
                 return Some(Heard::Opens(server));
             }
             let Some(server) = starts(title, &steps.review, pi_server_name) else {
-                return Some(Heard::Field);
+                return Some(Heard::MaybeField);
             };
             let chosen = fill(&steps.reviewed, &[("value", &words.allow_once.value)]);
             let once = title.ends_with(&chosen);
@@ -128,8 +129,8 @@ impl Core {
                 let ours = self.asked_about(Some(server), CallState::Running, CallState::Opened);
                 named(request, if ours { &steps.go_on } else { &steps.decline })
             }
-            // It names no server: without a question of Google's under way it is another's.
-            Heard::Field => {
+            // Without a question of Google's under way it is another's.
+            Heard::MaybeField => {
                 let (opened, chosen) = (CallState::Opened, CallState::Chosen);
                 if let Some(once) = once {
                     if !self.asked_about(None, opened, chosen) {
