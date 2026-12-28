@@ -407,16 +407,16 @@ cargo nextest run --release --locked -p evy-host --test classifier_cost --run-ig
 
 ## Size of the codebase
 
-Lines in the tracked files on 21 December 2026, blank lines included. Lock files and the classifier's model files are left out.
+Lines in the tracked files on 29 December 2026, blank lines included. Lock files and the classifier's model files are left out.
 
 | Part | Lines |
 | --- | ---: |
-| App code, configuration, scripts and CI (the rest) | 48,626 |
-| Tests: `tests/` folders, test modules inside source files, `test-support` and the fake runtime | 39,422 |
-| Fixtures: `config/fixtures/` | 19,405 |
-| Training: `training/`, with its data, reports and tests | 14,827 |
-| Comments in all of the code above | 6,497 |
-| Docs: `docs/` and the Markdown files outside `training/` | 3,361 |
-| Total | 132,138 |
+| App code, configuration, scripts and CI (the rest) | 81,736 |
+| Tests: `tests/` folders, test modules inside source files, `test-support` and the fake runtime | 68,660 |
+| Fixtures: `config/fixtures/` | 16,693 |
+| Training: `training/`, with its data, reports and tests | 14,329 |
+| Comments in all of the code above | 12,336 |
+| Docs: `docs/` and the Markdown files outside `training/` | 4,611 |
+| Total | 198,365 |
 
 A comment line counts once, as a comment, and not in the part it sits in.
