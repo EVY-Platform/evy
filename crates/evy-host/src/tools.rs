@@ -159,23 +159,18 @@ impl ToolServer {
     }
 
     /// Fresh tokens for the launch `launch`: one for its hook and one for its model's tools. Those of
-    /// any earlier launch stop opening any route at once.
-    pub(crate) fn issue_launch(&self, launch: u64) -> LaunchEndpoints {
+    /// any earlier launch stop opening any route at once. The launch has the Google account with the
+    /// address `account`, and its requests to Google are for that one only.
+    pub(crate) fn issue_launch(&self, launch: u64, account: Option<String>) -> LaunchEndpoints {
         let mut ingress = self.ingress.lock().expect("ingress lock");
         let endpoints = endpoints(self.local, ingress.tokens.insert(Tokens::fresh()));
         ingress.stamp = Stamp {
             launch,
             ..Stamp::default()
         };
-        ingress.account = None;
+        ingress.account = account;
         ingress.refused.clear();
         endpoints
-    }
-
-    /// The launch that just got its tokens has the Google account `address`. Its requests to Google are
-    /// for that one only.
-    pub(crate) fn lend_account(&self, address: Option<String>) {
-        self.ingress.lock().expect("ingress lock").account = address;
     }
 
     /// Fresh tokens for the launch `launch` of an agent that is tried beside the one that runs, whose own
@@ -427,7 +422,7 @@ mod tests {
         let (server, _requests, _permissions) =
             ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
-        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
+        let endpoint = server.issue_launch(FX.request_id, None).tools.unwrap();
         let url = endpoint.url();
         let list =
             json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id});
@@ -460,7 +455,7 @@ mod tests {
 
     /// What the MCP route answers to `body`: the status, and the reply when there is one.
     async fn answer(server: &ToolServer, body: String) -> (StatusCode, Option<Value>) {
-        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
+        let endpoint = server.issue_launch(FX.request_id, None).tools.unwrap();
         let response = reqwest::Client::new()
             .post(endpoint.url())
             .header(header::AUTHORIZATION, endpoint.authorization())

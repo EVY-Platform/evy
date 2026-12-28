@@ -64,6 +64,15 @@ enum Access {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NotRead;
 
+/// What became of a sign-in that EVY gave up.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Revocation {
+    /// It ended at Google too, or there was none.
+    Ended,
+    /// Google did not end the one of the account with this address.
+    StillAtGoogle(String),
+}
+
 /// Why there is no access token.
 #[derive(Debug)]
 enum NoToken {
@@ -225,20 +234,20 @@ impl Google {
     }
 
     /// Waits until the owner is back from the page of `sign_in`, or until `stop`, and keeps the account
-    /// before the browser says that it is connected. It takes the place of another one, whose sign-in
-    /// ends. The answer is the address of a sign-in that Google did not end.
+    /// before the browser says that it is connected. It takes the place of another one, of whose sign-in
+    /// the answer says what became.
     pub(crate) async fn finish(
         &self,
         mut sign_in: SignIn,
         stop: &CancellationToken,
-    ) -> Result<Option<String>> {
+    ) -> Result<Revocation> {
         let limit = self.settings.timing.sign_in;
         let Code { code, done } = sign_in.wait(limit, stop).await?;
         let kept = self.keep(&sign_in, code).await;
         channel::answer(done, kept.is_ok());
         Ok(match kept? {
             Some(before) => self.end_at_google(before).await,
-            None => None,
+            None => Revocation::Ended,
         })
     }
 
@@ -263,14 +272,13 @@ impl Google {
         })
     }
 
-    /// Forgets the account, and then has Google end the sign-in. `Err`: EVY still has it. The answer is
-    /// that of [`Google::finish`].
-    pub(crate) async fn disconnect(&self) -> Result<Option<String>> {
+    /// Forgets the account, and then has Google end the sign-in. `Err`: EVY still has it.
+    pub(crate) async fn disconnect(&self) -> Result<Revocation> {
         let account = {
             let _saving = self.saving.lock().await;
             let connected = self.store().connected().map(|c| c.account.clone());
             let Some(account) = connected else {
-                return Ok(None);
+                return Ok(Revocation::Ended);
             };
             self.secrets.delete().await?;
             *self.store() = Store::Read(None);
@@ -279,8 +287,7 @@ impl Google {
         Ok(self.end_at_google(account).await)
     }
 
-    /// The address of `account`, unless Google says that its sign-in ended.
-    async fn end_at_google(&self, account: Account) -> Option<String> {
+    async fn end_at_google(&self, account: Account) -> Revocation {
         let revoke = self.settings.endpoints.revoke.clone();
         let revoke = (self.http.post(revoke)).form(&[("token", &account.refresh_token)]);
         let ended = match send(revoke, &self.settings).await {
@@ -288,33 +295,44 @@ impl Google {
             Ok((status, answer)) => status.is_success() || answer["error"] == "invalid_token",
             Err(_) => false,
         };
-        (!ended).then_some(account.email)
+        if ended {
+            Revocation::Ended
+        } else {
+            Revocation::StillAtGoogle(account.email)
+        }
+    }
+
+    /// Reads the secret store for an agent, unless it was read. After a failure it is read once more in each
+    /// task, `turn`: it may ask the owner each time.
+    async fn read_for_agent(&self, turn: Option<u64>) {
+        let failed_in = match &*self.store() {
+            Store::Read(_) => return,
+            Store::Reading => None,
+            Store::Failed { turn, .. } => Some(*turn),
+        };
+        self.asked_early.store(true, Ordering::Relaxed);
+        if failed_in.is_some_and(|last| turn.is_none() || last == turn) {
+            return;
+        }
+        self.read_in(turn).await;
+        if failed_in.is_some() && self.usable().is_ok() {
+            self.changed();
+        }
     }
 
     /// An access token for `account` that is good for a while, and not `refused`, which Google took no
-    /// more. Google's word that the sign-in ended counts until the owner signs in again. A secret store
-    /// that could not be read is read once more in each task, `turn`: it may ask the owner each time.
+    /// more. Google's word that the sign-in ended counts until the owner signs in again.
     async fn token(
         &self,
         account: Option<&str>,
         turn: Option<u64>,
         refused: Option<&str>,
     ) -> Result<String, NoToken> {
-        let _renewing = self.renewing.lock().await;
-        let (read, failed) = match &*self.store() {
-            Store::Reading => (true, false),
-            Store::Failed { turn: last, .. } => (turn.is_some() && *last != turn, true),
-            Store::Read(_) => (false, false),
+        let Some(client) = &self.settings.client else {
+            return Err(NoToken::NotConnected);
         };
-        if self.usable().is_err() {
-            self.asked_early.store(true, Ordering::Relaxed);
-        }
-        if read {
-            self.read_in(turn).await;
-            if failed && self.usable().is_ok() {
-                self.changed();
-            }
-        }
+        let _renewing = self.renewing.lock().await;
+        self.read_for_agent(turn).await;
         let account = match &*self.store() {
             Store::Reading | Store::Read(None) => return Err(NoToken::NotConnected),
             Store::Failed { why, .. } => return Err(NoToken::Failed(why.clone())),
@@ -336,9 +354,6 @@ impl Google {
                 account.clone()
             }
         };
-        let Some(client) = &self.settings.client else {
-            return Err(NoToken::NotConnected);
-        };
         let endpoint = self.settings.endpoints.token.clone();
         let renewal = self.http.post(endpoint).form(&[
             ("client_id", client.id.as_str()),
@@ -349,30 +364,27 @@ impl Google {
         let sent = send(renewal, &self.settings).await;
         let (status, answer) = sent.map_err(|e| NoToken::Failed(e.to_string()))?;
         let token = Token::of(&answer).filter(|_| status.is_success());
-        let access = match token {
-            Some(token) => Access::Token(token),
-            None if answer["error"] == "invalid_grant" => Access::Ended,
-            None => return Err(NoToken::Failed("Google did not renew it".to_owned())),
-        };
-        self.renewed(&account, access)
+        if token.is_none() && answer["error"] != "invalid_grant" {
+            return Err(NoToken::Failed("Google did not renew it".to_owned()));
+        }
+        self.renewed(&account, token)
     }
 
-    /// Keeps what Google answered for `account`, which another one may have replaced meanwhile.
-    fn renewed(&self, account: &Account, access: Access) -> Result<String, NoToken> {
+    /// Keeps the new `token` of `account`, which another one may have replaced meanwhile. `None`: Google
+    /// ended the sign-in.
+    fn renewed(&self, account: &Account, token: Option<Token>) -> Result<String, NoToken> {
+        let value = token.as_ref().map(|token| token.value.clone());
         let mut store = self.store();
-        let connected = match &mut *store {
-            Store::Read(Some(connected)) if connected.account == *account => connected,
+        match &mut *store {
+            Store::Read(Some(connected)) if connected.account == *account => {
+                connected.access = token.map_or(Access::Ended, Access::Token);
+            }
             _ => return Err(NoToken::NotConnected),
-        };
-        let token = match &access {
-            Access::Token(token) => Ok(token.value.clone()),
-            Access::None | Access::Ended => Err(NoToken::SignedOut),
-        };
-        connected.access = access;
+        }
         drop(store);
-        if token.is_err() {
+        if value.is_none() {
             self.changed();
         }
-        token
+        value.ok_or(NoToken::SignedOut)
     }
 }

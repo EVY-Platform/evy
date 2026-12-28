@@ -66,8 +66,7 @@ async fn route_with(change: impl FnOnce(&mut GoogleSettings)) -> Route {
     f.google = f.script.service_with(settings);
     let (tools, _, _) = ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
     tools.use_google(f.google.clone());
-    let endpoint = tools.issue_launch(1).tools.unwrap();
-    tools.lend_account(Some(ME.to_owned()));
+    let endpoint = tools.issue_launch(1, Some(ME.to_owned())).tools.unwrap();
     tools.publish(|stamp| stamp.turn = Some(TURN));
     Route {
         f,
@@ -257,8 +256,8 @@ async fn a_launch_never_reaches_another_account_than_its_own() {
     assert!(r.tokens().is_empty());
 
     // The next launch has the new one.
-    let endpoint = r.tools.issue_launch(2).tools.unwrap();
-    r.tools.lend_account(Some("work@example.com".to_owned()));
+    let new = Some("work@example.com".to_owned());
+    let endpoint = r.tools.issue_launch(2, new).tools.unwrap();
     r.will([says("POST /google-mail", 200, "{}")]);
     let list = (r.client.post(endpoint.server_url(MAIL)))
         .header(header::AUTHORIZATION, endpoint.authorization())
@@ -309,7 +308,7 @@ async fn a_caller_without_the_launchs_token_reaches_nothing() {
     assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let other = r.endpoint.server_url("google-photos");
     assert_eq!(status(r.client.post(other)).await, StatusCode::NOT_FOUND);
-    r.tools.issue_launch(2);
+    r.tools.issue_launch(2, None);
     assert_eq!(status(post(&token)).await, StatusCode::UNAUTHORIZED);
     assert!(r.f.server.asked().is_empty());
 }

@@ -10,7 +10,7 @@ use url::Url;
 
 use super::parts::EngineParts;
 use crate::store::{Store, settings_keys};
-use crate::tools::google::Google;
+use crate::tools::google::{Google, Revocation};
 
 pub(super) struct Accounts {
     pub google: Arc<Google>,
@@ -36,13 +36,13 @@ pub(super) enum AccountsMsg {
         op: u64,
         page: Url,
     },
-    /// The address in the answer of these two is of an account whose sign-in Google did not end.
+    /// What became of the account before it.
     SignedIn {
         op: u64,
-        result: Result<Option<String>, String>,
+        result: Result<Revocation, String>,
     },
     /// `Err`: EVY still has the account.
-    Removed(Result<Option<String>, String>),
+    Removed(Result<Revocation, String>),
 }
 
 impl Accounts {

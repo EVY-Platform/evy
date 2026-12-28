@@ -127,7 +127,7 @@ impl Harness {
         let (log, logs) = LogSink::channel();
         let (server, tool_requests, engine) =
             ToolServer::bind(settings.host().tool_bind(), tools, log).unwrap();
-        let launch = server.issue_launch(fx().launch);
+        let launch = server.issue_launch(fx().launch, None);
         Harness {
             server,
             tools: tool_requests,
@@ -278,7 +278,7 @@ async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once()
     assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
 
     let launch = fx().launch + 1;
-    let issued = h.server.issue_launch(launch);
+    let issued = h.server.issue_launch(launch, None);
     let (next, tools) = (issued.hook, issued.tools.unwrap());
     assert_ne!(next.authorization(), h.hook.authorization());
     assert_ne!(tools.authorization(), h.mcp.authorization());
@@ -323,7 +323,7 @@ async fn only_a_hook_with_its_launch_token_is_heard() {
     let wrong = refusal(StatusCode::UNAUTHORIZED, "wrong_token");
     let foreign = refusal(StatusCode::FORBIDDEN, "browser_origin");
     assert_eq!(h.logged(), [wrong.clone(), foreign]);
-    h.server.issue_launch(fx().launch + 1);
+    h.server.issue_launch(fx().launch + 1, None);
     for _ in 0..2 {
         assert_eq!(h.send(&fx().attach).await.0, StatusCode::UNAUTHORIZED);
     }

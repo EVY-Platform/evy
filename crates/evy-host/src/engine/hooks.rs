@@ -80,9 +80,7 @@ impl Core {
             model: None,
             account,
         });
-        let endpoints = self.tool_server.issue_launch(number);
-        self.tool_server.lend_account(self.accounts.given.clone());
-        endpoints
+        (self.tool_server).issue_launch(number, self.accounts.given.clone())
     }
 
     /// What the launch's file tools resolve paths against.

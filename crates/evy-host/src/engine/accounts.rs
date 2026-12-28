@@ -12,6 +12,7 @@ use crate::api::{Event, StoreName};
 use crate::channel;
 use crate::config::Component;
 use crate::store::settings_keys;
+use crate::tools::google::Revocation;
 
 impl Core {
     /// Reads the sign-in off the loop: the system's secret store may ask me first.
@@ -89,10 +90,12 @@ impl Core {
         }
     }
 
-    fn account_changed(&mut self, result: Result<Option<String>, String>, failed: &str) {
+    fn account_changed(&mut self, result: Result<Revocation, String>, failed: &str) {
         let failure = match result {
-            Ok(None) => return,
-            Ok(Some(left)) => fill(&TEXT.accounts.still_at_google, &[("account", &left)]),
+            Ok(Revocation::Ended) => return,
+            Ok(Revocation::StillAtGoogle(address)) => {
+                fill(&TEXT.accounts.still_at_google, &[("account", &address)])
+            }
             Err(why) => fill(failed, &[("reason", &why)]),
         };
         self.log.warn(Component::Engine, failure.clone());

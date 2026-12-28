@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::scripts::ScriptedGoogle;
-use super::{Google, NotRead};
+use super::{Google, NotRead, Revocation};
 
 const ME: &str = "me@example.com";
 
@@ -157,7 +157,7 @@ impl Fixture {
     }
 
     /// Signs in and comes back from the page with a code.
-    async fn sign_in(&self) -> (anyhow::Result<Option<String>>, (StatusCode, String)) {
+    async fn sign_in(&self) -> (anyhow::Result<Revocation>, (StatusCode, String)) {
         let sign_in = self.google.sign_in().await.unwrap();
         let page = sign_in.page.clone();
         let stop = CancellationToken::new();
@@ -177,7 +177,7 @@ async fn a_sign_in_takes_the_place_of_the_account_and_is_kept_in_the_secret_stor
     f.signs_in(&f.scopes(), "42", "Work@Example.com");
     f.server.will([says("POST /revoke", 200, "")]);
     let (left, (status, said)) = f.sign_in().await;
-    assert_eq!(left.unwrap(), None);
+    assert_eq!(left.unwrap(), Revocation::Ended);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(said, f.script.settings().redirect.done);
     let [exchange, _, revoke] = &f.server.asked()[..] else {
@@ -204,7 +204,7 @@ async fn a_sign_in_takes_the_place_of_the_account_and_is_kept_in_the_secret_stor
 async fn connecting_the_same_account_again_does_not_end_its_sign_in() {
     let f = connected().await;
     f.signs_in(&f.scopes(), &format!("id of {ME}"), "moved@example.com");
-    assert_eq!(f.sign_in().await.0.unwrap(), None);
+    assert_eq!(f.sign_in().await.0.unwrap(), Revocation::Ended);
     assert_eq!(email(&f.google).as_deref(), Some("moved@example.com"));
     assert_eq!(f.server.whats(), ["POST /token", "GET /profile"]);
 }
@@ -263,7 +263,7 @@ async fn a_removed_account_is_gone_here_even_when_google_does_not_end_it() {
     f.script.lock_secrets(false);
     f.server.will([says("POST /revoke", 503, "")]);
     let left = f.google.disconnect().await.unwrap();
-    assert_eq!(left.as_deref(), Some(ME));
+    assert_eq!(left, Revocation::StillAtGoogle(ME.to_owned()));
     assert_eq!(f.server.asked()[0].field("token").as_deref(), Some(ME));
     assert_eq!(f.google.usable(), Ok(None));
     assert!(!f.script.keeps_a_sign_in());
