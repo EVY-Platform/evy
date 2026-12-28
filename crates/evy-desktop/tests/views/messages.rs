@@ -1,6 +1,8 @@
 //! What EVY says and asks in a chat.
 
-use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX, SettingsPage};
+use evy_contracts::messages::{
+    EvyMessage, FIRST_START, MessageButton, MessageKind, STOP_FIX, SettingsPage,
+};
 use evy_contracts::parts::{Blocked, REPAIR_TEXT};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
@@ -10,7 +12,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use crate::fixture::me;
 use crate::harness::{
     Harness, add_conversation, add_turn, click, disabled, finished, has, label, message, open_app,
-    open_ferry_plans, ready_snapshot, rows, summary,
+    open_conversation, open_ferry_plans, ready_snapshot, rows, summary,
 };
 
 /// Something to read in the chat `chat`, written at `at`.
@@ -328,4 +330,39 @@ fn a_stopped_fix_shows_one_button(cx: &mut TestAppContext) {
     assert_eq!(button.as_ref(), Some(&held.button));
     click(cx, "message-q-go_on");
     assert_eq!(fx.commands(), [answered("go_on")]);
+}
+
+/// The message about all that EVY installs, which is at it.
+fn first_start() -> EvyMessage {
+    EvyMessage {
+        kind: MessageKind::Fix,
+        subject: FIRST_START.to_owned(),
+        progress: Some("Installing Ollama…\nInstalling Pi…".to_owned()),
+        open: true,
+        ..notice("setup", "EVY is installing", now_ms())
+    }
+}
+
+#[gpui::test]
+fn the_chat_of_the_first_start_opens_by_itself_once(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    say(&fx, cx, &notice("other", "something else", now_ms()));
+    assert_eq!(open_conversation(&app, cx), None);
+    let mut said = first_start();
+    say(&fx, cx, &said);
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("setup"));
+    assert_eq!(summary(&rows(&app, cx)), ["message: EVY is installing"]);
+
+    click(cx, "new-chat");
+    said.revision += 1;
+    say(&fx, cx, &said);
+    assert_eq!(open_conversation(&app, cx), None);
+}
+
+#[gpui::test]
+fn the_chat_of_the_first_start_does_not_take_the_place_of_what_i_do(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    cx.simulate_input("hello");
+    say(&fx, cx, &first_start());
+    assert_eq!(open_conversation(&app, cx), None);
 }

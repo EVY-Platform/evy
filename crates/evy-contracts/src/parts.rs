@@ -26,6 +26,7 @@ pub struct RepairText {
     pub states: States,
     pub messages: MessageTexts,
     pub fix: FixTexts,
+    pub first_start: FirstStartTexts,
     pub browser: BrowserTexts,
     pub stand_in: StandInTexts,
     pub unchecked: Unchecked,
@@ -93,6 +94,57 @@ pub struct FixTexts {
     /// The same, with the `{command}` I can run.
     pub update_unavailable: String,
     pub record: FixRecordTexts,
+}
+
+/// What EVY says on a computer it is new to.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstStartTexts {
+    /// `{what}`: the purposes of all that is missing.
+    pub installing: String,
+    pub ready: String,
+    /// EVY's model, as one of the `{names}`.
+    pub model: String,
+    /// What the missing `{names}` are for, by what needs them.
+    server: String,
+    agent: String,
+    step_checker: String,
+    names: ListTexts,
+    pub what: ListTexts,
+}
+
+/// What stands between the items of a list, and before its last one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListTexts {
+    between: String,
+    last: String,
+}
+
+impl FirstStartTexts {
+    /// The missing `names` of `part`, with what they are for.
+    pub fn purpose(&self, part: PartId, names: &[String]) -> String {
+        let names = self.names.of(names);
+        let text = match part {
+            PartId::Ollama => &self.server,
+            PartId::Pi | PartId::Hermes => &self.agent,
+            PartId::Classifier => &self.step_checker,
+            _ => return names,
+        };
+        fill(text, &[("names", &names)])
+    }
+}
+
+impl ListTexts {
+    /// `items` as one phrase.
+    pub fn of(&self, items: &[String]) -> String {
+        match items.split_last() {
+            Some((last, rest)) if !rest.is_empty() => {
+                [&*rest.join(&self.between), last].join(&self.last)
+            }
+            _ => items.concat(),
+        }
+    }
 }
 
 /// A [`KindText`] for each [`FixKind`] that does something.
@@ -521,6 +573,8 @@ pub struct Steps {
     pub downloading: String,
     /// `{percent}` of it is there.
     pub downloading_part: String,
+    /// The same, with its `{size}`: [`Self::gigabytes`].
+    pub downloading_sized: String,
     /// `{got}` of `{all}`, each with one digit after its point.
     pub gigabytes: String,
 }
@@ -531,7 +585,13 @@ impl Steps {
         match completed.zip(total) {
             Some((completed, total)) if total > 0 => {
                 let percent = (completed.min(total) * 100 / total).to_string();
-                fill(&self.downloading_part, &[("percent", &percent)])
+                match self.gigabytes(Some(completed), Some(total)) {
+                    Some(size) => {
+                        let values = [("percent", &*percent), ("size", &*size)];
+                        fill(&self.downloading_sized, &values)
+                    }
+                    None => fill(&self.downloading_part, &[("percent", &percent)]),
+                }
             }
             _ => self.downloading.clone(),
         }

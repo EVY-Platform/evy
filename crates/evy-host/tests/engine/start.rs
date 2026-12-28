@@ -1,6 +1,7 @@
 //! What stops EVY from starting, what it says, and the task that starts it for the window.
 
 use evy_host::api::{Draft, StartRequest, StoreName};
+use evy_host::config::Settings;
 
 use super::*;
 
@@ -127,6 +128,7 @@ async fn the_start_screen_waits_for_the_last_writer() {
     window.ask(StartRequest::Start);
     let mut host = window.host().await;
     let db = store_file(&fixture, StartPart::ChatStore);
+    fixture.fakes.pi.hold_turns().unwrap();
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
     let next = waiting::message(&chat, &FX.prompts.probe);
@@ -193,7 +195,7 @@ async fn a_turn_that_cannot_be_ended_as_evy_closes_is_told() {
     let _fault = WriteFault::on(&db, "waiting_prompts", &[Write::Delete]);
     host.send(Command::Shutdown);
     host.wait_logged("shutdown requested").await;
-    let settings = evy_host::config::Settings::defaults();
+    let settings = Settings::defaults();
     host.clock.advance(settings.engine().shutdown_turn_wait);
     let failure = host.failure().await;
     assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
@@ -254,7 +256,7 @@ async fn no_home_folder_is_a_cause_of_its_own() {
     let fixture = HostFixture::new();
     let mut window = Window::with_config(&fixture.fakes, || {
         let nothing_set = evy_host::config::Environment::from_pairs([("LANG", "C")]);
-        let settings = evy_host::config::Settings::resolve(&nothing_set)?;
+        let settings = Settings::resolve(&nothing_set)?;
         let dir = settings.host().data_dir()?.to_owned();
         Ok(HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir)))
     });
@@ -476,6 +478,20 @@ async fn a_saved_stop_is_read_before_anything_starts() {
     let logged = |event: &&Event| matches!(event, Event::Log(_));
     assert_eq!(host.seen.iter().filter(logged).count(), 2);
     host.shutdown().await;
+}
+
+/// EVY ran on this computer before, so it does not start there for the first time.
+pub(super) fn ran_before(fixture: &HostFixture) {
+    let layout = DataLayout::new(&fixture.dir);
+    if layout.local_file().exists() {
+        return;
+    }
+    std::fs::create_dir_all(&fixture.dir).unwrap();
+    let settings = Settings::defaults();
+    drop(Store::open(&layout.db(), &settings.engine().store).unwrap());
+    let stores = json!({"chat": {"created_at_ms": 1}});
+    let local = json!({"stores": stores, "drafts": [], "holds": [], "computers": []});
+    std::fs::write(layout.local_file(), local.to_string()).unwrap();
 }
 
 /// `local.json` as it is on disk.

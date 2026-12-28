@@ -264,6 +264,7 @@ async fn stop_on_a_fix_of_the_agent_ends_only_the_install_of_the_server() {
     computer.tool("pi-acp").put(OLD, Source::InstalledByEvy);
     pi.fail_next_starts(1);
     let first = pi.hold_browser_server_install();
+    start::ran_before(&computer.host);
     let mut host = computer.start_unseen(Opts::default());
     host.installing_server().await;
     let _never = pi.hold_browser_server_install();

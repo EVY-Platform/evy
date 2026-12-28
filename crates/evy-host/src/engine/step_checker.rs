@@ -18,6 +18,7 @@ use super::step_checker_state::{Started, library};
 use super::{ClassifierSource, Core, TaskMsg};
 use crate::api::ClassifierStatus;
 use crate::config::Component;
+use crate::deps::installs::MESSAGES;
 use crate::deps::manager::FailedChange;
 
 impl Core {
@@ -132,6 +133,13 @@ impl Core {
             Ok(()) if std::mem::take(&mut self.checker.awaits_library) => self.load_checker(),
             Ok(()) => {}
             Err(failed) => self.no_library(format!("{:#}", failed.error)),
+        }
+    }
+
+    /// The install of `tool` was stopped before it began.
+    pub(super) fn withdrew(&mut self, tool: &str) {
+        if library() == Some(tool) {
+            self.no_library(MESSAGES.by_me.clone());
         }
     }
 

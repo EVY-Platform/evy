@@ -18,6 +18,8 @@ mod classifier;
 mod ends;
 #[path = "fixes/first_download.rs"]
 mod first_download;
+#[path = "fixes/first_start.rs"]
+mod first_start;
 #[path = "fixes/held.rs"]
 mod held;
 #[path = "fixes/limits.rs"]
