@@ -1,4 +1,4 @@
 [toolchain]
 # Its minor release is also `rust-version` in Cargo.toml.
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
