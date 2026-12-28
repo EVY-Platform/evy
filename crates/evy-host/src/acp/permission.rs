@@ -1,4 +1,5 @@
-//! `session/request_permission`: what the agent asks, and the one answer it gets.
+//! `session/request_permission`: what the agent asks, and the one answer it gets. A question that comes
+//! as a form ([`super::elicitation`]) becomes the same.
 //!
 //! An agent asks before a sensitive tool call and waits for one JSON-RPC response. The dispatcher
 //! validates the ask ([`validate`]), keeps the reply handle in the connection ([`Inbound`], apart
@@ -21,7 +22,7 @@ use evy_contracts::{ACP, RPC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::elicitation;
+use super::elicitation::{self, Form};
 use crate::config::limits::AcpLimits;
 
 /// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
@@ -104,6 +105,9 @@ impl fmt::Display for RequestKey {
     }
 }
 
+/// What Hermes calls the tool call of a question it asks.
+const FORM_CALL: &str = "clarify";
+
 /// How an agent asks, which says how it takes the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Asks {
@@ -119,6 +123,14 @@ impl Asks {
         match self {
             Asks::Permission => ACP.methods.request_permission,
             Asks::Answer { .. } => ACP.methods.elicitation_create,
+        }
+    }
+
+    /// The tool call that `params` name. Hermes closes the card of a form under the id it would have named.
+    pub(super) fn tool_call(self, params: &Value) -> Option<&str> {
+        match self {
+            Asks::Permission => params["toolCall"]["toolCallId"].as_str(),
+            Asks::Answer { .. } => Some(FORM_CALL),
         }
     }
 
@@ -388,9 +400,57 @@ enum ShownBlock {
     Text { text: String },
 }
 
-/// Turns the `params` of a `session/request_permission` (`wire_bytes` long on the wire) into
-/// what is shown and answered, or says why it cannot be. The caller has already matched the
-/// session to a live prompt.
+impl Ask {
+    fn of_permission(params: &Value) -> Result<Ask, Rejection> {
+        // Serde would also read a list as the call's fields in order.
+        if !params["toolCall"].is_object() {
+            return Err(Rejection::Invalid("its tool call is not an object"));
+        }
+        Ask::deserialize(params).map_err(|_invalid| {
+            Rejection::Invalid("part of what it asks is missing or cannot be read or shown")
+        })
+    }
+
+    /// What Hermes asks for `form` of a client that takes none.
+    fn of_form(form: &Form) -> Ask {
+        let choice = |id: String, name: &str, kind: PermissionOptionKind| PermissionChoice {
+            id,
+            name: name.to_owned(),
+            kind,
+        };
+        let options = (form.choices.iter().flatten().enumerate())
+            .map(|(at, name)| {
+                choice(
+                    format!("choice-{at}"),
+                    name,
+                    PermissionOptionKind::AllowOnce,
+                )
+            })
+            .chain([choice(
+                elicitation::SKIP.to_owned(),
+                "Skip",
+                PermissionOptionKind::RejectOnce,
+            )]);
+        let text = form.question.to_owned();
+        Ask {
+            session_id: form.session.to_owned(),
+            tool_call: ShownCall {
+                tool_call_id: FORM_CALL.to_owned(),
+                title: Some(text.clone()),
+                kind: Some(ToolKind::Other),
+                content: Some(vec![ShownContent::Content {
+                    content: ShownBlock::Text { text },
+                }]),
+                raw_input: Some(json!({"question": form.question, "choices": form.choices})),
+            },
+            options: options.collect(),
+        }
+    }
+}
+
+/// Turns the `params` of a question that an agent `asks` (`wire_bytes` long on the wire) into what is
+/// shown and answered, or says why it cannot be. The caller has already matched the session to a live
+/// prompt.
 pub(super) fn validate(
     key: RequestKey,
     params: &Value,
@@ -401,17 +461,15 @@ pub(super) fn validate(
     if wire_bytes > limits.permission_request_bytes {
         return Err(Rejection::Invalid("it is larger than the size limit"));
     }
-    // Serde would also read a list as the call's fields in order.
-    if !params["toolCall"].is_object() {
-        return Err(Rejection::Invalid("its tool call is not an object"));
-    }
+    let ask = match asks {
+        Asks::Permission => Ask::of_permission(params)?,
+        Asks::Answer { .. } => Ask::of_form(&Form::of(params).map_err(Rejection::Invalid)?),
+    };
     let Ask {
         session_id,
         tool_call: shown,
         options,
-    } = Ask::deserialize(params).map_err(|_invalid| {
-        Rejection::Invalid("part of what it asks is missing or cannot be read or shown")
-    })?;
+    } = ask;
 
     if shown.tool_call_id.trim().is_empty() {
         return Err(Rejection::Invalid("it names no tool call"));

@@ -1021,12 +1021,7 @@ impl Dispatcher {
             let asks = Asks::Answer {
                 several: elicitation::takes_several(params),
             };
-            return self.handle_permission(
-                id,
-                &elicitation::as_permission(params),
-                asks,
-                wire_bytes,
-            );
+            return self.handle_permission(id, params, asks, wire_bytes);
         }
         self.log.warn(
             Component::Acp,
@@ -1040,9 +1035,8 @@ impl Dispatcher {
         queue(&self.out, response.to_string());
     }
 
-    /// Registers a question of the agent, whose `params` are those of a `session/request_permission`
-    /// whichever way it `asks`, and puts it on its prompt's stream, or answers
-    /// it `cancelled` at once. Never waits: the answer comes later through
+    /// Registers a question of the agent, with the `params` of the way it `asks`, and puts it on its
+    /// prompt's stream, or answers it `cancelled` at once. Never waits: the answer comes later through
     /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
     /// kind are logged.
     ///
@@ -1075,7 +1069,7 @@ impl Dispatcher {
             return;
         };
         let tx = prompt.tx.clone();
-        if let Some(asked) = params["toolCall"]["toolCallId"].as_str() {
+        if let Some(asked) = asks.tool_call(params) {
             prompt.cards.asked.insert(asked.to_owned());
         }
         let Some(wire_id) = WireId::from_value(id, limits.clip_bytes) else {
