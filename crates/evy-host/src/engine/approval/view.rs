@@ -84,6 +84,13 @@ fn wording(
         );
     }
     match (shown, check.kind) {
+        (Shown::Google(step), _) => (
+            &text.questions.account,
+            vec![("step", text.account_steps.words(tool, step))],
+            (text.account_steps.lines(step))
+                .map(|(label, value)| fact(label, value.to_owned()))
+                .collect(),
+        ),
         (Shown::Tool, _) => {
             let runtime = op.runtime().display_name().to_owned();
             let named = vec![("runtime", runtime), ("tool", tool.to_owned())];
@@ -198,12 +205,14 @@ pub(super) fn check_view(
     }
 }
 
-/// The runtime's own question. `approvable` says it offers a way to allow the step just once.
+/// The runtime's own question, with `explanation` below it. `approvable` says it offers a way to allow
+/// the step just once.
 pub(super) fn native_view(
     asked: Asked,
     runtime: RuntimeKind,
     request: &PermissionRequest,
     approvable: bool,
+    explanation: &str,
 ) -> ApprovalView {
     let text = &*TEXT;
     let native = match request.kind {
@@ -229,7 +238,7 @@ pub(super) fn native_view(
         asked.details_budget,
     );
     let clipped = clipped || request.preview_clipped;
-    let mut explanation = text.native.explanation.clone();
+    let mut explanation = explanation.to_owned();
     let mut choices = Vec::new();
     if clipped {
         explanation = format!("{explanation} {}", text.clipped_explanation);

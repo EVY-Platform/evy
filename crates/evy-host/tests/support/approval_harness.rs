@@ -7,6 +7,7 @@ use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::deps::environment::HostEnvironment;
+use evy_host::engine::scripts::ScriptedGoogle;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_test_support::environment;
 use evy_test_support::processes::RuntimeGuard;
@@ -84,6 +85,9 @@ pub(super) struct Scenario {
     pub(super) prompt: String,
     pub(super) answer: String,
     pub(super) steps: Vec<Vec<Call>>,
+    /// How the local model reads the prompt; without it, it finds nothing in it.
+    #[serde(default)]
+    pub(super) reading: Option<Value>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -163,6 +167,7 @@ pub(super) fn write_scenario(
                 id: None,
             }]]
         }),
+        reading: None,
     }
 }
 
@@ -338,10 +343,16 @@ impl Script for Scripted {
         });
         Reply::Call(calls.collect())
     }
+
+    fn chat(&self, request: &Value) -> Option<String> {
+        let asked = request["messages"].to_string();
+        let mut read = self.scenarios.iter().filter(|s| asked.contains(&s.prompt));
+        read.find_map(|scenario| Some(scenario.reading.as_ref()?.to_string()))
+    }
 }
 
 /// How a bench's engine launches the runtimes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Launch {
     /// Exactly as the app does.
     Production,
@@ -350,6 +361,8 @@ pub(super) enum Launch {
     OwnHome,
     /// With [`Fault`] applied to every launch.
     Faulted(Fault),
+    /// With a server of the test's own in Google's place.
+    Google(ScriptedGoogle),
 }
 
 pub(super) fn own_home(dir: &Dir) -> PathBuf {
@@ -408,7 +421,7 @@ impl Bench {
         let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
         let folder = workspace(&config.layout(), kind);
         script.set("workspace", folder.display().to_string());
-        let (host, observed, proxy) = match launch {
+        let (host, observed, proxy) = match &launch {
             Launch::Production => {
                 let (host, observed) = Engine::start_observed(config.clone()).unwrap();
                 (host, observed, ProxySlot::default())
@@ -418,8 +431,13 @@ impl Bench {
                 let (host, observed) = Engine::start_observed_as(config.clone(), &owner).unwrap();
                 (host, observed, ProxySlot::default())
             }
+            Launch::Google(google) => {
+                let start = Engine::start_observed_with_google(config.clone(), google.clone());
+                let (host, observed) = start.unwrap();
+                (host, observed, ProxySlot::default())
+            }
             Launch::Faulted(fault) => {
-                let (wrap, proxy) = Hooked::wrap(fault, &config);
+                let (wrap, proxy) = Hooked::wrap(*fault, &config);
                 let (host, observed) =
                     Engine::start_observed_wrapped(config.clone(), wrap).unwrap();
                 (host, observed, proxy)

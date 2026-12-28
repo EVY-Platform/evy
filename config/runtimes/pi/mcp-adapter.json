@@ -1,0 +1,23 @@
+{
+  "settings": {
+    "toolPrefix": "mcp",
+    "disableProxyTool": true,
+    "namespaceProxyTools": false,
+    "freezeDirectTools": true,
+    "exposeResources": false,
+    "directToolResultDetails": "bounded",
+    "outputGuard": { "maxBytes": 20480, "detailsMaxBytes": 134217728 },
+    "sampling": false,
+    "semanticSearch": false,
+    "mcpFooterStatus": "off"
+  },
+  "server": {
+    "directTools": true,
+    "appendStructuredContent": false
+  },
+  "browser": {
+    "inheritEnv": false,
+    "literalEnv": true,
+    "idleTimeout": 0
+  }
+}

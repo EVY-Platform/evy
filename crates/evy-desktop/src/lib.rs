@@ -11,6 +11,7 @@
 //! });
 //! ```
 
+mod accounts_section;
 pub mod actions;
 mod answers_section;
 pub mod app_view;

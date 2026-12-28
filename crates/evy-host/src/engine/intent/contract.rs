@@ -89,7 +89,7 @@ pub(crate) struct IntentMatching {
 }
 
 /// The words of `text` in lower case, one space apart, with contractions whole ("don't").
-pub(super) fn spoken(text: &str) -> String {
+pub(crate) fn spoken(text: &str) -> String {
     let text = text.to_lowercase().replace('’', "'");
     let words: Vec<_> = (text.split(|c: char| !c.is_alphanumeric() && c != '\''))
         .map(|word| word.trim_matches('\''))

@@ -11,6 +11,10 @@ use super::*;
 
 #[path = "hooks/browser.rs"]
 mod browser;
+#[path = "hooks/google.rs"]
+mod google;
+#[path = "hooks/notes.rs"]
+mod notes;
 
 /// The text the runtime is stopped with, once its stop ended in `stop`.
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {

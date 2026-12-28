@@ -1,6 +1,7 @@
 //! The scenes of EVY checking its parts, and of a task that waits for one.
 
 use anyhow::Result;
+use evy_contracts::accounts::{GoogleAccount, GoogleAccounts};
 use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, FIRST_START, MessageButton, MessageKind, STOP_FIX};
@@ -16,7 +17,8 @@ use evy_host::fresh::now_ms;
 use evy_host::runtime::profiles;
 use gpui_kit::test::TestWindowExt as _;
 
-use crate::{FX, Scene, ferry, replying};
+use crate::replies::replying;
+use crate::{FX, Scene, ferry};
 
 /// The parts of a first start, two of them not ready.
 fn parts_getting_ready() -> Vec<PartStatus> {
@@ -263,6 +265,26 @@ pub(super) fn scene_answers(scene: &mut Scene) -> Result<()> {
             step: None,
             failed: Some("it did not answer in time".into()),
         });
+    });
+    scene.cx.run_until_parked();
+    scene.click("toggle-tools")
+}
+
+/// Google ended the sign-in of my account, and connecting it again failed.
+pub(super) fn scene_google_account(scene: &mut Scene) -> Result<()> {
+    scene.set_snapshot(|s| {
+        s.google = GoogleAccounts {
+            set_up: true,
+            account: Some(GoogleAccount {
+                email: "alex@example.com".into(),
+                signed_out: true,
+            }),
+            signing_in: false,
+            failure: Some(
+                "EVY did not connect a Google account: nobody finished the sign-in page in time."
+                    .into(),
+            ),
+        };
     });
     scene.cx.run_until_parked();
     scene.click("toggle-tools")

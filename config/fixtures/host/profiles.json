@@ -1,6 +1,10 @@
 {
   "hook": "/evy-fixture/hooks/evy-hook.ts",
-  "bridge": "/evy-fixture/runtimes/pi/claude-bridge/node_modules/pi-claude-bridge",
+  "notes": "/evy-fixture/hooks/evy-notes.ts",
+  "installed": [
+    "/evy-fixture/runtimes/pi/mcp-adapter/node_modules/pi-mcp-adapter",
+    "/evy-fixture/runtimes/pi/claude-bridge/node_modules/pi-claude-bridge"
+  ],
   "overridden": {
     "env": {
       "EVY_OLLAMA_URL": "http://127.0.0.1:21434",
@@ -25,9 +29,10 @@
   "tool_server": {
     "pi": {
       "mcpServers": {
-        "evy-schedule": {
+        "evy_schedule_": {
           "url": "http://127.0.0.1:4321/mcp",
-          "exposure": "direct",
+          "directTools": true,
+          "appendStructuredContent": false,
           "headers": {
             "Authorization": "Bearer fixture-token"
           }
@@ -35,6 +40,7 @@
       }
     },
     "hermes_acp": [
+      "evy-notes",
       "evy-schedule",
       "chrome-devtools"
     ],
@@ -66,6 +72,7 @@
     ],
     "hermes_acp": [
       "file",
+      "evy-notes",
       "evy-schedule",
       "chrome-devtools"
     ]

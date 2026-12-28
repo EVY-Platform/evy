@@ -109,6 +109,11 @@ impl HookEndpoint {
     }
 }
 
+/// The address of Google's MCP server `name`, from that of EVY's own tools.
+pub(crate) fn below(tools: &str, name: &str) -> String {
+    format!("{tools}/{name}")
+}
+
 /// Where a launch's model calls EVY's own tools, with this launch's token.
 #[derive(Clone, Debug)]
 pub struct ToolEndpoint(Credential);
@@ -126,6 +131,11 @@ impl ToolEndpoint {
 
     pub fn url(&self) -> &str {
         &self.0.url
+    }
+
+    /// Where the same token reaches Google's MCP server `name`.
+    pub(crate) fn server_url(&self, name: &str) -> String {
+        below(self.url(), name)
     }
 
     pub fn authorization(&self) -> String {

@@ -509,6 +509,7 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 /// command at all. An interactive replacement of an existing file (a write onto one, or an edit)
 /// is confirmed once, for that call only. A saved grant does not cover it, and neither does the
 /// turn's request. Hermes' own question about the same call is then answered by EVY's allow.
+/// A step in the owner's Google account is [`google_step`]'s.
 /// Any other call, a command included, uses [`decide`]: the table rates a command by the resource
 /// it touches and its effect, exactly as it rates the same facts through a file or a browser, so
 /// a command never asks just for being a command.
@@ -524,10 +525,45 @@ pub(crate) fn decide_check(
     if op.route() == Route::Shell && op.source() == TaskSource::Scheduled {
         return Decision::Deny(Reason::ScheduledMutation).into();
     }
+    if op.route() == Route::Account {
+        return google_step(op, &joined.table, coverage);
+    }
     if let Some(ruling) = file_change(op, &joined.table, coverage) {
         return ruling;
     }
     rule(op, joined, coverage, grants)
+}
+
+/// A step in the owner's Google account. Connecting it is the permission for all that stays with the
+/// owner. What reaches somebody else, or deletes, needs the owner's word: the request of this turn, or
+/// else the answer to a question about that one step. No saved grant counts and none is offered.
+fn google_step(op: &Operation, assessment: &Assessment, coverage: &Coverage) -> Ruling {
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    let place = op.destination().place();
+    let stays = matches!(place, Place::SameResource | Place::Owner);
+    if stays && op.effect().kind() != EffectKind::Delete {
+        return Decision::Proceed.into();
+    }
+    let covered = applies && !coverage.mismatch && coverage.kinds.contains(&Kind::Action);
+    if covered && op.source() == TaskSource::Interactive {
+        return Ruling {
+            decision: Decision::Proceed,
+            met: vec![(Kind::Action, Basis::Request)],
+        };
+    }
+    Decision::Ask(vec![Check {
+        kind: Kind::Action,
+        category: assessment.category.clone(),
+        risk: assessment.risk.unwrap_or(Risk::High),
+        remember: false,
+        reason: Reason::ConsequentialAction,
+        source: CheckSource::Table,
+        wording: None,
+    }])
+    .into()
 }
 
 /// The decision on a call of a tool EVY does not know, whose facts are all unknown. I am asked about

@@ -13,6 +13,10 @@
 //! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
 //! is what a new one names). `profile_files.rs` applies the rules.
 
+mod google;
+mod hermes_mcp;
+mod pi_mcp;
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -22,6 +26,9 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
+use self::hermes_mcp::hermes_http_server;
+use self::pi_mcp::PiMcp;
+pub(crate) use self::pi_mcp::pi_server_name;
 use crate::config::claude::CLAUDE;
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
@@ -34,7 +41,7 @@ use crate::runtime::profile_files::FileRules;
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
     include_str!("../../../../config/runtimes/pi/settings.json");
-pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp.json");
+const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp-adapter.json");
 /// Its Claude Code runs with neither the owner's settings nor their hooks, and says to Claude only
 /// what Pi says.
 pub(crate) const PI_CLAUDE_BRIDGE_JSON: &str =
@@ -85,15 +92,6 @@ struct Templates {
     hermes_provider: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PiMcp {
-    evy: Map<String, Value>,
-    browser: Map<String, Value>,
-    /// `toolExposure` of each tool of the browser group.
-    browser_tool: String,
-}
-
 static TEMPLATES: LazyLock<Templates> =
     LazyLock::new(|| Templates::load().unwrap_or_else(|e| panic!("{e:#}")));
 
@@ -103,8 +101,8 @@ impl Templates {
             .context("parsing config/runtimes/pi/models.json")?;
         let pi_settings: Value = serde_json::from_str(PI_SETTINGS_JSON)
             .context("parsing config/runtimes/pi/settings.json")?;
-        let pi_mcp: PiMcp =
-            serde_json::from_str(PI_MCP_JSON).context("parsing config/runtimes/pi/mcp.json")?;
+        let pi_mcp: PiMcp = serde_json::from_str(PI_MCP_JSON)
+            .context("parsing config/runtimes/pi/mcp-adapter.json")?;
         let hermes: Value = serde_saphyr::from_str(HERMES_CONFIG_YAML)
             .context("parsing config/runtimes/hermes/config.yaml")?;
 
@@ -516,6 +514,22 @@ pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     settings
 }
 
+/// The servers of `mcp`, the settings of `pi-mcp-adapter`, whose tools the model sees, as its
+/// `MCP_DIRECT_TOOLS` names them. The variable says no more than the settings do, but with it a
+/// session waits for these tools before its first turn.
+pub(crate) fn direct_tools(mcp: &Value) -> String {
+    let servers = mcp["mcpServers"].as_object().into_iter().flatten();
+    let selected = servers.flat_map(|(name, server)| match &server["directTools"] {
+        _ if server["disabled"] == true => Vec::new(),
+        Value::Bool(true) => vec![name.clone()],
+        Value::Array(tools) => (tools.iter().filter_map(Value::as_str))
+            .map(|tool| format!("{name}/{tool}"))
+            .collect(),
+        _ => Vec::new(),
+    });
+    selected.collect::<Vec<_>>().join(",")
+}
+
 /// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'. `extensions` are
 /// those EVY has Pi load.
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
@@ -539,28 +553,31 @@ pub(crate) fn render_pi(
 
     let mut servers: Map<String, Value> = tools
         .map(|tools| {
-            let mut server = Value::Object(t.pi_mcp.evy.clone());
-            server["url"] = json!(tools.url());
-            server["headers"] = json!({"Authorization": tools.authorization()});
-            (tools.server_name().to_owned(), server)
+            let server = (t.pi_mcp).http_server(tools.url(), &tools.authorization(), &[]);
+            (pi_server_name(tools.server_name()), server)
         })
         .into_iter()
         .collect();
+    if launch.google {
+        servers.extend(tools.map_or_default(|tools| google::pi_servers(tools, &t.pi_mcp)));
+    }
     if let Some(browser) = launch.browser.server() {
-        let mut server = Value::Object(t.pi_mcp.browser.clone());
+        let mut server = t.pi_mcp.server(&browser.tools);
+        for (key, value) in &t.pi_mcp.browser {
+            server[key] = value.clone();
+        }
         server["command"] = json!(browser.command);
         server["args"] = json!(browser.args);
         server["env"] = json!(browser.env);
-        server["toolExposure"] = (browser.tools.iter())
-            .map(|tool| (tool.clone(), json!(t.pi_mcp.browser_tool)))
-            .collect();
-        servers.insert(browser.name.clone(), server);
+        servers.insert(pi_server_name(&browser.name), server);
     }
 
     Ok(PiProfile {
         models_json: serde_json::to_string_pretty(&pi_models(model))?,
         settings_json: serde_json::to_string_pretty(&settings)?,
-        mcp_json: serde_json::to_string_pretty(&json!({"mcpServers": servers}))?,
+        mcp_json: serde_json::to_string_pretty(
+            &json!({"settings": t.pi_mcp.settings, "mcpServers": servers}),
+        )?,
         system_md: PI_SYSTEM_MD,
     })
 }
@@ -604,41 +621,31 @@ pub(crate) fn render_hermes(
         "enabled": [native_tools::hermes_plugin()],
         "hook_callback_timeout": hermes_hook_timeout(timing),
     });
-    config["platform_toolsets"]["acp"]
-        .as_array_mut()
-        .expect("checked at load")
-        .extend(
-            native_tools::hermes_toolsets(&launch.groups)
-                .into_iter()
-                .map(Value::from),
-        );
+    let mut servers = Map::new();
     if let Some(tools) = tools {
-        let name = tools.server_name();
-        // The ACP toolset must name the server, or Hermes hides its tools from the model.
-        config["platform_toolsets"]["acp"]
-            .as_array_mut()
-            .expect("checked at load")
-            .push(json!(name));
-        // The address and the token are other ones at every start of the host, so they are in the
-        // profile's `.env` ([`hermes_env`]) and this file stays the same.
-        let names = &native_tools::hermes().tools_env;
-        config["mcp_servers"] = json!({name: {
-            "url": format!("${{{}}}", names.url),
-            "headers": {"Authorization": format!("${{{}}}", names.authorization)},
-        }});
+        servers.insert(tools.server_name().to_owned(), hermes_http_server(None));
+        if launch.google {
+            servers.extend(google::hermes_servers(hermes_hook_timeout(timing)));
+        }
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
     if let Some(server) = launch.browser.server() {
-        config["platform_toolsets"]["acp"]
-            .as_array_mut()
-            .expect("checked at load")
-            .push(json!(server.name));
-        config["mcp_servers"][&server.name] = json!({
+        let entry = json!({
             "command": server.command,
             "args": server.args,
             "env": server.env,
             "tools": {"include": server.tools},
         });
+        servers.insert(server.name.clone(), entry);
+    }
+    let toolsets = native_tools::hermes_toolsets(&launch.groups, launch.os).into_iter();
+    // The ACP toolset must name a server too, or Hermes hides its tools from the model.
+    config["platform_toolsets"]["acp"]
+        .as_array_mut()
+        .expect("checked at load")
+        .extend((toolsets.map(Value::from)).chain(servers.keys().map(|name| json!(name))));
+    if !servers.is_empty() {
+        config["mcp_servers"] = Value::Object(servers);
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
 }

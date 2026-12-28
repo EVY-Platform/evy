@@ -21,6 +21,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::accounts_state::Accounts;
 use super::browser_state::BrowserState;
 use super::data_folder::{self, Folder};
 #[cfg(feature = "test-support")]
@@ -37,6 +38,8 @@ use super::parts::EngineParts;
 use super::parts::Observed;
 use super::peers::PeerBook;
 use super::scheduler::Scheduler;
+#[cfg(feature = "test-support")]
+use super::scripts::ScriptedGoogle;
 use super::standing_state::Standing;
 use super::step_checker_state::StepChecker;
 use super::supervise::Runtime;
@@ -128,6 +131,19 @@ impl Engine {
                 .collect();
             let stays = |kind| (PartId::agent(kind), FixKind::OtherAgent, FixHandler::TellMe);
             parts.hooks.fixes.extend(RuntimeKind::ALL.map(stays));
+            Ok(parts)
+        })
+    }
+
+    /// [`Self::start_observed`], with a test's own server in Google's place.
+    #[cfg(feature = "test-support")]
+    pub fn start_observed_with_google(
+        config: HostConfig,
+        google: ScriptedGoogle,
+    ) -> Result<(EngineHandle, Observed), StartFailure> {
+        observed(config, |config, store| {
+            let mut parts = EngineParts::without_tools(config, store)?;
+            parts.hooks.google = Some(google);
             Ok(parts)
         })
     }
@@ -572,6 +588,8 @@ fn open<T>(
     tool_server.keep_time(move || clock.now());
     check_adapters(&parts).map_err(&host)?;
     let makers = parts.makers();
+    let accounts = Accounts::open(&parts, &store).map_err(&chats)?;
+    tool_server.use_google(accounts.google.clone());
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap = first_snapshot(&config, &secret_key, &store, &parts, in_use).map_err(&chats)?;
@@ -661,6 +679,7 @@ fn open<T>(
         store_changed: false,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
+        accounts,
         fixes,
         tool_server,
         tool_requests,

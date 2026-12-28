@@ -9,7 +9,10 @@
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
 
+pub(crate) mod accounts;
+mod answer;
 pub(crate) mod contract;
+pub(crate) mod listed;
 mod observe;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,7 +24,10 @@ use evy_contracts::{Denial, MCP};
 use serde::Deserialize;
 use serde_json::Value;
 
-use self::contract::{BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
+use self::accounts::Step;
+use self::answer::reported_answer;
+use self::contract::{AccountTool, BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
+use self::listed::Account;
 use super::intent::PageQuestion;
 use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
 use crate::engine::policy::table::{Audience, EffectKind};
@@ -36,7 +42,7 @@ pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Shown {
     File {
         path: String,
@@ -50,6 +56,12 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
+    /// A change in the Notes app: what I recognise it by.
+    Note {
+        text: String,
+    },
+    /// A step in my Google account.
+    Google(Box<Step>),
     /// A tool EVY does not know.
     Tool,
     Unknown,
@@ -98,15 +110,27 @@ impl fmt::Debug for Derived {
     }
 }
 
-/// `observed` is what [`observe`] found for this call.
+/// What EVY itself knows of the things a call names.
+pub(crate) struct Known<'a> {
+    /// What [`observe`] found for this call.
+    pub observed: &'a Observation,
+    pub pages: &'a Pages,
+    pub subjects: &'a Subjects,
+    pub account: Option<&'a Account>,
+}
+
 pub(crate) fn derive(
     paths: &PathContext,
-    rule: Option<&ToolRule>,
+    rule: Option<&'static ToolRule>,
     arguments: &Value,
-    observed: &Observation,
-    pages: &Pages,
-    subjects: &Subjects,
+    known: &Known<'_>,
 ) -> Derived {
+    let Known {
+        observed,
+        pages,
+        subjects,
+        account,
+    } = *known;
     let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
         Some(ToolRule::File {
@@ -142,7 +166,27 @@ pub(crate) fn derive(
             };
             page_facts(*effect, target, subjects)
         }
+        Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
+        Some(ToolRule::Account(rule)) => google_step(rule, arguments, account),
         None => unresolved(Route::Api, Shown::Tool),
+    }
+}
+
+/// A step in my Google account, which `account` has.
+fn google_step(
+    rule: &'static AccountTool,
+    arguments: &Value,
+    account: Option<&Account>,
+) -> Derived {
+    let private = local(&rule.nature, Route::Account, None, rule.effect);
+    let read = (account.ok_or(Denial::NotEnabled))
+        .and_then(|account| accounts::step(rule, arguments, account, private));
+    match read {
+        Ok((facts, step)) => Derived::of(facts, Shown::Google(Box::new(step))),
+        Err(why) => Derived {
+            refusal: Some(why),
+            ..unresolved(Route::Account, Shown::Unknown)
+        },
     }
 }
 
@@ -340,6 +384,17 @@ fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
     Derived::of(local(nature, Route::Shell, document, effect), shown)
 }
 
+/// A step in the Notes app. No note is named by its id: that is the model's word, and tells me nothing.
+fn note(effect: EffectKind, shows: Option<&str>) -> Derived {
+    let rules = &TOOL_FACTS.notes;
+    let mut facts = local(&rules.nature, Route::App, None, effect);
+    facts.resource.names.clone_from(&rules.names);
+    let shown = shows.map_or(Shown::Unknown, |text| Shown::Note {
+        text: text.to_owned(),
+    });
+    Derived::of(facts, shown)
+}
+
 fn listed(effect: EffectKind) -> Derived {
     let facts = local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect);
     Derived::of(facts, Shown::Unknown)
@@ -485,9 +540,9 @@ impl Pages {
     /// The pages a listing step's reported `result` says are open: `None` unless it carries the
     /// browser server's structured list, with no id twice and at most one page selected.
     pub(crate) fn from_listing(result: &str) -> Option<Pages> {
-        let listing: Listing = serde_json::from_str(result).ok()?;
+        let listing: OpenPages = reported_answer(result, None)?;
         let mut pages = Pages::default();
-        for page in listing.structured.pages {
+        for page in listing.pages {
             if page.selected && pages.selected.replace(page.id).is_some() {
                 return None;
             }
@@ -502,14 +557,8 @@ impl Pages {
     }
 }
 
-/// What EVY reads of a listing step's result, which both hooks report as JSON: the browser
-/// server's structured content (its `--experimentalStructuredContent` flag), never its text.
-#[derive(Deserialize)]
-struct Listing {
-    #[serde(rename = "structuredContent")]
-    structured: OpenPages,
-}
-
+/// What EVY reads of a listing step's answer: the browser server's structured content (its
+/// `--experimentalStructuredContent` flag), never its text.
 #[derive(Deserialize)]
 struct OpenPages {
     pages: Vec<OpenPage>,
@@ -657,14 +706,14 @@ pub(crate) mod fixture {
         let call = FixtureCall::new(request);
         let paths = fixture_paths(runtime);
         let observed = call.observed(&paths);
-        super::derive(
-            &paths,
-            super::TOOL_FACTS.rule(runtime, &call.tool),
-            &call.arguments,
-            &observed,
+        let rule = super::TOOL_FACTS.rule(runtime, &call.tool);
+        let known = super::Known {
+            observed: &observed,
             pages,
             subjects,
-        )
+            account: None,
+        };
+        super::derive(&paths, rule, &call.arguments, &known)
     }
 }
 

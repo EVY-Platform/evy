@@ -11,6 +11,7 @@
     "chat_model_prefix": "chat_model.",
     "model_pair": "model_pair",
     "model_copies": "model_copies",
-    "model_downloads": "model_downloads"
+    "model_downloads": "model_downloads",
+    "google_account": "google_account"
   }
 }

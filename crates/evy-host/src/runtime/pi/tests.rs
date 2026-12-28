@@ -4,6 +4,7 @@ use evy_contracts::fill;
 use evy_contracts::runtime_names::{Feature, Features, ToolGroup};
 use evy_test_support::environment;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
@@ -15,7 +16,6 @@ use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{assert_refuses_a_linked_folder, started};
 use evy_contracts::installs::Source;
-use serde_json::json;
 
 mod profile;
 
@@ -197,6 +197,7 @@ fn launching_fake(root: &Path, adapter: &str) -> PiAdapter {
     let (a, _) = launching(root);
     fake_home::put_pi(a.programs.home(), adapter);
     fake_home::put_browser_server(a.programs.home());
+    a.mcp_adapter().pretend_installed();
     a
 }
 
@@ -239,6 +240,10 @@ fn the_launch_runs_the_pi_found_with_evys_profile_folders() {
         value(&mark.variable),
         std::fs::read_to_string(&mark.path).ok()
     );
+    let servers = std::fs::read(a.agent_dir().join(&PI_SESSION.layout.mcp)).unwrap();
+    let direct = profiles::direct_tools(&serde_json::from_slice(&servers).unwrap());
+    assert!(!direct.is_empty());
+    assert_eq!(value("MCP_DIRECT_TOOLS"), Some(direct));
     for (name, want) in &l.env {
         assert_eq!(value(name).as_deref(), Some(want.as_str()), "{name}");
     }
@@ -689,6 +694,26 @@ fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against()
             "an argument",
         ]
     );
+}
+
+/// A server whose first start failed has another chance in the next session, and what the adapter
+/// learned of the others stays. The model never gets the adapter's own `mcp` tool.
+#[test]
+fn the_launcher_has_the_adapter_try_a_failed_server_again_and_hides_its_own_tool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, programs) = launching_bash(tmp.path());
+    let launch = launched(&a, &programs);
+    let learned = a.agent_dir().join("mcp-cache.json");
+    let failed = json!({"servers": {"a": {"tools": []}, "b": {"discoveryFailed": true}}});
+    for (cache, stays) in [(json!({"servers": {"a": {}}}), true), (failed, false)] {
+        std::fs::write(&learned, cache.to_string()).unwrap();
+        let ran = run_as_pi(&launch, &["-c", "printf '%s ' \"$@\"", "pi", "mine"], None);
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            "mine --exclude-tools mcp "
+        );
+        assert_eq!(learned.exists(), stays);
+    }
 }
 
 /// Without its own folder Pi would use the owner's `~/.pi`, and a part that is missing is an

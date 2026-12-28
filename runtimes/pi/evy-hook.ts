@@ -61,6 +61,22 @@ function unsure(text: string, structured: unknown, aborted: boolean): boolean {
 	return structured === undefined && (aborted || /abort|time[d -]*out|without an exit code|connection/i.test(text));
 }
 
+// Of pi-mcp-adapter's errors, those of a call it had sent. With the others the tool did not run.
+const SENT = ["call_failed", "aborted"];
+
+/** What pi-mcp-adapter says of a call in the result's details, which another tool's do not have. */
+function mcpCall(value: unknown): { error?: string; returned: boolean; server: unknown; rest: object } {
+	const { mcpResult, ...rest } = isObject(value) ? value : {};
+	const returned = isObject(mcpResult);
+	return {
+		error: typeof rest.error === "string" ? rest.error : undefined,
+		returned,
+		// The adapter puts a summary in the place of a result over its limit.
+		server: returned && mcpResult.omitted !== true ? mcpResult.structuredContent : undefined,
+		rest,
+	};
+}
+
 export default function (pi: ExtensionAPI) {
 	const url = process.env.EVY_HOOK_URL;
 	const token = process.env.EVY_HOOK_TOKEN;
@@ -135,17 +151,22 @@ export default function (pi: ExtensionAPI) {
 		if (!call) return;
 		allowed.delete(called);
 		const text = () => event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-		// Of an MCP tool, Pi's structured content is the server's whole result, which holds the server's
-		// own. EVY gets that one, under the name Hermes' results have it by.
-		const server = isObject(event.structuredContent) ? event.structuredContent.structuredContent : undefined;
-		const result = () =>
-			event.isError || server === undefined ? text() : JSON.stringify({ structuredContent: server });
-		const failed = unsure(text(), event.structuredContent, ctx.signal?.aborted === true) ? "unknown" : "failed";
+		const { error, returned, server, rest } = mcpCall(event.details);
+		const isError = event.isError || error !== undefined;
+		// EVY gets the server's structured content under the name Hermes' results have it by.
+		const result = () => (isError || server === undefined ? text() : JSON.stringify({ structuredContent: server }));
+		const maybeDone =
+			error === undefined
+				? unsure(text(), event.structuredContent, ctx.signal?.aborted === true)
+				: !returned && SENT.includes(error);
 		await tell({
 			verb: "report",
 			operation: call.operation,
-			outcome: event.isError ? failed : "completed",
+			outcome: !isError ? "completed" : maybeDone ? "unknown" : "failed",
 			...(call.result > 0 ? cut(result(), call.result) : {}),
 		});
+		// The adapter marks only some of its errors as one. Its copy of the server's result was for EVY:
+		// the session file already has the content.
+		return error !== undefined || returned ? { details: rest, isError } : undefined;
 	});
 }

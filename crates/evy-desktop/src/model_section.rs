@@ -7,15 +7,13 @@ use evy_host::api::model::ModelStatus;
 use evy_host::api::model::ModelUse;
 use evy_host::api::{Command, Commands, HostSnapshot};
 use gpui::{
-    AnyElement, AppContext as _, Context, DismissEvent, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, DismissEvent, Entity, IntoElement, ParentElement as _,
+    Render, Subscription, Window, prelude::FluentBuilder as _,
 };
-use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{Disableable as _, Sizable as _, button::Button, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, button::Button, h_flex};
 
 use crate::model_form::ModelForm;
-use crate::panel::line;
+use crate::panel::{self, line};
 use crate::settings::{DesktopSettings, current};
 
 #[derive(Debug)]
@@ -133,20 +131,12 @@ impl Render for ModelSection {
         ];
         let others = self.others();
         let muted = t.palette.muted_foreground;
-        v_flex()
-            .id("model-section")
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
-            .child(
-                line("model-title", &texts.title, t.palette.foreground)
-                    .text_size(t.text.normal)
-                    .font_weight(FontWeight::MEDIUM),
-            )
+        panel::section("model-section", self.settings)
+            .child(panel::section_title(
+                "model-title",
+                &texts.title,
+                self.settings,
+            ))
             .child(line("model-evys", &fill(&texts.evys, &names), muted))
             .when_some(others, |el, others| {
                 let use_it = match &self.agents.chat {

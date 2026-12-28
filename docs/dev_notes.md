@@ -43,6 +43,60 @@ An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a s
 
 To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
+## Pi's MCP servers
+
+Pi reaches EVY's schedule tools and [the browser](#permissions) through [`pi-mcp-adapter`](https://www.npmjs.com/package/pi-mcp-adapter), an npm extension of Pi. Pi's own MCP client is off. EVY installs the adapter before Pi's first start, in `runtimes/pi/mcp-adapter` of the data directory: 41 npm packages and about 84 MB, at the versions in [`package-lock.json`](../runtimes/pi/mcp-adapter/package-lock.json) and without their install scripts. It took 29 seconds on 28 December 2026. EVY installs it again when the lock file changes or the folder is gone. When that fails, Pi does not start and a message says why, with **Try again**.
+
+**A server of your own.** Add it to `mcpServers` in `runtimes/pi/home/agent/mcp-adapter.json` of the data directory, with `"directTools": true` or a list of its tools. EVY leaves it there. EVY sets the keys in [its template](../config/runtimes/pi/mcp-adapter.json) at each start, and takes the `mcp` tool of the adapter away from the model, so a server without `directTools` is of no use. The adapter reads no other file: a server you added to `mcp.json` in the same folder stays in that file, and Pi no longer uses it until you move it.
+
+**Names.** A tool is `mcp__<server>__<tool>` to the model, as in Hermes. For that, a server's name in the file has `_` for each `-`, and one more `_` at its end: `evy-schedule` is `evy_schedule_`. [Why](upstream/pi-mcp-adapter.md), with the other limits of the adapter that EVY works around.
+
+**Updates.** The Tools panel does not update the adapter. To move it to another version, change it in [`package.json`](../runtimes/pi/mcp-adapter/package.json), run `npm install --package-lock-only --ignore-scripts --legacy-peer-deps` in a copy of that folder, copy the lock file back, and run the live tests of Pi. `npm audit` found nothing in it on 28 December 2026; the audit in `scripts/check.sh` does not look at it.
+
+## Your Google account
+
+Connect it in the **Tools** panel. Google's page opens in your browser, and EVY keeps the sign-in in the macOS Keychain or the Linux Secret Service. There is one account: connecting another replaces it. After connecting or removing it, EVY starts the running agent again, once no task runs. The other agent has the change at its next start. A task that runs while you connect another account can use neither: EVY refuses its requests until the agent has started again. If the Keychain was locked when EVY started, EVY reads it again once in each task that needs the account. While it is connected, Pi and Hermes have the 11 tools of [`config/google.json`](../config/google.json) from Google's own MCP servers for Gmail and Calendar. Their requests go through EVY, which adds a fresh access token and passes the replies back unchanged.
+
+**The client.** EVY needs an OAuth client of Google's to sign you in. EVY has none of its own yet (`client` in `config/google.json` is empty), so name a client file: `EVY_GOOGLE_CLIENT=~/Desktop/client.json cargo run -p evy-desktop`. Without a client the panel shows nothing about Google. To make one, in the Google Cloud console:
+
+1. Under APIs, turn on Gmail, Google Calendar and the MCP service of each.
+2. Make an OAuth client of the type **Desktop app**, and tick **Use this client for an AI-powered agent**.
+3. Allow the scopes `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.calendarlist.readonly` and `calendar.events`.
+4. While the app is in testing, add your address as a test user. Then download the client file.
+
+While Google lists the app as in testing, a sign-in ends after 7 days. EVY then says so, and you connect the account again.
+
+**What EVY asks.** Connecting the account is the permission for everything that stays with you. The [step checker](#permissions) has no say in these tools, and no answer is remembered.
+
+| Step | EVY |
+| --- | --- |
+| Read, search, draft or label; add or change an event without guests in your main calendar; an email to yourself | does it |
+| Send an email, invite somebody, answer an invitation, change an event with guests, use another calendar than your main one | does it when your message asked for that and names everyone it reaches. Otherwise asks, and shows who gets it and the whole text |
+| Delete an email or an event | does it when your message asked for that and names the item by its subject, sender or title, and for an event the right day if you say one. Otherwise asks, and shows which one |
+| Delete every one of an event that repeats, or change every one of an event with guests | asks |
+| Send a draft by its id or an attachment, use the label `TRASH` or `SPAM`, make an event public, or anything else EVY can't show or doesn't know | refuses, and tells the agent why |
+| An id Google didn't list since the agent started, or of an event that changed since, unless Google's answer to the change shows the event | refuses, and tells the agent to search first |
+| Something you said not to do | refuses |
+
+A name counts when it is in the address or is the name Google lists for it, and fits one person only. It must be the name of somebody you address: "Email Ana that Ben is late" names Ana. A request covers one step: a second email asks. One about an email covers no invitation, and one about an invitation covers no email. Only your own message counts, never the text of an email or words you quote. In a scheduled task a step that would ask waits for the question's time and then doesn't run.
+
+**Google's own question.** Before many of these steps Google asks the agent "Allow once?". EVY has decided by then, so it answers "allow once" for a call it allowed, once for each call, and declines any other. It never picks an answer that lasts, such as "Always allow". If Google offers no "Allow once" that EVY knows, you see the question and can only decline it. The words EVY looks for are `server_questions` in [`tool-facts.json`](../config/contracts/tool-facts.json).
+
+- **Pi** asks in three steps (continue, choose, submit), which EVY answers as one.
+- **Hermes** offers at most 4 choices. For more it wants text, so EVY tells Hermes that it can fill in a form (`elicitation.form` in ACP) and writes Google's value `ALLOW_ONCE`. EVY still skips every other question that wants text.
+- **Two calls at once.** Neither agent says which call a question is about. EVY gives one answer for each call it allowed, in order. Google ties each answer to the arguments of its call, so nothing runs that EVY didn't allow.
+
+**Limits.**
+
+- "Email Bob" also fits `bob@somewhere-else.com`, if the agent picks that address and Google listed no other Bob.
+- The name that Google lists for an address was chosen by whoever wrote the email.
+- EVY asks when it can't tell a name from the text: write "Tell Ana that lunch is ready", not "Tell Ana lunch is ready". It also asks for a name in quotes.
+- To delete an event you can say its day: "5 January", "today", "tomorrow", "Tuesday" or "next Tuesday". "Next Tuesday" may be the coming one or the one in the week after, so EVY asks when Google listed the event on both, and for an event that repeats. It also asks when you give only a day and no title, or a time.
+- EVY also asks when a request names one person and says "her" or "him" for another, such as "Invite her and Ben".
+- To answer an invitation without a question, name who invited you and say that it is an invitation, or "accept" or "decline".
+- A command that the agent runs could read this launch's token and use the account during a task. Commands are not isolated until [Phase 2](architecture.html#native-tools).
+- Google allows 5,000 requests a day for each of the two services.
+
 ## The Tools panel
 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes, the browser server and the step checker's library: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
@@ -159,7 +213,7 @@ Scheduled turns can read files but not create or change them, and run no command
 EVY's rules decide every step. Two helpers on this computer join them on every chat turn, and there is no setting to turn either one off:
 
 - **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer, unless you [chose Claude](#using-claude-while-you-develop) for it in a development build. Scheduled runs are never read.
-- **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
+- **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It has no say in [your Google account](#your-google-account). It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
 **When one of them fails.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, your messages wait, the status line says why, and EVY [repairs it](#the-parts-evy-needs). The same happens when it fails to check a step twice: that step doesn't run, and the task waits and carries on by itself once the classifier works. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
@@ -208,7 +262,9 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 
 **EVY Lint** also type-checks the Pi hook (`runtimes/pi/evy-hook.ts`) with `tsc --strict` against the latest Pi, which [`scripts/latest-runtimes.sh`](../scripts/latest-runtimes.sh) looks up, and the types of Node.js. [`scripts/pi-hook-check.sh`](../scripts/pi-hook-check.sh) holds the compiler options, and [`scripts/versions.env`](../scripts/versions.env) the TypeScript and `@types/node` pins. The script then runs the hook's tests on the `node` on your `PATH`, which must run TypeScript files as Node 24 does. To run it locally, pass it a scratch folder (`scripts/pi-hook-check.sh "$(mktemp -d)"`); it installs into that folder, never into `runtimes/pi`.
 
-The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so both suites replay the example requests and answers in [`config/fixtures/hooks/wire.json`](../config/fixtures/hooks/wire.json) against a stub server: an allow runs the step, a deny blocks it, an unreachable host or a malformed answer (one that tries to replace arguments included) blocks it, the report is sent and the hook's address and token are gone from the environment. A host test replays the same requests against the permission route, so the field names have one owner.
+The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so both suites replay the example requests and answers in [`config/fixtures/hooks/wire.json`](../config/fixtures/hooks/wire.json) against a stub server: an allow runs the step, a deny blocks it, an unreachable host or a malformed answer (one that tries to replace arguments included) blocks it, the report is sent and the hook's address and token are gone from the environment. A host test replays the same requests against the permission route, so the field names have one owner. The suites also run the tools of the Notes app, which are in both runtimes from one contract ([`config/contracts/notes.json`](../config/contracts/notes.json)), against a scripted `osascript`.
+
+**The Notes app.** Adding to a note rewrites its whole body through the Notes app, so special formatting, such as ticked checklists, may be lost. EVY refuses to add to a note that is locked, has attachments or is shared. macOS lets a packaged app ask for the Notes app only when its `Info.plist` has `NSAppleEventsUsageDescription`, and under the hardened runtime also the Apple Events entitlement (`com.apple.security.automation.apple-events`). EVY has no packaging yet; it will need both.
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](../.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, the rules (below) on the staged files, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi hook and gitleaks on the staged changes. Each push checks the layers and the rules on every file, and runs the slow checks (below). `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except `cargo fmt` and the rules (other jobs run those) and gitleaks, then type-checks and tests the Pi hook.
 
@@ -363,7 +419,7 @@ Only `live_model` needs a real model, and it never runs in CI: run it on your ma
 cargo test --locked -p evy-host --test live_model -- --ignored --test-threads=1
 ```
 
-The other suites use a scripted model and need no Ollama; quit yours first, as some tests check that nothing goes to its default port. `live_engine` kills, stops and switches the runtimes in the middle of a reply and checks that the chat survives. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications` (`/usr/bin/google-chrome` on Linux) and fail without it. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
+The other suites use a scripted model and need no Ollama. Quit yours first: some tests hold its default port, to check that nothing goes there. `live_engine` kills, stops and switches the runtimes in the middle of a reply and checks that the chat survives. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications` (`/usr/bin/google-chrome` on Linux) and fail without it. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 scripts/check.sh --only live-scripted-1 live-scripted-2 live-scripted-3

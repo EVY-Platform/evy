@@ -3,6 +3,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
+use crate::config::google::GOOGLE;
 
 fn launch(a: &HermesAdapter) -> Result<ModelBinding> {
     a.write_files(&a.launch_now(), None)
@@ -176,6 +177,39 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     assert_eq!(launch(&a).unwrap(), binding);
 }
 
+/// The model, the entry of EVY's own tools, and a server and a toolset of mine stay when the account
+/// comes and goes.
+#[test]
+fn googles_servers_enter_and_leave_the_profile_with_the_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter(tmp.path());
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    edit(&a, |mine| {
+        mine["mcp_servers"]["mine"] = json!({"url": FX.mine.address});
+        push(&mut mine["platform_toolsets"]["acp"], "mine");
+    });
+    let before = tree(&a);
+
+    a.use_google(true);
+    launch_with(&a, &ToolEndpoint::rotated_fixture()).unwrap();
+    let with = tree(&a);
+    let (mut toolsets, mut servers) = (
+        before["platform_toolsets"]["acp"].clone(),
+        before["mcp_servers"].clone(),
+    );
+    for name in GOOGLE.servers.keys() {
+        push(&mut toolsets, name);
+        servers[name] = with["mcp_servers"][name].clone();
+        assert!(servers[name].is_object(), "{name}");
+    }
+    assert_eq!(with["platform_toolsets"]["acp"], toolsets);
+    assert_eq!(with["mcp_servers"], servers);
+
+    a.use_google(false);
+    launch_with(&a, &ToolEndpoint::fixture()).unwrap();
+    assert_eq!(tree(&a), before);
+}
+
 /// EVY's settings once it has its copy, and before.
 fn copy_and_base() -> [ModelSettings; 2] {
     let settings = crate::config::Settings::defaults();
@@ -283,7 +317,7 @@ fn a_toolset_of_a_group_turned_off_is_taken_out() {
     });
     let a = with(&[ToolGroup::Files, ToolGroup::Browser]);
     launch(&a).unwrap();
-    let mut toolsets = native_tools::hermes_toolsets(&[ToolGroup::Files]);
+    let mut toolsets = native_tools::hermes_toolsets(&[ToolGroup::Files], a.launch_now().os);
     toolsets.extend([
         a.launch_now().browser.server().unwrap().name.clone(),
         "web".to_owned(),

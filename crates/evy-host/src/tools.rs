@@ -1,11 +1,14 @@
 //! EVY's local streamable HTTP MCP server, used by both runtime profiles, and the private
 //! permission route beside it ([`permissions`]). The two share one loopback listener and the
-//! active turn, and nothing else: each has its own route and its own credentials.
+//! active turn, and nothing else: each has its own route and its own credentials. Below the first
+//! are the routes to Google's MCP servers ([`google::forward`]).
 
+pub(crate) mod google;
 pub(crate) mod ingress;
 pub(crate) mod permissions;
 
 use std::net::{SocketAddr, TcpListener};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use axum::extract::{Request, State};
@@ -19,7 +22,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use self::ingress::{IngressSlot, Stamp, Tokens, read_body, tools_caller};
+use self::google::Google;
+use self::google::forward::{self, ForwardState};
+use self::ingress::{IngressSlot, Stamp, Tokens, read_body, rpc_error, tools_caller};
 #[cfg(feature = "test-support")]
 use self::permissions::HookRequest;
 use self::permissions::{PermissionReceiver, PermissionState};
@@ -67,10 +72,11 @@ pub(crate) struct ToolServer {
     /// The bound listener (loopback, port assigned by the OS unless configured).
     local: SocketAddr,
     ingress: IngressSlot,
+    google: Arc<OnceLock<Arc<Google>>>,
     /// The queue of the permission route, without keeping it open.
     #[cfg(feature = "test-support")]
     permission_queue: mpsc::WeakSender<HookRequest>,
-    /// Dropping the server closes both routes.
+    /// Dropping the server closes every route.
     _stop: DropGuard,
 }
 
@@ -99,6 +105,7 @@ impl ToolServer {
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let ingress = IngressSlot::default();
+        let google = Arc::default();
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let (permission_requests, permission_receiver) =
             mpsc::channel(tools.limits.pending_permissions);
@@ -115,6 +122,12 @@ impl ToolServer {
                 tools,
                 ingress: ingress.clone(),
                 requests: permission_requests,
+                log: log.clone(),
+            }))
+            .merge(forward::router(ForwardState {
+                tools,
+                ingress: ingress.clone(),
+                google: Arc::clone(&google),
                 log: log.clone(),
             }));
         let stop = CancellationToken::new();
@@ -135,6 +148,7 @@ impl ToolServer {
             Self {
                 local,
                 ingress,
+                google,
                 #[cfg(feature = "test-support")]
                 permission_queue,
                 _stop: stop.drop_guard(),
@@ -145,15 +159,17 @@ impl ToolServer {
     }
 
     /// Fresh tokens for the launch `launch`: one for its hook and one for its model's tools. Those of
-    /// any earlier launch stop opening either route at once.
-    pub(crate) fn issue_launch(&self, launch: u64) -> LaunchEndpoints {
+    /// any earlier launch stop opening any route at once. The launch has the Google account with the
+    /// address `account`, and its requests to Google are for that one only.
+    pub(crate) fn issue_launch(&self, launch: u64, account: Option<String>) -> LaunchEndpoints {
         let mut ingress = self.ingress.lock().expect("ingress lock");
         let endpoints = endpoints(self.local, ingress.tokens.insert(Tokens::fresh()));
         ingress.stamp = Stamp {
             launch,
             ..Stamp::default()
         };
-        ingress.refused.clear();
+        ingress.account = account;
+        ingress.logged.clear();
         endpoints
     }
 
@@ -205,6 +221,11 @@ impl ToolServer {
         if ingress.stamp.launch == launch {
             ingress.tokens = None;
         }
+    }
+
+    /// The account that the routes to Google's servers use.
+    pub(crate) fn use_google(&self, google: Arc<Google>) {
+        self.google.get_or_init(|| google);
     }
 
     /// The clock the deadline of a check is set by: the engine's, which holds it to that.
@@ -310,11 +331,6 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
 }
 
-fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
-    Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
-        .into_response()
-}
-
 async fn call_tool(state: RpcState, stamp: Stamp, tool: Tool, arguments: Value) -> Value {
     let (reply, response) = oneshot::channel();
     let result = match state.requests.try_send(ToolRequest {
@@ -406,7 +422,7 @@ mod tests {
         let (server, _requests, _permissions) =
             ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
-        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
+        let endpoint = server.issue_launch(FX.request_id, None).tools.unwrap();
         let url = endpoint.url();
         let list =
             json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id});
@@ -439,7 +455,7 @@ mod tests {
 
     /// What the MCP route answers to `body`: the status, and the reply when there is one.
     async fn answer(server: &ToolServer, body: String) -> (StatusCode, Option<Value>) {
-        let endpoint = server.issue_launch(FX.request_id).tools.unwrap();
+        let endpoint = server.issue_launch(FX.request_id, None).tools.unwrap();
         let response = reqwest::Client::new()
             .post(endpoint.url())
             .header(header::AUTHORIZATION, endpoint.authorization())

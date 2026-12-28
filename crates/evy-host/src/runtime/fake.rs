@@ -107,6 +107,12 @@ pub fn steer_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.steer_hold_file)
 }
 
+/// The request a held turn makes next, and what became of the last one ([`FakeAdapter::put_question`]).
+pub fn question_paths(state_dir: &std::path::Path) -> [PathBuf; 2] {
+    let files = &FAKE.session_files;
+    [&files.question_file, &files.answer_file].map(|file| state_dir.join(file))
+}
+
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.opens_file)
 }
@@ -206,6 +212,8 @@ pub struct FakeAdapter {
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
     writes: AtomicUsize,
+    /// Whether its next start has Google's servers.
+    google: AtomicBool,
     /// What its profile names. `None`: EVY's packaged model.
     model: Arc<Mutex<Option<ModelBinding>>>,
     prompts: AtomicUsize,
@@ -240,6 +248,7 @@ impl FakeAdapter {
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
+            google: AtomicBool::default(),
             model: Arc::default(),
             prompts: AtomicUsize::new(0),
             holds: InstallHolds::default(),
@@ -288,7 +297,7 @@ impl FakeAdapter {
         (self.model.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The next change of the model in its profile fails.
+    /// The next change of its profile fails.
     pub fn fail_next_write(&self) {
         self.knobs().fail_write += 1;
     }
@@ -296,6 +305,11 @@ impl FakeAdapter {
     /// It cannot chat with the model I choose from now on, for `why`.
     pub fn reaches_no_model(&self, why: Option<&str>) {
         self.knobs().unreachable = why.map(str::to_owned);
+    }
+
+    /// Whether its next start has Google's servers.
+    pub fn google(&self) -> bool {
+        self.google.load(Ordering::SeqCst)
     }
 
     /// How often the model in its profile was changed.
@@ -514,6 +528,22 @@ impl FakeAdapter {
         Ok(())
     }
 
+    /// The turn held by [`Self::hold_turns`] asks EVY `method` with `params`, to which it adds its
+    /// session.
+    pub fn put_question(&self, method: &str, params: &serde_json::Value) -> Result<()> {
+        let [question, _] = question_paths(&self.state_dir);
+        let request = serde_json::json!({"method": method, "params": params});
+        crate::disk::write_atomic(&question, request.to_string().as_bytes())
+    }
+
+    /// The result of the last question, once.
+    pub fn take_answer(&self) -> Option<serde_json::Value> {
+        let [_, answer] = question_paths(&self.state_dir);
+        let result = serde_json::from_slice(&std::fs::read(&answer).ok()?).ok()?;
+        std::fs::remove_file(answer).ok()?;
+        Some(result)
+    }
+
     /// Lets every held prompt end normally, and later prompts run to their end.
     pub fn release_turns(&self) -> Result<()> {
         remove_if_present(&turn_hold_path(&self.state_dir))
@@ -723,6 +753,10 @@ impl RuntimeAdapter for FakeAdapter {
             *(named.lock()).unwrap_or_else(PoisonError::into_inner) = was;
             Ok(())
         }))
+    }
+
+    fn use_google(&self, connected: bool) {
+        self.google.store(connected, Ordering::SeqCst);
     }
 
     async fn ensure_reach(&self, _model: &ModelSettings, progress: &ProgressSink) -> Result<()> {

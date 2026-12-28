@@ -1,4 +1,5 @@
-//! `session/request_permission`: what the agent asks, and the one answer it gets.
+//! `session/request_permission`: what the agent asks, and the one answer it gets. A question that comes
+//! as a form ([`super::elicitation`]) becomes the same.
 //!
 //! An agent asks before a sensitive tool call and waits for one JSON-RPC response. The dispatcher
 //! validates the ask ([`validate`]), keeps the reply handle in the connection ([`Inbound`], apart
@@ -17,9 +18,11 @@ pub use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use agent_client_protocol_schema::v1::{
     RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
 };
-use serde::Deserialize;
+use evy_contracts::{ACP, RPC};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::elicitation::{self, Form};
 use crate::config::limits::AcpLimits;
 
 /// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
@@ -102,6 +105,46 @@ impl fmt::Display for RequestKey {
     }
 }
 
+/// What Hermes calls the tool call of a question it asks.
+const FORM_CALL: &str = "clarify";
+
+/// How an agent asks, which says how it takes the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// `session/request_permission`: one of the options.
+    Permission,
+    /// `elicitation/create`: one of the options as text, or, when it offers none, any text. `several`
+    /// says it wants a list.
+    Answer { several: bool },
+}
+
+impl Asks {
+    pub(super) fn method(self) -> &'static str {
+        match self {
+            Asks::Permission => ACP.methods.request_permission,
+            Asks::Answer { .. } => ACP.methods.elicitation_create,
+        }
+    }
+
+    /// The tool call that `params` name. Hermes closes the card of a form under the id it would have named.
+    pub(super) fn tool_call(self, params: &Value) -> Option<&str> {
+        match self {
+            Asks::Permission => params["toolCall"]["toolCallId"].as_str(),
+            Asks::Answer { .. } => Some(FORM_CALL),
+        }
+    }
+
+    pub(super) fn cancelled(self, id: &Value) -> Value {
+        match self {
+            Asks::Permission => {
+                let outcome = RequestPermissionOutcome::Cancelled;
+                response(id, RequestPermissionResponse::new(outcome))
+            }
+            Asks::Answer { .. } => response(id, elicitation::cancelled()),
+        }
+    }
+}
+
 /// What an agent asks before a tool call. Data only: the reply handle stays in the connection.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PermissionRequest {
@@ -122,6 +165,7 @@ pub struct PermissionRequest {
     pub raw_input: Option<Value>,
     /// Each file change the request shows.
     pub diffs: Vec<NativeDiff>,
+    pub(super) asks: Asks,
 }
 
 /// One file change a permission request shows.
@@ -142,6 +186,55 @@ impl fmt::Debug for NativeDiff {
 }
 
 impl PermissionRequest {
+    pub(super) fn method(&self) -> &'static str {
+        self.asks.method()
+    }
+
+    /// The answer that grants nothing.
+    pub(super) fn cancelled(&self) -> Value {
+        self.asks.cancelled(&self.key.id.to_value())
+    }
+
+    /// Whether [`PermissionReply::Text`] can answer it: it offers nothing to allow it with.
+    pub(crate) fn takes_text(&self) -> bool {
+        matches!(self.asks, Asks::Answer { .. }) && !self.options.iter().any(|o| allows(o.kind))
+    }
+
+    /// Refuse once where offered, else answer `cancelled` (which grants nothing either).
+    pub(crate) fn refusal(&self) -> PermissionReply {
+        (self.options.iter())
+            .find(|option| option.kind == PermissionOptionKind::RejectOnce)
+            .map_or(PermissionReply::Cancelled, |option| {
+                PermissionReply::Selected(option.id.clone())
+            })
+    }
+
+    /// The answer `reply` gives, or `None` when the request does not take it.
+    fn answer(&self, reply: &PermissionReply) -> Option<Value> {
+        let chosen = |id: &String| self.options.iter().find(|option| option.id == *id);
+        let id = self.key.id.to_value();
+        Some(match (reply, self.asks) {
+            (PermissionReply::Cancelled, _) => self.cancelled(),
+            (PermissionReply::Selected(option), Asks::Permission) => {
+                let option = SelectedPermissionOutcome::new(chosen(option)?.id.clone());
+                let outcome = RequestPermissionOutcome::Selected(option);
+                response(&id, RequestPermissionResponse::new(outcome))
+            }
+            (PermissionReply::Selected(option), Asks::Answer { several }) => {
+                let option = chosen(option)?;
+                if elicitation::is_skip(&option.id) {
+                    response(&id, elicitation::declined())
+                } else {
+                    response(&id, elicitation::answered(&option.name, several))
+                }
+            }
+            (PermissionReply::Text(text), Asks::Answer { several }) if self.takes_text() => {
+                response(&id, elicitation::answered(text, several))
+            }
+            (PermissionReply::Text(_), _) => return None,
+        })
+    }
+
     pub(super) fn display_bytes(&self) -> usize {
         self.title.as_ref().map_or(0, String::len)
             + self.preview.len()
@@ -193,6 +286,8 @@ impl fmt::Debug for PermissionChoice {
 pub enum PermissionReply {
     /// The id of one of the request's options, allowing or refusing.
     Selected(String),
+    /// Words of EVY's own, for a request that takes them.
+    Text(String),
     Cancelled,
 }
 
@@ -206,6 +301,7 @@ impl PermissionReply {
     pub(super) fn label(&self) -> &'static str {
         match self {
             PermissionReply::Selected(_) => "selected",
+            PermissionReply::Text(_) => "with text",
             PermissionReply::Cancelled => "cancelled",
         }
     }
@@ -304,29 +400,76 @@ enum ShownBlock {
     Text { text: String },
 }
 
-/// Turns the `params` of a `session/request_permission` (`wire_bytes` long on the wire) into
-/// what is shown and answered, or says why it cannot be. The caller has already matched the
-/// session to a live prompt.
+impl Ask {
+    fn of_permission(params: &Value) -> Result<Ask, Rejection> {
+        // Serde would also read a list as the call's fields in order.
+        if !params["toolCall"].is_object() {
+            return Err(Rejection::Invalid("its tool call is not an object"));
+        }
+        Ask::deserialize(params).map_err(|_invalid| {
+            Rejection::Invalid("part of what it asks is missing or cannot be read or shown")
+        })
+    }
+
+    /// What Hermes asks for `form` of a client that takes none.
+    fn of_form(form: &Form) -> Ask {
+        let choice = |id: String, name: &str, kind: PermissionOptionKind| PermissionChoice {
+            id,
+            name: name.to_owned(),
+            kind,
+        };
+        let options = (form.choices.iter().flatten().enumerate())
+            .map(|(at, name)| {
+                choice(
+                    format!("choice-{at}"),
+                    name,
+                    PermissionOptionKind::AllowOnce,
+                )
+            })
+            .chain([choice(
+                elicitation::SKIP.to_owned(),
+                "Skip",
+                PermissionOptionKind::RejectOnce,
+            )]);
+        let text = form.question.to_owned();
+        Ask {
+            session_id: form.session.to_owned(),
+            tool_call: ShownCall {
+                tool_call_id: FORM_CALL.to_owned(),
+                title: Some(text.clone()),
+                kind: Some(ToolKind::Other),
+                content: Some(vec![ShownContent::Content {
+                    content: ShownBlock::Text { text },
+                }]),
+                raw_input: Some(json!({"question": form.question, "choices": form.choices})),
+            },
+            options: options.collect(),
+        }
+    }
+}
+
+/// Turns the `params` of a question that an agent `asks` (`wire_bytes` long on the wire) into what is
+/// shown and answered, or says why it cannot be. The caller has already matched the session to a live
+/// prompt.
 pub(super) fn validate(
     key: RequestKey,
     params: &Value,
+    asks: Asks,
     wire_bytes: usize,
     limits: &AcpLimits,
 ) -> Result<PermissionRequest, Rejection> {
     if wire_bytes > limits.permission_request_bytes {
         return Err(Rejection::Invalid("it is larger than the size limit"));
     }
-    // Serde would also read a list as the call's fields in order.
-    if !params["toolCall"].is_object() {
-        return Err(Rejection::Invalid("its tool call is not an object"));
-    }
+    let ask = match asks {
+        Asks::Permission => Ask::of_permission(params)?,
+        Asks::Answer { .. } => Ask::of_form(&Form::of(params).map_err(Rejection::Invalid)?),
+    };
     let Ask {
         session_id,
         tool_call: shown,
         options,
-    } = Ask::deserialize(params).map_err(|_invalid| {
-        Rejection::Invalid("part of what it asks is missing or cannot be read or shown")
-    })?;
+    } = ask;
 
     if shown.tool_call_id.trim().is_empty() {
         return Err(Rejection::Invalid("it names no tool call"));
@@ -345,7 +488,8 @@ pub(super) fn validate(
         return Err(Rejection::Invalid("two options share an id"));
     }
     let offers = |wanted: fn(PermissionOptionKind) -> bool| options.iter().any(|o| wanted(o.kind));
-    if !(offers(allows) && offers(refuses)) {
+    let free = matches!(asks, Asks::Answer { .. });
+    if !((offers(allows) || free) && offers(refuses)) {
         return Err(Rejection::Clarification);
     }
 
@@ -375,6 +519,7 @@ pub(super) fn validate(
                 ShownContent::Content { .. } => None,
             })
             .collect(),
+        asks,
     })
 }
 
@@ -438,13 +583,8 @@ fn preview(call: &ShownCall) -> String {
     parts.join("\n\n")
 }
 
-pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
-    let result = RequestPermissionResponse::new(outcome);
-    json!({"jsonrpc": evy_contracts::RPC.jsonrpc, "id": id, "result": result})
-}
-
-pub(super) fn cancelled(id: &Value) -> Value {
-    response(id, RequestPermissionOutcome::Cancelled)
+fn response(id: &Value, result: impl Serialize) -> Value {
+    json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})
 }
 
 /// The permission requests of one connection that still wait for an answer, by wire id. Lives in
@@ -503,14 +643,14 @@ impl Inbound {
     }
 
     /// Consumes the request `key` names if `reply` may answer it and returns the request with
-    /// the outcome to send. `prompt_live` says whether the prompt still accepts answers.
+    /// the answer to send. `prompt_live` says whether the prompt still accepts answers.
     pub(super) fn resolve(
         &mut self,
         connection: u64,
         key: &RequestKey,
         reply: &PermissionReply,
         prompt_live: bool,
-    ) -> Result<(PermissionRequest, RequestPermissionOutcome), ResolveError> {
+    ) -> Result<(PermissionRequest, Value), ResolveError> {
         if key.connection != connection || key.serial == 0 || key.serial > self.serials {
             return Err(ResolveError::Unknown);
         }
@@ -526,17 +666,9 @@ impl Inbound {
             // Whatever ends the prompt retires the request and answers it.
             return Err(ResolveError::PromptEnded);
         }
-        let outcome = match reply {
-            PermissionReply::Cancelled => RequestPermissionOutcome::Cancelled,
-            PermissionReply::Selected(option) => {
-                if !request.options.iter().any(|o| o.id == *option) {
-                    return Err(ResolveError::NotOffered);
-                }
-                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.clone()))
-            }
-        };
+        let answer = request.answer(reply).ok_or(ResolveError::NotOffered)?;
         let request = self.waiting.remove(&key.id).ok_or(ResolveError::Unknown)?;
         self.answered.insert(key.serial);
-        Ok((request, outcome))
+        Ok((request, answer))
     }
 }

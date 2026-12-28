@@ -1,5 +1,5 @@
 name: evy
-description: "Asks EVY before every tool call and reports how each allowed call ended."
+description: "Asks EVY before every tool call and reports how each allowed call ended. On a Mac it has the tools of the Notes app too."
 author: "EVY"
 provides_hooks:
   - on_session_open

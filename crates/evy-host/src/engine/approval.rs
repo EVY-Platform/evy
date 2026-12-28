@@ -25,12 +25,10 @@ use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
 use super::intent::{Candidate, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
-use super::policy::{
-    self, Basis, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
-};
+use super::policy::{self, Basis, Check, Decision, Operation, Ruling, TaskSource, TurnContext};
 use super::turn::Turn;
 use super::turn_state::AbortOnDrop;
-use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
+use crate::acp::{PermissionReply, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
@@ -40,6 +38,7 @@ use crate::log::LogSink;
 use crate::tools::ingress::Stamp;
 use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest};
 
+mod google;
 mod models;
 mod native;
 mod reading;
@@ -47,11 +46,10 @@ mod refuse;
 mod saved;
 mod unchecked;
 mod view;
-use native::{allow_once, answer_native, refusal};
 pub(super) use reading::Reading;
 use reading::{Intent, Naming};
 use unchecked::{Cause, Unmade};
-use view::{Asked, check_view, native_view};
+use view::{Asked, check_view};
 
 /// What deciding checks needs for the engine's life, whichever turn they belong to.
 pub(super) struct Services {
@@ -286,27 +284,6 @@ struct Question {
     asks: Asks,
 }
 
-/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `call`:
-/// the checked tool, arguments and path, replacing the text EVY read.
-fn edit_asked_about(
-    call: &Detail,
-    tool: &str,
-    arguments: &serde_json::Value,
-    diff: &crate::acp::NativeDiff,
-) -> bool {
-    let Some(target) = &call.target else {
-        return false;
-    };
-    let baseline = match (&target.version, &diff.old_text) {
-        (Some(facts::Version::Sha256(sha)), Some(old)) => {
-            crate::digest::sha256_hex(old.as_bytes()) == *sha
-        }
-        (Some(facts::Version::Missing), None) => true,
-        _ => false,
-    };
-    call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
-}
-
 /// Recovers the permission store before the engine or its history reader sees it. A failure fails the
 /// start.
 pub(super) fn recover_permissions(
@@ -521,9 +498,12 @@ impl Core {
             &launched.paths,
             rule,
             &request.arguments,
-            observed,
-            pages,
-            &self.approvals.page_subjects,
+            &facts::Known {
+                observed,
+                pages,
+                subjects: &self.approvals.page_subjects,
+                account: launched.account.as_ref(),
+            },
         );
         let no_command = matches!(rule, Some(ToolRule::Shell { .. }))
             && facts::command(rule, &request.arguments).is_none();
@@ -623,15 +603,7 @@ impl Core {
             return;
         };
         let op = &entry.op;
-        let mut coverage = match &approvals.intent {
-            Intent::Ready { text, candidates } => crate::engine::intent::coverage::match_intent(
-                candidates,
-                text,
-                op,
-                &approvals.consumed,
-            ),
-            _ => Coverage::none(op),
-        };
+        let mut coverage = self.asked_of(approvals, entry);
         if turn.life.again {
             coverage.allow_nothing();
         }
@@ -652,7 +624,7 @@ impl Core {
         let category = entry.assessment.category.clone();
         let unestablished = facts::unestablished(op);
         let joined = policy::join(&entry.assessment, prediction);
-        if joined.added() {
+        if joined.added() && op.route() != policy::Route::Account {
             self.log.info(
                 Component::Engine,
                 format!("the local permission model adds a check to operation {id}"),
@@ -875,7 +847,6 @@ impl Core {
     /// call's record until its report.
     fn dispatch(&mut self, id: &str) {
         let key = crate::fresh::secret();
-        let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -889,13 +860,7 @@ impl Core {
         };
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
-        // A browser step's result may list the open pages or say the server cannot reach the
-        // browser yet.
-        let wanted = if matches!(rule, Some(ToolRule::Browser { .. })) {
-            max
-        } else {
-            0
-        };
+        let wanted = (self.launched.as_ref()).map_or(0, |launched| launched.wanted_bytes(rule));
         let allow = CheckReply::Allow {
             operation: key.clone(),
             result: wanted,
@@ -1027,108 +992,6 @@ impl Core {
                 .limits
                 .permission_preview_bytes,
         )
-    }
-
-    pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
-        let max = self.config.settings.engine().approvals.limits.max_pending;
-        let conn = self.conn().cloned();
-        let key = request.key.clone();
-        let log = self.log.clone();
-        let answer = |reply| answer_native(conn.as_deref(), &log, &key, reply);
-        let Some(turn) = self.turn.as_ref() else {
-            return answer(PermissionReply::Cancelled);
-        };
-        let live = turn.streaming_session() == Some(request.session_id.as_str())
-            && !turn.cancelling
-            && self.closing.is_none();
-        if !live {
-            return answer(PermissionReply::Cancelled);
-        }
-        if let Some(option) = allow_once(&request)
-            && self.question_uses_an_allow(&request)
-        {
-            return answer(PermissionReply::Selected(option));
-        }
-        let Some(turn) = self.turn.as_ref() else {
-            return;
-        };
-        if turn.approvals.questions.len() >= max {
-            answer(PermissionReply::Cancelled);
-            self.overflow();
-            return;
-        }
-        let deadline = self.clock.now() + self.approval_timeout();
-        let asked = self.asked(turn, self.clock.ms_at(deadline));
-        let approvable = allow_once(&request).is_some();
-        let view = native_view(asked, turn.runtime, &request, approvable);
-        if let Some(turn) = &mut self.turn {
-            turn.approvals.questions.push(Question {
-                view,
-                deadline,
-                asks: Asks::Native {
-                    allow: allow_once(&request),
-                    refusal: refusal(&request),
-                    key: request.key,
-                },
-            });
-        }
-    }
-
-    /// Whether this runtime question is about a call EVY allowed exactly in this session and
-    /// turn, still running, that no question used yet: its allow then answers it, once. Every call
-    /// still running counts, questioned or not, so the question binds only when it can name no
-    /// other: a command must be the only command running and read exactly as the model wrote it; an
-    /// edit must be the only running call with the checked tool, arguments and path that replaces
-    /// the text EVY read. Anything else is the owner's question.
-    fn question_uses_an_allow(&mut self, request: &PermissionRequest) -> bool {
-        let words = &TOOL_FACTS.native_questions;
-        let Some(raw) = request.raw_input.as_ref() else {
-            return false;
-        };
-        let command = raw.get(&words.command).and_then(serde_json::Value::as_str);
-        let edit = (raw.get(&words.tool).and_then(serde_json::Value::as_str))
-            .zip(raw.get(&words.arguments));
-        let running = self
-            .turn_calls()
-            .map(|(_, state, line, detail)| (state, line, detail))
-            .filter(|(state, ..)| **state != CallState::Ended);
-        let mut candidates: Vec<(&mut CallState, Option<&str>, &Detail)> =
-            match (command, edit, request.diffs.as_slice()) {
-                (Some(command), _, _) => {
-                    let commands: Vec<_> = running.filter(|(_, line, _)| line.is_some()).collect();
-                    if !matches!(commands.as_slice(), [(_, Some(only), _)] if *only == command) {
-                        return false;
-                    }
-                    commands
-                }
-                (None, Some((tool, arguments)), [diff]) => running
-                    .filter(|(.., call)| edit_asked_about(call, tool, arguments, diff))
-                    .collect(),
-                _ => return false,
-            };
-        let [(state, ..)] = candidates.as_mut_slice() else {
-            return false;
-        };
-        if **state != CallState::Running {
-            return false;
-        }
-        **state = CallState::Questioned;
-        true
-    }
-
-    pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let approvals = &mut turn.approvals;
-        if let Some(index) = approvals
-            .questions
-            .iter()
-            .position(|q| matches!(&q.asks, Asks::Native { key: k, .. } if k == key))
-        {
-            approvals.questions.remove(index);
-            approvals.interrupted = true;
-        }
     }
 
     pub(super) fn resolve_permission(&mut self, key: &ApprovalKey, decision: OwnerDecision) {

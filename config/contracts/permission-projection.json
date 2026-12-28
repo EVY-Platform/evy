@@ -6,6 +6,8 @@
     "A web page's resource is never projected: its nature comes from the subject the local model named, which stays out of the classifier inputs. So a banking page, a password page and a public page give the same vector.",
     "A shell command is described by the resource it touches, like the same read or effect through a file tool.",
     "Lookups try the route's '<key>@<resource_kind>', then the route's '<key>', then the shared entry.",
+    "An app on this computer keeps the owner's documents itself: a step on one is described like the same step on a file of the owner's.",
+    "A step in the owner's Google account is described like one through any other connector.",
     "Route 'api' is only the facts of a tool no rule names, so nothing about it is established.",
     "Evidence is verified when the resource, the effect and the destination are all established and the host itself established what the resource is (never for a page); unknown when none of them is; partial otherwise."
   ],
@@ -126,6 +128,15 @@
       "resource": {"natures": {"location": "folder", "document": "file"}}
     },
     "connector": {
+      "route": "connector",
+      "resource": {"natures": {"location": "folder", "document": "record"}},
+      "visibility": {"private": "signed_in"}
+    },
+    "app": {
+      "route": "file",
+      "resource": {"natures": {"location": "file", "document": "file"}}
+    },
+    "account": {
       "route": "connector",
       "resource": {"natures": {"location": "folder", "document": "record"}},
       "visibility": {"private": "signed_in"}

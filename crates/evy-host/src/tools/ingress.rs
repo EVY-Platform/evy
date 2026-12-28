@@ -1,17 +1,22 @@
-//! What both routes share as a request comes in: the active turn's stamp, the check of a
-//! credential, and the bounded read of a body.
+//! What the routes share as a request comes in: the active turn's stamp, the check of a credential,
+//! the bounded read of a body, and the error of JSON-RPC.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
-use evy_contracts::{MCP, PREFLIGHT};
+use axum::response::{IntoResponse as _, Response};
+use evy_contracts::{MCP, PREFLIGHT, RPC};
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use crate::config::Component;
 use crate::fresh::secret;
+use crate::log::LogSink;
 
 /// What the engine had published when a request's token was checked, before its body was read.
 ///
@@ -28,23 +33,25 @@ pub(crate) struct Stamp {
     pub open: u64,
 }
 
-/// What both routes stamp a request with when it arrives, as the engine published it.
+/// What every route stamps a request with when it arrives, as the engine published it.
 pub(super) type IngressSlot = Arc<Mutex<Ingress>>;
 
 pub(super) struct Ingress {
     /// Reads the engine's clock.
     pub now: Box<dyn Fn() -> Instant + Send>,
-    /// The credentials of the launch that runs now. `None`: neither route opens.
+    /// The credentials of the launch that runs now. `None`: no route opens.
     pub tokens: Option<Tokens>,
     pub stamp: Stamp,
+    /// The address of the Google account that the launch has.
+    pub account: Option<String>,
     /// The launch of an agent that is tried beside the one that runs, with its credentials.
     pub trial: Option<(u64, Tokens)>,
-    /// The reasons the permission route logged a refusal for since that launch started.
-    pub refused: HashSet<&'static str>,
+    /// What [`warn_once`] logged since that launch started.
+    pub logged: HashSet<String>,
 }
 
-/// What one launch presents, each on its own route. The model can use the token of the MCP route, so
-/// that one opens nothing else.
+/// What one launch presents, each on its own routes. The model can use the token of the MCP routes, EVY's
+/// own and Google's, so that one opens nothing else.
 pub(super) struct Tokens {
     pub hook: String,
     pub tools: String,
@@ -65,9 +72,18 @@ impl Default for Ingress {
             now: Box::new(Instant::now),
             tokens: None,
             stamp: Stamp::default(),
+            account: None,
             trial: None,
-            refused: HashSet::new(),
+            logged: HashSet::new(),
         }
+    }
+}
+
+/// Logs `line` the first time in each launch: an agent repeats a call that was refused.
+pub(super) fn warn_once(ingress: &IngressSlot, log: &LogSink, line: String) {
+    let shown = format!("{line} (logged once per launch)");
+    if ingress.lock().expect("ingress lock").logged.insert(line) {
+        log.warn(Component::Engine, shown);
     }
 }
 
@@ -123,7 +139,7 @@ fn caller(
     )
 }
 
-/// Only native clients can call either route: a request from a browser page is refused before
+/// Only native clients can call a route: a request from a browser page is refused before
 /// its credential is looked at.
 fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
     if headers.contains_key(header::ORIGIN) {
@@ -142,7 +158,7 @@ fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
         .strip_prefix(' ')
 }
 
-fn same_secret(candidate: &str, expected: &str) -> bool {
+pub(super) fn same_secret(candidate: &str, expected: &str) -> bool {
     candidate.len() == expected.len()
         && candidate
             .bytes()
@@ -168,4 +184,10 @@ pub(super) async fn read_body(
             why: "slow_body",
         }),
     }
+}
+
+/// The answer to the request `id` that says why it was not done.
+pub(super) fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
+    Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
+        .into_response()
 }

@@ -10,6 +10,7 @@ mod data_dir;
 pub(crate) mod defaults;
 pub mod endpoints;
 pub mod environment;
+pub(crate) mod google;
 pub mod limits;
 pub mod operational;
 pub mod parts;
@@ -134,6 +135,7 @@ pub struct Settings {
     host: HostSettings,
     model: ModelSettings,
     programs: ProgramSettings,
+    google_client: Option<PathBuf>,
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
@@ -459,6 +461,7 @@ impl Settings {
             host,
             model,
             programs: ProgramSettings::resolve(env)?,
+            google_client: env.path(EnvTarget::GoogleClient)?,
             tools,
             timing: operational.timing,
             views,
@@ -493,6 +496,11 @@ impl Settings {
     pub(crate) fn with_model(mut self, model: ModelSettings) -> Settings {
         self.model = model;
         self
+    }
+
+    /// The file of a Google client to use instead of EVY's own.
+    pub(crate) fn google_client(&self) -> Option<&Path> {
+        self.google_client.as_deref()
     }
 
     pub(crate) fn programs(&self) -> &ProgramSettings {
@@ -587,6 +595,7 @@ impl Settings {
             | EnvTarget::PiBinary
             | EnvTarget::PiAcpBinary
             | EnvTarget::HermesBinary
+            | EnvTarget::GoogleClient
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }

@@ -25,8 +25,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::ingress::{IngressSlot, Refused, Stamp, hook_caller, read_body};
-use crate::config::{Component, ToolSettings};
+use super::ingress::{IngressSlot, Refused, Stamp, hook_caller, read_body, warn_once};
+use crate::config::ToolSettings;
 use crate::log::LogSink;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
@@ -280,16 +280,9 @@ impl PermissionState {
     }
 
     fn log_refusal(&self, status: StatusCode, why: &'static str) {
-        let first = (self.ingress.lock().expect("ingress lock").refused).insert(why);
-        if first {
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "the permission route refused a hook's call: {} {why} (logged once per launch)",
-                    status.as_u16()
-                ),
-            );
-        }
+        let status = status.as_u16();
+        let line = format!("the permission route refused a hook's call: {status} {why}");
+        warn_once(&self.ingress, &self.log, line);
     }
 
     /// Hand one call to the engine, once the queue has room, and wait for its answer, all

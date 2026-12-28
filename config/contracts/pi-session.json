@@ -19,7 +19,7 @@
     "extension": "jsonl",
     "models": "models.json",
     "settings": "settings.json",
-    "mcp": "mcp.json",
+    "mcp": "mcp-adapter.json",
     "system_prompt": "SYSTEM.md"
   }
 }

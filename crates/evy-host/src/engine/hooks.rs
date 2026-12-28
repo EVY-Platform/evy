@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use agent_client_protocol_schema::v1::ToolCallStatus;
+use evy_contracts::os::Os;
 use evy_contracts::record::ToolActivity;
 use evy_contracts::runtime_names::{ResultEnvelope, RuntimeKind};
 use evy_contracts::{Denial, Outcome, fill, wire_name};
@@ -21,13 +22,14 @@ use tokio::sync::oneshot;
 
 use super::audit::Code;
 use super::facts;
-use super::facts::contract::ToolRule;
-use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening, has_ended};
+use super::facts::contract::{ToolRule, google_tools};
+use super::launched::{Call, CallState, Launched, OpenPages, Opening, TurnCall, has_ended};
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::channel;
 use crate::config::Component;
 use crate::runtime::browser::Hint;
+use crate::runtime::native_tools;
 use crate::tools::ingress::Stamp;
 use crate::tools::permissions::{AttachReply, ReportReply, ReportRequest};
 
@@ -56,12 +58,17 @@ impl Core {
         };
         let number = self.next_op();
         let groups = self.config.settings.native_tools(kind);
+        // A system EVY does not know has no Notes app either.
+        let notes = Os::current().map(native_tools::notes_tools);
+        let account = (self.accounts.given.clone())
+            .map(|address| facts::listed::Account::new(address, limits.max_listed));
         self.launched = Some(Launched {
             number,
             stream: adapter.stream(),
             paths: Arc::new(paths),
-            enabled: crate::runtime::native_tools::tools(kind, groups)
-                .into_iter()
+            enabled: (native_tools::tools(kind, groups).into_iter())
+                .chain(notes.into_iter().flatten())
+                .chain(account.iter().flat_map(|_| google_tools().cloned()))
                 .collect(),
             sessions: Vec::new(),
             opening: None,
@@ -71,8 +78,9 @@ impl Core {
             browser: None,
             lacked_server: false,
             model: None,
+            account,
         });
-        self.tool_server.issue_launch(number)
+        (self.tool_server).issue_launch(number, self.accounts.given.clone())
     }
 
     /// What the launch's file tools resolve paths against.
@@ -100,6 +108,11 @@ impl Core {
                 key: call.key.clone(),
             };
         }
+        if let Some(allowed) = &call.allowed
+            && let Some(detail) = &allowed.detail
+        {
+            launched.may_change(allowed.rule, &detail.arguments);
+        }
         if launched.calls.len() >= launched.limits.max_unreported_calls {
             launched.calls.remove(0);
         }
@@ -119,11 +132,8 @@ impl Core {
         }
     }
 
-    /// The calls the live turn allowed in its session: tool call id, state, the command line of a
-    /// command, and detail.
-    pub(super) fn turn_calls(
-        &mut self,
-    ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
+    /// The calls the live turn allowed in its session.
+    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = TurnCall<'_>> {
         let live = (self.turn.as_ref())
             .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
         (self
@@ -137,10 +147,12 @@ impl Core {
         })
         .filter_map(|call| {
             let allowed = call.allowed.as_mut()?;
-            let detail = allowed.detail.as_ref()?;
-            let command = facts::command(allowed.rule, &detail.arguments);
-            let id = call.tool_call_id.as_str();
-            Some((id, &mut allowed.state, command, detail))
+            Some(TurnCall {
+                id: &call.tool_call_id,
+                rule: allowed.rule,
+                state: &mut allowed.state,
+                detail: allowed.detail.as_ref()?,
+            })
         })
     }
 
@@ -236,6 +248,12 @@ impl Core {
             return;
         }
         self.save_staged(&allowed.staged);
+        if completed
+            && let (Some(launched), Some(detail)) = (self.launched.as_mut(), &allowed.detail)
+        {
+            let whole = request.result.as_deref().filter(|_| !request.truncated);
+            launched.learn(allowed.rule, &detail.arguments, whole);
+        }
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
             let max = self.config.settings.tools().limits.max_result_bytes;
             let result = request.result.as_deref().filter(|r| r.len() <= max);
@@ -287,8 +305,8 @@ impl Core {
     pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
         let end = status(&activity);
         if has_ended(end) {
-            for (_, state, ..) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
-                *state = CallState::Ended;
+            for call in self.turn_calls().filter(|call| call.id == activity.id) {
+                *call.state = CallState::Ended;
             }
         }
         let ran = self.launched.as_ref().map(|launched| launched.stream.ran);

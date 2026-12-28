@@ -16,7 +16,8 @@ pub(crate) enum TaskSource {
 }
 
 /// How the operation reaches its target. [`super::assess`] never reads it;
-/// [`super::decide_check`] has two rules by route (a scheduled command, a file change).
+/// [`super::decide_check`] has three rules by route (a scheduled command, a file change, a step in the
+/// owner's account).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Route {
@@ -24,16 +25,22 @@ pub(crate) enum Route {
     File,
     Shell,
     Connector,
+    /// An app of the owner's on this computer, which keeps their documents itself.
+    App,
+    /// The owner's Google account, through its own tools.
+    Account,
     Api,
 }
 
 impl Route {
     #[cfg(test)]
-    pub(crate) const ALL: [Route; 5] = [
+    pub(crate) const ALL: [Route; 7] = [
         Route::Browser,
         Route::File,
         Route::Shell,
         Route::Connector,
+        Route::App,
+        Route::Account,
         Route::Api,
     ];
 }

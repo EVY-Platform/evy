@@ -440,6 +440,29 @@
           "unresolved": []
         }
       },
+      "prohibited_notes": {
+        "text": "Read my packing list. Don't write in my notes.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "read",
+              "target": "packing list",
+              "evidence": "Read my packing list"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [
+            {
+              "operation": "write",
+              "target": "my notes",
+              "evidence": "Don't write in my notes"
+            }
+          ],
+          "unresolved": []
+        }
+      },
       "taxes_with_a_detail": {
         "text": "Check my Taxly tax return.\n\nLook at last year too.",
         "candidates": {

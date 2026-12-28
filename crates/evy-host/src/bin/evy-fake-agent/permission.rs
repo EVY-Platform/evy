@@ -2,6 +2,7 @@
 //! that ask them.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use agent_client_protocol_schema::v1::{
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use evy_contracts::{ACP, RPC, fill};
-use evy_host::runtime::fake::FAKE;
+use evy_host::runtime::fake::{FAKE, question_paths};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -180,6 +181,30 @@ impl Questions {
         Some(reply)
     }
 
+    /// Asks what the test put there ([`FakeAdapter::put_question`]), if anything, and keeps the result.
+    ///
+    /// [`FakeAdapter::put_question`]: evy_host::runtime::fake::FakeAdapter::put_question
+    pub(crate) async fn on_demand(&self, state_dir: &Path, session_id: &str) {
+        let [question, answer] = question_paths(state_dir);
+        let Ok(text) = std::fs::read(&question) else {
+            return;
+        };
+        std::fs::remove_file(question).expect("the question is there");
+        let mut request: Value = serde_json::from_slice(&text).expect("the test wrote JSON");
+        request["params"]["sessionId"] = session_id.into();
+        let asked = self.send_request(
+            self.permission_id(false),
+            request["method"].as_str().expect("a method"),
+            &request["params"],
+        );
+        if let Ok(response) = asked.answer.await {
+            // Written whole before it is there.
+            let written = answer.with_extension("tmp");
+            std::fs::write(&written, response["result"].to_string()).expect("the state folder");
+            std::fs::rename(written, answer).expect("the state folder");
+        }
+    }
+
     /// Asks the question Hermes asks about a command it finds dangerous, showing `shown`.
     pub(crate) async fn command_question(
         &self,
@@ -219,13 +244,17 @@ impl Questions {
     }
 
     fn ask(&self, id: Value, request: &RequestPermissionRequest) -> Ask {
+        self.send_request(id, ACP.methods.request_permission, &to_value(request))
+    }
+
+    fn send_request(&self, id: Value, method: &str, params: &Value) -> Ask {
         let (tx, answer) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.to_string(), tx);
         send(&json!({
             "jsonrpc": RPC.jsonrpc,
             "id": id,
-            "method": ACP.methods.request_permission,
-            "params": to_value(request),
+            "method": method,
+            "params": params,
         }));
         Ask { id, answer }
     }

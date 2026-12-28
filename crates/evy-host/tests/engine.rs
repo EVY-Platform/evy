@@ -64,6 +64,8 @@ use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_
 use support::integrity;
 use support::live::APPROVAL_TEXT;
 
+#[path = "engine/accounts.rs"]
+mod accounts;
 #[path = "engine/agents.rs"]
 mod agents;
 #[path = "engine/approval_decisions.rs"]
@@ -666,11 +668,8 @@ impl Host {
     }
 
     fn send(&self, cmd: Command) {
-        self.commands
-            .as_ref()
-            .expect("engine stopped")
-            .send(cmd)
-            .expect("engine gone");
+        let commands = self.commands.as_ref().expect("engine stopped");
+        commands.send(cmd).expect("engine gone");
     }
 
     async fn pull(&mut self) {

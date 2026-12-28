@@ -17,6 +17,8 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
 use evy_contracts::load;
+use evy_contracts::notes::{NOTES, NOTES_JSON};
+use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 
@@ -31,6 +33,10 @@ const PI_LAUNCHER: &str = include_str!("../../../../runtimes/pi/start-pi.sh");
 const PI_NODE: &str = include_str!("../../../../runtimes/pi/node-for-pi.sh");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
 const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
+const PI_NOTES: &str = include_str!("../../../../runtimes/pi/evy-notes.ts");
+const HERMES_NOTES: &str = include_str!("../../../../runtimes/hermes/evy/notes.py");
+/// What both run for a step in the Notes app.
+const NOTES_SCRIPT: &str = include_str!("../../../../runtimes/notes/notes.js");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
 
 #[derive(Debug, Deserialize)]
@@ -85,7 +91,7 @@ pub(crate) struct CommandRules {
     /// The variables of the owner's home folder and search path.
     home: String,
     pub path: String,
-    /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
+    /// Prefixes of the variables of Pi and its MCP client, which a command does not see. The owner's variables of
     /// that name never reach Pi (the allow-list of `config/runtimes/environment.json`).
     pub pi_prefixes: Vec<String>,
     pi_setting: String,
@@ -112,6 +118,7 @@ struct MarkRules {
 struct HookFiles {
     pi: PiHookFile,
     hermes: HermesPlugin,
+    notes: NotesFiles,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +126,17 @@ struct HookFiles {
 struct PiHookFile {
     /// The extension's file name in `<data>/hooks/`.
     file: String,
+    /// The one with the tools of the Notes app, beside it.
+    notes: String,
+}
+
+/// What the tools of the Notes app read, beside each runtime's own part of them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotesFiles {
+    /// `config/contracts/notes.json`.
+    contract: String,
+    script: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,6 +149,8 @@ struct HermesPlugin {
     /// The manifest and the module Hermes loads from the plugin's folder.
     manifest: String,
     module: String,
+    /// The module with the tools of the Notes app, which the first one loads on a Mac.
+    notes: String,
     /// The longest `plugins.hook_callback_timeout` Hermes accepts, in seconds.
     max_hook_timeout_s: u64,
 }
@@ -245,12 +265,30 @@ pub(crate) fn builtin_tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<Stri
     tools(kind, &builtin_groups(groups))
 }
 
-/// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own).
-pub(crate) fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
-    groups
-        .iter()
-        .filter_map(|group| CATALOG.hermes_toolsets.get(group).cloned())
+/// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own), and that
+/// of the Notes app where `os` has one. Hermes hides the tools of a toolset its profile does not name.
+pub(crate) fn hermes_toolsets(groups: &[ToolGroup], os: Os) -> Vec<String> {
+    (groups.iter())
+        .filter_map(|group| CATALOG.hermes_toolsets.get(group))
+        .chain((os == NOTES.os).then_some(&NOTES.hermes_toolset))
+        .cloned()
         .collect()
+}
+
+/// The tools of the Notes app, which both runtimes name the same. None where `os` has no such app.
+/// They are in no group: macOS asks me whether EVY may use them.
+pub(crate) fn notes_tools(os: Os) -> impl Iterator<Item = String> {
+    (NOTES.tools.keys().filter(move |_| os == NOTES.os)).cloned()
+}
+
+/// The files the tools of the Notes app need beside `module`, with `source` in it.
+fn notes_files(module: &'static str, source: &'static str) -> [(&'static str, &'static str); 3] {
+    let files = &CATALOG.hooks.notes;
+    [
+        (module, source),
+        (&files.contract, NOTES_JSON),
+        (&files.script, NOTES_SCRIPT),
+    ]
 }
 
 pub(crate) fn hermes() -> &'static HermesRules {
@@ -276,6 +314,29 @@ pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Writes EVY's Pi extension with the tools of the Notes app beside the hook and returns its path, for
+/// `extensions` too: Pi shows the model every tool of an extension it loads. `None` where `os` has no
+/// such app.
+pub(crate) fn write_pi_notes(layout: &DataLayout, os: Os) -> Result<Option<PathBuf>> {
+    if os != NOTES.os {
+        return Ok(None);
+    }
+    let dir = layout.hooks_dir();
+    crate::config::create_private_dir(&dir)?;
+    let extension = &CATALOG.hooks.pi.notes;
+    write_files(&dir, &notes_files(extension, PI_NOTES))?;
+    Ok(Some(dir.join(extension)))
+}
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<()> {
+    for (name, source) in files {
+        let path = dir.join(name);
+        write_atomic_private(&path, source.as_bytes())
+            .with_context(|| format!("writing EVY's {name} to {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`, and to `node` what Pi's own
 /// launcher then runs as Node.js.
 pub(crate) fn write_pi_launcher(path: &Path, node: &Path) -> Result<()> {
@@ -285,19 +346,19 @@ pub(crate) fn write_pi_launcher(path: &Path, node: &Path) -> Result<()> {
 }
 
 /// Writes EVY's Hermes plugin into the plugin folder of the profile at `profile`, where Hermes
-/// loads it from once `plugins.enabled` names it.
-pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
+/// loads it from once `plugins.enabled` names it. On a Mac it has the tools of the Notes app too.
+pub(crate) fn write_hermes_plugin(profile: &Path, os: Os) -> Result<PathBuf> {
     let plugin = &CATALOG.hooks.hermes;
     let dir = profile.join(&plugin.plugins_dir).join(&plugin.plugin);
     crate::config::create_private_dir(&dir)?;
-    for (name, source) in [
-        (&plugin.manifest, HERMES_MANIFEST),
-        (&plugin.module, HERMES_MODULE),
-    ] {
-        let path = dir.join(name);
-        write_atomic_private(&path, source.as_bytes())
-            .with_context(|| format!("writing EVY's Hermes hook to {}", path.display()))?;
+    if os == NOTES.os {
+        write_files(&dir, &notes_files(&plugin.notes, HERMES_NOTES))?;
     }
+    let hook = [
+        (&*plugin.manifest, HERMES_MANIFEST),
+        (&*plugin.module, HERMES_MODULE),
+    ];
+    write_files(&dir, &hook)?;
     Ok(dir)
 }
 
@@ -410,17 +471,49 @@ mod tests {
         }
 
         let profile = layout.hermes_data().join("profile");
-        let plugin = write_hermes_plugin(&profile).unwrap();
+        let plugin = write_hermes_plugin(&profile, Os::Linux).unwrap();
         assert!(plugin.ends_with(hermes_plugin()));
         let hooks = &CATALOG.hooks.hermes;
         std::fs::remove_file(plugin.join(&hooks.module)).unwrap();
-        write_hermes_plugin(&profile).unwrap();
+        write_hermes_plugin(&profile, Os::Linux).unwrap();
         for (name, source) in [
             (&hooks.manifest, HERMES_MANIFEST),
             (&hooks.module, HERMES_MODULE),
         ] {
             assert_eq!(std::fs::read_to_string(plugin.join(name)).unwrap(), source);
         }
+    }
+
+    /// Everything both runtimes need for the tools of the Notes app, and on Linux nothing at all.
+    #[test]
+    fn the_tools_of_the_notes_app_are_written_on_a_mac_alone() {
+        let (_dir, layout) = layout();
+        let profile = layout.hermes_data().join("profile");
+        let (pi, hermes) = (&CATALOG.hooks.pi.notes, &CATALOG.hooks.hermes.notes);
+
+        assert_eq!(write_pi_notes(&layout, Os::Linux).unwrap(), None);
+        let plugin = write_hermes_plugin(&profile, Os::Linux).unwrap();
+        assert!(!layout.hooks_dir().join(pi).exists());
+        assert!(!plugin.join(hermes).exists());
+        assert_eq!(notes_tools(Os::Linux).count(), 0);
+        assert_eq!(
+            hermes_toolsets(&[ToolGroup::Files], Os::Linux),
+            [CATALOG.hermes_toolsets[&ToolGroup::Files].clone()]
+        );
+
+        let extension = write_pi_notes(&layout, Os::Macos).unwrap().unwrap();
+        assert_eq!(extension, layout.hooks_dir().join(pi));
+        write_hermes_plugin(&profile, Os::Macos).unwrap();
+        for (dir, module, source) in [
+            (layout.hooks_dir(), pi, PI_NOTES),
+            (plugin, hermes, HERMES_NOTES),
+        ] {
+            for (name, source) in notes_files(module, source) {
+                assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), source);
+            }
+        }
+        assert!(notes_tools(Os::Macos).eq(NOTES.tools.keys().cloned()));
+        assert!(hermes_toolsets(&[], Os::Macos).contains(&NOTES.hermes_toolset));
     }
 
     /// The names the host writes the hooks under are the sources' own: Hermes loads a plugin's
@@ -437,8 +530,18 @@ mod tests {
         for (name, source) in [
             (&hooks.hermes.manifest, HERMES_MANIFEST),
             (&hooks.hermes.module, HERMES_MODULE),
+            (&hooks.hermes.notes, HERMES_NOTES),
         ] {
             assert_eq!(std::fs::read_to_string(plugin.join(name)).unwrap(), source);
+        }
+        // The extension and the module read the other two by these names.
+        let contracts = repo.join("../config/contracts");
+        for (path, source) in [
+            (repo.join("pi").join(&hooks.pi.notes), PI_NOTES),
+            (repo.join("notes").join(&hooks.notes.script), NOTES_SCRIPT),
+            (contracts.join(&hooks.notes.contract), NOTES_JSON),
+        ] {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), source);
         }
     }
 
@@ -454,7 +557,7 @@ mod tests {
                 tools(kind, &[ToolGroup::Files])
             );
         }
-        assert!(hermes_toolsets(&[ToolGroup::Browser]).is_empty());
+        assert!(hermes_toolsets(&[ToolGroup::Browser], Os::Linux).is_empty());
     }
 
     #[test]

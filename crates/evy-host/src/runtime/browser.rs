@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env::consts::ARCH;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -633,6 +634,10 @@ impl BrowserTools {
 pub(crate) struct LaunchGroups {
     pub groups: Vec<ToolGroup>,
     pub browser: BrowserTools,
+    /// It has Google's servers: an account is connected.
+    pub google: bool,
+    /// Which decides whether there is a Notes app.
+    pub os: Os,
 }
 
 /// Finds what each launch of one runtime turns on: its groups, and the browser they drive.
@@ -645,6 +650,8 @@ pub(crate) struct NativeLaunch {
     prepared: Mutex<Option<Prepared>>,
     /// The last install of the server.
     install: Mutex<Option<ServerInstall>>,
+    /// The next launch has Google's servers.
+    google: AtomicBool,
 }
 
 /// The browser that was found, unless the server could not be had.
@@ -690,7 +697,12 @@ impl NativeLaunch {
             server: ToolPrograms::new(server_tool(), config, owner, holds),
             prepared: Mutex::new(None),
             install: Mutex::new(None),
+            google: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn use_google(&self, connected: bool) {
+        self.google.store(connected, Ordering::SeqCst);
     }
 
     /// The browser server and its Node.js, as they were last looked for.
@@ -770,6 +782,8 @@ impl NativeLaunch {
         Ok(LaunchGroups {
             groups: self.groups.clone(),
             browser: tools,
+            google: self.google.load(Ordering::SeqCst),
+            os: Os::current()?,
         })
     }
 

@@ -2,6 +2,7 @@ use super::fixture::{self, fixture_paths};
 use super::*;
 use crate::engine::policy::table::{AccessLabel, ActionLabel, Risk};
 use crate::engine::policy::{Operation, TurnContext, assess};
+use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/tool-facts.json`.
@@ -118,14 +119,15 @@ fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
     use evy_contracts::runtime_names::ToolGroup;
     let names = |names: Vec<String>| names.into_iter().collect::<BTreeSet<_>>();
     let group_of = |rule: &ToolRule| match rule {
-        ToolRule::File { .. } => ToolGroup::Files,
-        ToolRule::Shell { .. } => ToolGroup::Shell,
-        ToolRule::Browser { .. } => ToolGroup::Browser,
+        ToolRule::File { .. } => Some(ToolGroup::Files),
+        ToolRule::Shell { .. } => Some(ToolGroup::Shell),
+        ToolRule::Browser { .. } => Some(ToolGroup::Browser),
+        ToolRule::Notes { .. } | ToolRule::Account(_) => None,
     };
     for runtime in RuntimeKind::ALL {
         for group in [ToolGroup::Files, ToolGroup::Shell] {
             let named = (TOOL_FACTS.tools[&runtime].iter())
-                .filter(|(_, rule)| group_of(rule) == group)
+                .filter(|(_, rule)| group_of(rule) == Some(group))
                 .map(|(tool, _)| tool.clone());
             assert_eq!(
                 names(tools(runtime, &[group])),
@@ -190,6 +192,24 @@ fn tool_facts_each_call_assesses_as_expected() {
     }
 }
 
+/// The question whether to repeat a change of my notes names its text, never the id of a note.
+#[test]
+fn tool_facts_a_change_of_a_note_is_asked_about_in_its_own_words() {
+    for (name, words) in [
+        ("a new note", "notes_create Taxes"),
+        ("adding to a note", "notes_append Pay by Friday"),
+        ("reading a note", "notes_read"),
+    ] {
+        let case = FX.cases.iter().find(|case| case.name == name).unwrap();
+        let tool = case.request["tool"].as_str().unwrap();
+        let shown = derived(case).shown;
+        assert_eq!(
+            crate::engine::recover_state::step_words(tool, &shown),
+            words
+        );
+    }
+}
+
 /// What a call of the browser's `tool` derives.
 fn browser_step(
     paths: &PathContext,
@@ -202,7 +222,13 @@ fn browser_step(
         shown: String::new(),
     };
     let rule = TOOL_FACTS.rule(paths.runtime, tool);
-    derive(paths, rule, arguments, &no_file, pages, subjects)
+    let known = Known {
+        observed: &no_file,
+        pages,
+        subjects,
+        account: None,
+    };
+    derive(paths, rule, arguments, &known)
 }
 
 fn known(pages: &Pages) -> BTreeMap<String, String> {
@@ -272,7 +298,7 @@ fn tool_facts_a_listing_is_believed_only_when_whole() {
 /// Pi's hook puts a server's structured content in this field, and its own suite holds it to that.
 #[test]
 fn tool_facts_a_listing_is_read_from_the_contracts_field() {
-    let field = evy_contracts::PREFLIGHT.report.structured_content.as_str();
+    let field = PREFLIGHT.report.structured_content.as_str();
     let listing = serde_json::json!({ field: { "pages": [] } });
     assert_eq!(listed(&listing), Pages::default());
 }

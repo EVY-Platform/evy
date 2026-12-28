@@ -6,10 +6,19 @@
 
 use std::time::Duration;
 
+use evy_contracts::schedule::time_zone;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::fresh;
+
+/// The time zone this computer is set to.
+pub(super) fn host_time_zone() -> Option<TimeZone> {
+    time_zone(&iana_time_zone::get_timezone().ok()?)
+}
 
 #[derive(Clone, Debug)]
 pub struct Clock {
@@ -49,6 +58,12 @@ impl Clock {
     pub(super) fn now_ms(&self) -> i64 {
         let ahead = i64::try_from(self.ahead().as_millis()).unwrap_or(i64::MAX);
         fresh::now_ms().saturating_add(ahead)
+    }
+
+    /// The day it is where this computer is. `None` when it does not say where.
+    pub(super) fn today(&self) -> Option<Date> {
+        let now = Timestamp::from_millisecond(self.now_ms()).ok()?;
+        Some(host_time_zone()?.to_datetime(now).date())
     }
 
     /// Unix time in milliseconds at `deadline`: now's once it has passed.

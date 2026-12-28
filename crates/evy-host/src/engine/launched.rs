@@ -49,6 +49,8 @@ pub(super) struct Launched {
     pub lacked_server: bool,
     /// The model its agent runs; `None` until the launch is up.
     pub model: Option<String>,
+    /// My Google account, when its agent has one.
+    pub account: Option<facts::listed::Account>,
 }
 
 impl Launched {
@@ -135,6 +137,40 @@ impl Launched {
         }
     }
 
+    /// A call with `rule` and `arguments` was allowed.
+    pub(super) fn may_change(&mut self, rule: Option<&ToolRule>, arguments: &Value) {
+        if let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) {
+            facts::accounts::allowed(tool, account, arguments);
+        }
+    }
+
+    /// What the report of a completed call with `rule` and `arguments` says of my Google account.
+    /// `result` is the whole answer, as the hook wrapped it, when it came whole.
+    pub(super) fn learn(
+        &mut self,
+        rule: Option<&ToolRule>,
+        arguments: &Value,
+        result: Option<&str>,
+    ) {
+        if let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) {
+            let max = self.limits.max_listing_bytes;
+            let result = result.filter(|result| result.len() <= max);
+            let envelope = self.stream.result_envelope.as_ref();
+            facts::accounts::completed(tool, account, arguments, result, envelope);
+        }
+    }
+
+    /// How many bytes of the result of a call with `rule` EVY reads. A browser step's may list the open
+    /// pages or say that the server cannot reach the browser yet; an answer of Google's may say what its
+    /// ids stand for.
+    pub(super) fn wanted_bytes(&self, rule: Option<&ToolRule>) -> usize {
+        match rule {
+            Some(ToolRule::Browser { .. }) => self.limits.max_result_bytes,
+            Some(ToolRule::Account(tool)) if tool.lists.is_some() => self.limits.max_listing_bytes,
+            _ => 0,
+        }
+    }
+
     /// The pages `session`'s browser has open, from the report of the listing `key`: believed
     /// only from the session's latest listing. A listing that is missing, cut or not a whole
     /// list leaves no page known.
@@ -207,9 +243,28 @@ pub(super) struct Detail {
     pub target: Option<facts::Target>,
 }
 
+/// A call that the live turn allowed.
+pub(super) struct TurnCall<'a> {
+    pub id: &'a str,
+    pub rule: Option<&'static ToolRule>,
+    pub state: &'a mut CallState,
+    pub detail: &'a Detail,
+}
+
+impl<'a> TurnCall<'a> {
+    /// The command line, when it is a command.
+    pub(super) fn command(&self) -> Option<&'a str> {
+        facts::command(self.rule, &self.detail.arguments)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CallState {
     Running,
+    /// A Google server's question about it is under way: EVY agreed to answer.
+    Opened,
+    /// EVY chose to allow it once, and has not sent that yet.
+    Chosen,
     /// A runtime question used its allow.
     Questioned,
     /// The stream showed it end.

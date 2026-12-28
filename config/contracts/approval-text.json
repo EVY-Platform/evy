@@ -44,6 +44,11 @@
       "explanation": "Nothing changes until I approve. Approving covers this one action.",
       "approve": "Allow",
       "remembers": "Actions involving {subject}"
+    },
+    "account": {
+      "question": "Can EVY {step}?",
+      "explanation": "Nothing changes until I approve. Approving covers this one action, exactly as shown.",
+      "approve": "Allow"
     }
   },
   "native": {
@@ -72,7 +77,8 @@
       "approve": "Allow",
       "category": "unknown"
     },
-    "explanation": "EVY stopped before this step. Approving covers this step once."
+    "explanation": "EVY stopped before this step. Approving covers this step once.",
+    "google": "Google asks this before it goes on. EVY knows no answer that allows it only this once, so it cannot be approved here."
   },
   "choices": {
     "remember": "Allow and remember",
@@ -87,6 +93,101 @@
     "folder": "Folder",
     "file": "File",
     "step": "Step"
+  },
+  "account_steps": {
+    "labels": {
+      "to": "To",
+      "cc": "Cc",
+      "bcc": "Bcc",
+      "email": "Email",
+      "answers": "Reply to",
+      "subject": "Subject",
+      "message": "Text",
+      "formatted": "Formatted text",
+      "add": "Add labels",
+      "remove": "Remove labels",
+      "calendar": "Calendar",
+      "event": "Event",
+      "series": "Repeats",
+      "title": "Title",
+      "start": "Start",
+      "end": "End",
+      "zone": "Time zone",
+      "repeats": "Repeat rule",
+      "location": "Place",
+      "description": "Description",
+      "meeting": "Meeting link",
+      "organizer": "Organiser",
+      "guests": "Guests",
+      "invited": "Invite",
+      "uninvited": "Take off the list",
+      "answer": "My answer",
+      "comment": "My comment",
+      "emailed": "Emailed about it"
+    },
+    "steps": {
+      "mcp__google_calendar__create_event": {
+        "alone": "add this event",
+        "reaching": "add this event and share it with {people}"
+      },
+      "mcp__google_calendar__delete_event": {
+        "alone": "delete this event",
+        "reaching": "delete this event, which {people} will see"
+      },
+      "mcp__google_calendar__list_events": {
+        "alone": "look at my calendar"
+      },
+      "mcp__google_calendar__respond_to_event": {
+        "alone": "answer this invitation",
+        "reaching": "answer this invitation from {people}"
+      },
+      "mcp__google_calendar__update_event": {
+        "alone": "change this event",
+        "reaching": "change this event, which {people} will see"
+      },
+      "mcp__google_mail__create_draft": {
+        "alone": "save this draft"
+      },
+      "mcp__google_mail__get_thread": {
+        "alone": "read this email"
+      },
+      "mcp__google_mail__search_threads": {
+        "alone": "search my email"
+      },
+      "mcp__google_mail__send_message": {
+        "alone": "send this email to me",
+        "reaching": "send this email to {people}"
+      },
+      "mcp__google_mail__trash_thread": {
+        "alone": "move this email to the bin"
+      },
+      "mcp__google_mail__update_message_labels": {
+        "alone": "change the labels of this email"
+      }
+    },
+    "values": {
+      "answer": {
+        "accepted": "Yes",
+        "declined": "No",
+        "tentative": "Maybe"
+      },
+      "series": {
+        "part": "Only this one of an event that repeats",
+        "whole": "Every one of an event that repeats"
+      },
+      "emailed": {
+        "NOTIFICATION_LEVEL_UNSPECIFIED": "Google decides",
+        "NONE": "Nobody",
+        "EXTERNAL_ONLY": "Only guests who don't use Google Calendar",
+        "ALL": "Every guest"
+      }
+    },
+    "empty": "(empty)"
+  },
+  "accounts": {
+    "not_connected": "EVY did not connect a Google account: {reason}.",
+    "not_removed": "EVY did not remove the Google account: {reason}.",
+    "still_at_google": "EVY forgot {account}, but could not tell Google. I can end EVY's access at myaccount.google.com/connections."
   },
   "details": "{runtime} asked to use {tool}.",
   "subjects": {

@@ -357,7 +357,8 @@ impl HermesAdapter {
             evys: profiles::hermes_env(tools),
         };
         self.settle(&self.profile_set(&rules.config, config, Some(env)), || {
-            native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
+            let profile = profile_dir(&self.layout.hermes_data());
+            native_tools::write_hermes_plugin(&profile, launch.os).map(drop)
         })
     }
 
@@ -697,6 +698,10 @@ impl RuntimeAdapter for HermesAdapter {
         let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
         let set = self.profile_set(&rules, evys, None);
         set.undoable(|| self.settle(&set, || Ok(())).map(drop))
+    }
+
+    fn use_google(&self, connected: bool) {
+        self.native.use_google(connected);
     }
 
     async fn ensure_reach(&self, model: &ModelSettings, _progress: &ProgressSink) -> Result<()> {

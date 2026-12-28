@@ -229,9 +229,306 @@
       "unknown": "unestablished"
     }
   },
+  "notes": {
+    "nature": "checklist",
+    "names": ["Notes", "Apple Notes", "note"],
+    "tools": {
+      "notes_search": {
+        "route": "notes",
+        "effect": "read"
+      },
+      "notes_read": {
+        "route": "notes",
+        "effect": "read"
+      },
+      "notes_create": {
+        "route": "notes",
+        "effect": "create",
+        "shows": "title"
+      },
+      "notes_append": {
+        "route": "notes",
+        "effect": "edit",
+        "shows": "text"
+      }
+    }
+  },
+  "accounts": {
+    "main_calendar": "primary",
+    "refused_labels": ["TRASH", "SPAM"],
+    "attendee": ["email", "displayName", "optionalAttendee"],
+    "kinds": {
+      "correspondence": ["email", "emails", "mail", "mails", "message", "messages", "thread", "conversation", "inbox", "gmail"],
+      "calendar": ["event", "events", "meeting", "meetings", "appointment", "appointments", "invitation", "invitations", "invite", "calendar"]
+    },
+    "invitations": ["invite", "invites", "invitation", "invitations", "calendar", "accept", "decline"]
+  },
+  "google_rules": {
+    "mcp__google_mail__search_threads": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "read",
+      "asked_by": ["open", "read", "check", "view", "search", "compare"],
+      "lists": "threads",
+      "arguments": {
+        "query": "routine",
+        "view": "routine",
+        "pageSize": "routine",
+        "pageToken": "routine",
+        "includeTrash": "routine"
+      }
+    },
+    "mcp__google_mail__get_thread": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "read",
+      "asked_by": ["open", "read", "check", "view", "search", "compare"],
+      "lists": "thread",
+      "arguments": {
+        "threadId": {"acts_on": "thread"},
+        "messageFormat": "routine"
+      }
+    },
+    "mcp__google_mail__create_draft": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "create",
+      "asked_by": ["draft", "create", "write"],
+      "arguments": {
+        "to": {"shows": "to"},
+        "cc": {"shows": "cc"},
+        "bcc": {"shows": "bcc"},
+        "subject": {"shows": "subject"},
+        "body": {"shows": "message"},
+        "htmlBody": {"shows": "formatted"},
+        "replyToMessageId": {"answers": "message"},
+        "includeSignature": "routine",
+        "attachments": "unbound"
+      }
+    },
+    "mcp__google_mail__send_message": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "send",
+      "asked_by": ["send", "reply", "forward", "share"],
+      "forbidden_by": ["write", "email", "mail", "message", "tell", "contact", "answer", "respond", "notify"],
+      "arguments": {
+        "to": {"reaches": "to"},
+        "cc": {"reaches": "cc"},
+        "bcc": {"reaches": "bcc"},
+        "subject": {"shows": "subject"},
+        "body": {"shows": "message"},
+        "htmlBody": {"shows": "formatted"},
+        "replyToMessageId": {"answers": "message"},
+        "replyThreadId": {"answers": "thread"},
+        "includeSignature": "routine",
+        "draftId": "unbound",
+        "attachments": "unbound"
+      }
+    },
+    "mcp__google_mail__trash_thread": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "delete",
+      "asked_by": ["delete", "remove"],
+      "forbidden_by": ["trash", "bin", "discard", "erase", "touch"],
+      "arguments": {
+        "threadId": {"acts_on": "thread"}
+      }
+    },
+    "mcp__google_mail__update_message_labels": {
+      "route": "account",
+      "nature": "correspondence",
+      "effect": "organize",
+      "asked_by": ["archive", "move", "edit", "update"],
+      "forbidden_by": ["change", "label", "touch"],
+      "arguments": {
+        "messageId": {"acts_on": "message"},
+        "addLabelIds": {"labels": "add"},
+        "removeLabelIds": {"labels": "remove"}
+      }
+    },
+    "mcp__google_calendar__list_events": {
+      "route": "account",
+      "nature": "calendar",
+      "effect": "read",
+      "asked_by": ["open", "read", "check", "view", "search", "compare"],
+      "lists": "events",
+      "arguments": {
+        "calendarId": "calendar",
+        "startTime": "routine",
+        "endTime": "routine",
+        "timeZone": "routine",
+        "fullText": "routine",
+        "eventType": "routine",
+        "eventTypeFilter": "routine",
+        "orderBy": "routine",
+        "pageSize": "routine",
+        "pageToken": "routine"
+      }
+    },
+    "mcp__google_calendar__create_event": {
+      "route": "account",
+      "nature": "calendar",
+      "effect": "create",
+      "asked_by": ["invite", "create", "book", "reserve", "send", "share"],
+      "forbidden_by": ["write", "submit", "add", "schedule", "plan", "notify"],
+      "lists": "event",
+      "arguments": {
+        "calendarId": "calendar",
+        "summary": {"shows": "title"},
+        "startTime": {"shows": "start"},
+        "endTime": {"shows": "end"},
+        "timeZone": {"shows": "zone"},
+        "recurrenceData": {"shows": "repeats"},
+        "location": {"shows": "location"},
+        "description": {"shows": "description"},
+        "googleMeetUrl": {"shows": "meeting"},
+        "attendees": {"reaches": "guests"},
+        "attendeeEmails": {"reaches": "guests"},
+        "notificationLevel": {"shows": "emailed"},
+        "visibility": {"one_of": ["default", "private"]},
+        "eventType": {"one_of": ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"]},
+        "addGoogleMeetUrl": "routine",
+        "allDay": "routine",
+        "availability": "routine",
+        "colorId": "routine",
+        "overrideReminders": "routine",
+        "useDefaultReminders": "routine",
+        "guestPermissions": "unbound",
+        "attachments": "unbound",
+        "workingLocationProperties": "unbound"
+      }
+    },
+    "mcp__google_calendar__update_event": {
+      "route": "account",
+      "nature": "calendar",
+      "effect": "edit",
+      "asked_by": ["edit", "update", "amend", "move", "invite", "remove"],
+      "forbidden_by": ["send", "share", "submit", "add", "change", "reschedule", "postpone", "touch", "notify"],
+      "lists": "event",
+      "arguments": {
+        "calendarId": "calendar",
+        "eventId": {"acts_on": "event"},
+        "summary": {"shows": "title"},
+        "startTime": {"shows": "start"},
+        "endTime": {"shows": "end"},
+        "timeZone": {"shows": "zone"},
+        "location": {"shows": "location"},
+        "description": {"shows": "description"},
+        "googleMeetUrl": {"shows": "meeting"},
+        "addedAttendees": {"reaches": "invited"},
+        "addedAttendeeEmails": {"reaches": "invited"},
+        "removedAttendeeEmails": {"reaches": "uninvited"},
+        "notificationLevel": {"shows": "emailed"},
+        "visibility": {"one_of": ["default", "private"]},
+        "addGoogleMeetUrl": "routine",
+        "allDay": "routine",
+        "availability": "routine",
+        "colorId": "routine",
+        "overrideReminders": "routine",
+        "useDefaultReminders": "routine",
+        "guestPermissions": "unbound",
+        "addedAttachments": "unbound",
+        "removedAttachmentFileUrls": "unbound"
+      }
+    },
+    "mcp__google_calendar__delete_event": {
+      "route": "account",
+      "nature": "calendar",
+      "effect": "delete",
+      "asked_by": ["delete", "remove"],
+      "forbidden_by": ["cancel", "change", "touch", "notify"],
+      "arguments": {
+        "calendarId": "calendar",
+        "eventId": {"acts_on": "event"},
+        "notificationLevel": {"shows": "emailed"}
+      }
+    },
+    "mcp__google_calendar__respond_to_event": {
+      "route": "account",
+      "nature": "calendar",
+      "effect": "submit",
+      "asked_by": ["reply", "send", "submit", "edit", "update"],
+      "forbidden_by": ["accept", "decline", "answer", "respond", "confirm", "reject", "notify"],
+      "lists": "event",
+      "arguments": {
+        "calendarId": "calendar",
+        "eventId": {"acts_on": "event"},
+        "responseStatus": {
+          "answer": {
+            "accepted": ["accept", "yes", "going", "attend", "join", "confirm"],
+            "declined": ["decline", "no", "reject", "refuse", "turn down"],
+            "tentative": ["maybe", "tentative", "tentatively"]
+          }
+        },
+        "responseComment": {"shows": "comment"},
+        "notificationLevel": {"shows": "emailed"}
+      }
+    }
+  },
+  "dates": {
+    "today": ["today", "tonight"],
+    "tomorrow": "tomorrow",
+    "next": "next",
+    "weekdays": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+    "months": [
+      ["january", "jan"], ["february", "feb"], ["march", "mar"], ["april", "apr"], ["may"], ["june", "jun"],
+      ["july", "jul"], ["august", "aug"], ["september", "sep", "sept"], ["october", "oct"], ["november", "nov"],
+      ["december", "dec"]
+    ],
+    "of": "of",
+    "ordinals": ["st", "nd", "rd", "th"],
+    "unclear_after": ["before", "after", "until", "by", "from", "to", "or", "over", "into", "any"]
+  },
+  "people": {
+    "introduce": {
+      "correspondence": ["to", "cc", "bcc"],
+      "calendar": ["with", "invite", "add", "include", "remove", "uninvite", "from"]
+    },
+    "take_a_person": ["email", "mail", "tell", "let", "ask", "remind", "notify", "inform", "answer", "accept", "decline"],
+    "take_a_thing_too": ["send", "forward", "write", "give", "reply"],
+    "introduce_for": {
+      "correspondence": {"reply": ["from"]},
+      "calendar": {"send": ["to"], "share": ["to"]}
+    },
+    "anybody": ["anyone", "anybody", "everyone", "everybody", "someone", "somebody", "nobody", "people", "guests"],
+    "infinitive": "to",
+    "clause": "that",
+    "once": ["to", "from"],
+    "join": ["and", "or", "plus", "&"],
+    "belongings": ["email", "mail", "message", "note", "letter", "question", "invitation", "invite", "meeting", "event"],
+    "determiners": ["a", "an", "the", "my", "our", "his", "her", "their", "your", "this", "these", "that", "those"],
+    "end": [
+      "it", "them", "him", "me", "us", "in", "on", "at", "for", "of", "by", "into", "over", "via", "before", "after",
+      "until", "as", "is", "back", "again", "please", "now", "soon", "asap", "also", "too", "there", "here", "both", "once", "know"
+    ],
+    "then_the_text": [
+      "which", "who", "saying", "says", "telling", "asking", "about", "regarding", "re", "because", "since", "so",
+      "if", "whether", "when", "while", "how", "why", "what", "where", "i", "we", "he", "she", "they",
+      "not", "no", "never", "don't", "without", "except", "but", "instead", "than"
+    ]
+  },
   "native_questions": {
     "command": "command",
     "tool": "tool",
     "arguments": "arguments"
+  },
+  "server_questions": {
+    "allow_once": {"value": "ALLOW_ONCE", "label": "Allow once"},
+    "refuse": {"value": "DENY_ONCE", "label": "Don't allow"},
+    "in_steps": {
+      "opens": "MCP Input Request\nServer: {server}\n\n",
+      "go_on": "Continue",
+      "choice": "{label} ({value})",
+      "review": "Review input for {server}\n\n",
+      "reviewed": ": {value}",
+      "submit": "Submit",
+      "decline": "Decline"
+    },
+    "at_once": {
+      "opens": "{server} asks: ",
+      "choices": {"from": "(one of: ", "between": ", ", "to": "; "}
+    }
   }
 }

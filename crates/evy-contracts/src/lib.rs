@@ -11,10 +11,12 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod accounts;
 pub mod answers;
 pub mod installs;
 pub mod messages;
 pub mod model_failure;
+pub mod notes;
 pub mod os;
 pub mod parts;
 pub mod record;
@@ -213,6 +215,7 @@ pub struct AcpMethods {
     /// An extension, not in ACP v1.
     pub session_steering: &'static str,
     pub request_permission: &'static str,
+    pub elicitation_create: &'static str,
     pub session_update: &'static str,
 }
 
@@ -229,6 +232,7 @@ pub static ACP: AcpContract = AcpContract {
         session_cancel: "session/cancel",
         session_steering: "_session/steering",
         request_permission: "session/request_permission",
+        elicitation_create: "elicitation/create",
         session_update: "session/update",
     },
     first_connection_id: 1,
@@ -442,6 +446,8 @@ wire_enum! {
         Protected => "protected",
         /// An argument no checked path binds.
         Unbound => "unbound",
+        /// An id in an account that no answer of Google's named on this launch.
+        NotListed => "not_listed",
         /// A path that is not absolute, on a runtime whose folder for it EVY does not know.
         RelativePath => "relative_path",
         /// A path the runtime and the file system resolve to different files.
@@ -618,6 +624,8 @@ pub struct SettingsKeys {
     pub model_copies: String,
     /// The models EVY downloaded, each with its digest.
     pub model_downloads: String,
+    /// The address of the Google account whose servers the agents have.
+    pub google_account: String,
 }
 
 #[derive(Debug)]
@@ -690,6 +698,7 @@ pub struct PiLayout {
     pub extension: String,
     pub models: String,
     pub settings: String,
+    /// The settings and servers of `pi-mcp-adapter`.
     pub mcp: String,
     pub system_prompt: String,
 }
@@ -778,6 +787,7 @@ mod tests {
         LazyLock::force(&STORAGE);
         LazyLock::force(&PI_SESSION);
         LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&notes::NOTES);
         LazyLock::force(&parts::REPAIR_TEXT);
         LazyLock::force(&runtime_names::RUNTIMES);
         LazyLock::force(&schedule::SCHEDULES);

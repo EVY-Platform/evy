@@ -175,7 +175,7 @@ fn requests_match_the_v1_wire_shape() {
     assert_eq!(p, prompt.expect);
     let id = json!(wire.permission_id);
     assert_eq!(
-        permission::cancelled(&id)["result"],
+        Asks::Permission.cancelled(&id)["result"],
         wire.permission_cancelled
     );
 }
@@ -336,7 +336,8 @@ fn permission_requests_are_validated() {
         let id = WireId::from_value(&p.ids.number, limits.clip_bytes).unwrap();
         let key = inbound.next_key(ACP.first_connection_id, id);
         let bytes = case.params.to_string().len();
-        let result = permission::validate(key.clone(), &case.params, bytes, &limits);
+        let result =
+            permission::validate(key.clone(), &case.params, Asks::Permission, bytes, &limits);
         match (case.expect.as_str(), result) {
             ("ok", Ok(request)) => {
                 assert_eq!(request.key, key, "{}", case.name);
@@ -367,10 +368,10 @@ fn permission_request_bounds() {
     // A request over the size limit is refused.
     let over = limits.permission_request_bytes + 1;
     assert!(matches!(
-        permission::validate(key(), &p.request, over, &limits),
+        permission::validate(key(), &p.request, Asks::Permission, over, &limits),
         Err(permission::Rejection::Invalid(_))
     ));
-    let kept = permission::validate(key(), &p.request, 0, &limits).unwrap();
+    let kept = permission::validate(key(), &p.request, Asks::Permission, 0, &limits).unwrap();
     assert_eq!(
         kept.raw_input.as_ref(),
         Some(&p.request["toolCall"]["rawInput"])
@@ -380,12 +381,12 @@ fn permission_request_bounds() {
         permission_preview_bytes: p.tiny_preview_bytes,
         ..limits
     };
-    let request = permission::validate(key(), &p.request, 0, &tight).unwrap();
+    let request = permission::validate(key(), &p.request, Asks::Permission, 0, &tight).unwrap();
     assert!(request.preview_clipped);
     assert!(p.preview.starts_with(request.preview.trim_end_matches('…')));
     assert!(request.preview.len() < p.preview.len() + '…'.len_utf8());
 
-    let whole = permission::validate(key(), &p.request, 0, &limits).unwrap();
+    let whole = permission::validate(key(), &p.request, Asks::Permission, 0, &limits).unwrap();
     let shown = p.title.len()
         + p.preview.len()
         + whole
@@ -792,7 +793,7 @@ async fn close_withdraws_waiting_permission_requests() {
 }
 
 #[test]
-fn initialize_names_this_build_and_offers_no_files_or_terminal() {
+fn initialize_names_this_build_and_offers_forms_but_no_files_or_terminal() {
     let params = to_params(&initialize_request()).unwrap();
     assert_eq!(params["clientInfo"]["name"], ACP.client_name);
     assert_eq!(params["clientInfo"]["version"], APP_VERSION);
@@ -800,6 +801,7 @@ fn initialize_names_this_build_and_offers_no_files_or_terminal() {
     assert_eq!(offered["fs"]["readTextFile"], false);
     assert_eq!(offered["fs"]["writeTextFile"], false);
     assert_eq!(offered["terminal"], false);
+    assert_eq!(offered["elicitation"], json!({"form": {}}));
 }
 
 #[test]
@@ -808,4 +810,6 @@ fn a_reply_that_came_too_late_is_no_error_but_a_wrong_one_is() {
     assert!(!ResolveError::Unknown.is_over() && !ResolveError::NotOffered.is_over());
 }
 
+mod elicitation;
 mod steering;
+mod text;

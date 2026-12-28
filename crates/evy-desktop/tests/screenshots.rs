@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::fill;
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
 use evy_contracts::parts::{Blocked, REPAIR_TEXT};
-use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
+use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::start_view::{StartView, StarterEnds};
@@ -51,6 +51,8 @@ mod png;
 #[path = "support/prompts.rs"]
 mod prompts;
 use prompts::waiting;
+#[path = "screenshots/replies.rs"]
+mod replies;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,23 +131,28 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 24] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 25] = [
         ("cannot-start", scene_cannot_start, default),
         ("getting-ready", parts::scene_getting_ready, default),
         ("first-start", parts::scene_first_start, default),
         ("model", parts::scene_model, default),
         ("answers", parts::scene_answers, default),
+        ("google-account", parts::scene_google_account, default),
         ("model-form", parts::scene_model_form, default),
         ("model-dialog", parts::scene_model_dialog, default),
         ("paused", parts::scene_paused, default),
         ("fixing", parts::scene_fixing, default),
         ("repeat-or-skip", parts::scene_repeat_or_skip, default),
         ("empty", scene_empty, default),
-        ("streaming", scene_streaming, default),
-        ("queued", scene_queued, default),
-        ("queued-no-steering", scene_queued_no_steering, default),
-        ("steered", scene_steered, default),
-        ("reply-elsewhere", scene_reply_elsewhere, default),
+        ("streaming", replies::scene_streaming, default),
+        ("queued", replies::scene_queued, default),
+        (
+            "queued-no-steering",
+            replies::scene_queued_no_steering,
+            default,
+        ),
+        ("steered", replies::scene_steered, default),
+        ("reply-elsewhere", replies::scene_reply_elsewhere, default),
         ("switching", scene_switching, default),
         (
             "fullscreen-debug",
@@ -736,132 +743,6 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         kind: ChunkKind::Message,
         text: "Which country has the longest coastline?".into(),
     });
-    Ok(())
-}
-
-fn scene_streaming(scene: &mut Scene) -> Result<()> {
-    let chunks = [
-        "Your booking code is ",
-        "**ZX-4471**. Show it at the ",
-        "gate together with",
-    ];
-    let prompt = "And what was my booking code again?";
-    replying(scene, RuntimeKind::Pi, prompt, &chunks)
-}
-
-/// `runtime` is part way through its reply to `prompt` in the open chat.
-fn replying(scene: &mut Scene, runtime: RuntimeKind, prompt: &str, chunks: &[&str]) -> Result<()> {
-    seed(&scene.store, 2);
-    let snapshot = rich_snapshot(&scene.store);
-    scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.selected_runtime = runtime;
-        s.runtime.kind = runtime;
-        s.runtime.state = RuntimeState::Busy;
-        s.active_turn = Some(ActiveTurn {
-            stage: evy_host::api::TurnStage::Sent,
-            conversation_id: ferry().into(),
-            message_id: None,
-            runtime,
-            user_text: prompt.into(),
-            started_at_ms: now_ms() - 1_200,
-            cancelling: false,
-            scheduled: false,
-        });
-    });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.stream(ferry(), prompt, runtime, chunks);
-    Ok(())
-}
-
-/// Two messages wait under the reply in progress, and one in a new chat that only the sidebar lists.
-fn scene_queued(scene: &mut Scene) -> Result<()> {
-    scene_streaming(scene)?;
-    scene.set_snapshot(|s| {
-        s.waiting = vec![
-            waiting("m1", ferry(), "Then remind me an hour before boarding"),
-            waiting("m2", "new-chat", "Find a pharmacy open on Sunday"),
-            waiting(
-                "m3",
-                ferry(),
-                "And check whether the 07:30 ferry still leaves from gate E7, because last time \
-                 it had moved and I nearly missed it",
-            ),
-        ];
-    });
-    Ok(())
-}
-
-/// Hermes replies and cannot take a correction: the first of the two waiting messages says so.
-fn scene_queued_no_steering(scene: &mut Scene) -> Result<()> {
-    let chunks = ["Take the **08:00** ferry on Saturday and start with"];
-    let prompt = "Plan a weekend on Aegina";
-    replying(scene, RuntimeKind::Hermes, prompt, &chunks)?;
-    scene.set_snapshot(|s| {
-        s.waiting = vec![
-            waiting("m1", ferry(), "Make it Hydra instead"),
-            waiting("m2", ferry(), "And leave Sunday evening free"),
-        ];
-    });
-    Ok(())
-}
-
-/// The reply in progress took one waiting message and carries on below it. The other still waits.
-fn scene_steered(scene: &mut Scene) -> Result<()> {
-    scene_queued(scene)?;
-    scene.cx.run_until_parked();
-    scene.send(Event::PromptSteered {
-        message_id: "m1".into(),
-        turn_id: format!("{}-streaming", ferry()),
-        message: SteeringMessage {
-            text: "Then remind me an hour before boarding".into(),
-            reply_bytes: "Your booking code is **ZX-4471**. Show it at the gate together with"
-                .len(),
-            tool_calls: 0,
-        },
-    });
-    scene.send(Event::Chunk {
-        conversation_id: ferry().into(),
-        kind: ChunkKind::Message,
-        text: " your ID. I'll remind you at **06:30**, an hour before".into(),
-    });
-    scene.set_snapshot(|s| s.waiting.retain(|prompt| prompt.message_id != "m1"));
-    Ok(())
-}
-
-/// The first reply of a new chat streams while I read another chat: the composer offers "Show reply"
-/// (the way back to it and its Stop button), and the sidebar lists that chat.
-fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 2);
-    let snapshot = rich_snapshot(&scene.store);
-    let new_chat = "0193b6f4-1d2e-7f30-8a4b-5c6d7e8f9a0b";
-    let prompt = "Suggest three day trips from Athens";
-    scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.runtime.state = RuntimeState::Busy;
-        s.active_turn = Some(ActiveTurn {
-            stage: evy_host::api::TurnStage::Sent,
-            conversation_id: new_chat.into(),
-            message_id: None,
-            runtime: RuntimeKind::Pi,
-            user_text: prompt.into(),
-            started_at_ms: now_ms() - 2_400,
-            cancelling: false,
-            scheduled: false,
-        });
-    });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.stream(
-        new_chat,
-        prompt,
-        RuntimeKind::Pi,
-        &["1. **Cape Sounion**: the temple of Poseidon at sunset"],
-    );
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
     Ok(())
 }
 

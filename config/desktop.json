@@ -267,6 +267,15 @@
       "checking": "Checking whether {source} works",
       "step": "Checking whether {source} works: {step}",
       "failed": "EVY does not use {source}: {reason}"
+    },
+    "accounts": {
+      "title": "Google account",
+      "purpose": "Lets Pi and Hermes use my Gmail and Google Calendar",
+      "signed_out": "Google ended this sign-in. I have to connect the account again.",
+      "signing_in": "Waiting for me to sign in on Google’s page",
+      "connect": "Connect",
+      "connect_another": "Connect another in its place",
+      "open_again": "Open the page again"
     }
   },
   "formatting": {

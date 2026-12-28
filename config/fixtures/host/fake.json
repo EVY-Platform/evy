@@ -9,6 +9,8 @@
     "session_hold_file": "sessions.hold",
     "check_hold_file": "check.hold",
     "steer_hold_file": "steers.hold",
+    "question_file": "question.json",
+    "answer_file": "answer.json",
     "opens_file": "opens.json",
     "prompted_file": "prompted",
     "steered_file": "steered",

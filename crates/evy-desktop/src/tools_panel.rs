@@ -1,6 +1,6 @@
 //! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one, below the sections of the model and of what answers. The host decides which of those
-//! it offers; the panel draws them.
+//! to install, update or remove one, below the sections of the model, of what answers and of my
+//! Google account. The host decides which of those it offers; the panel draws them.
 
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
@@ -8,17 +8,14 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Commands, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{
-    Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _, button::Button, h_flex, v_flex};
 
+use crate::accounts_section::AccountsSection;
 use crate::answers_section::AnswersSection;
 use crate::format::{ago, capitalized};
 use crate::model_section::ModelSection;
@@ -32,6 +29,7 @@ pub struct ToolsPanel {
     tools: Vec<ToolView>,
     model: Entity<ModelSection>,
     answers: Entity<AnswersSection>,
+    accounts: Entity<AccountsSection>,
     /// The tool whose removal I have to confirm.
     removing: Option<String>,
     scroll: ScrollHandle,
@@ -44,6 +42,7 @@ impl ToolsPanel {
         ToolsPanel {
             model: cx.new(|cx| ModelSection::new(commands.clone(), snapshot, cx)),
             answers: cx.new(|cx| AnswersSection::new(commands.clone(), snapshot, cx)),
+            accounts: cx.new(|cx| AccountsSection::new(commands.clone(), snapshot, cx)),
             settings: current(cx),
             commands,
             tools: snapshot.tools.clone(),
@@ -58,6 +57,8 @@ impl ToolsPanel {
             .update(cx, |model, cx| model.set_snapshot(snapshot, cx));
         self.answers
             .update(cx, |answers, cx| answers.set_snapshot(snapshot, cx));
+        self.accounts
+            .update(cx, |accounts, cx| accounts.set_snapshot(snapshot, cx));
         self.set_tools(&snapshot.tools, cx);
     }
 
@@ -82,6 +83,7 @@ impl ToolsPanel {
     /// Takes back what waits for me to confirm it.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| model.cancel(cx));
+        self.accounts.update(cx, AccountsSection::cancel);
         self.cancel_removal(cx);
     }
 
@@ -107,11 +109,7 @@ impl ToolsPanel {
         }
     }
 
-    fn confirm_removal(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
-        // The second click of a double-click on Remove, which this button replaces, confirms nothing.
-        if event.click_count() > 1 {
-            return;
-        }
+    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
         if let Some(tool) = self.removing.take() {
             let action = ToolAction::Remove;
             self.send(Command::ChangeTool { tool, action }, cx);
@@ -154,27 +152,17 @@ impl ToolsPanel {
         let part = |part: &str| format!("tool-{}-{part}", tool.tool);
         let version =
             (tool.version.as_deref()).map(|version| fill(&texts.version, &[("version", version)]));
-        v_flex()
-            .id(SharedString::from(format!("tool-{}", tool.tool)))
-            .test_support()
-            .px(t.spacing.xl)
-            .py(t.spacing.lg)
-            .gap(t.spacing.xs)
-            .line_height(t.line_heights.small)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
+        panel::section(format!("tool-{}", tool.tool), self.settings)
             .child(
                 h_flex()
                     .gap(t.spacing.md)
                     .child(
-                        line(
+                        panel::section_title(
                             part("label"),
                             &capitalized(&tool.label),
-                            t.palette.foreground,
+                            self.settings,
                         )
-                        .flex_1()
-                        .text_size(t.text.normal)
-                        .font_weight(FontWeight::MEDIUM),
+                        .flex_1(),
                     )
                     .children(version.map(|version| {
                         line(part("version"), &version, t.palette.secondary_foreground).flex_none()
@@ -266,21 +254,13 @@ impl ToolsPanel {
     }
 
     fn render_buttons(&self, tool: &ToolView, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = &self.settings.theme;
-        let texts = &self.settings.tools_panel.actions;
+        let ui = self.settings;
+        let texts = &ui.tools_panel.actions;
         let id = |action: &str| SharedString::from(format!("{action}-tool-{}", tool.tool));
-        let row = h_flex().pt(t.spacing.xs).gap(t.spacing.md);
         if self.removing.as_ref() == Some(&tool.tool) {
-            let confirm = Button::new(id("confirm-remove"))
-                .small()
-                .label(texts.confirm_remove.as_str())
-                .on_click(cx.listener(|this, event, _, cx| this.confirm_removal(event, cx)));
-            let cancel = Button::new(id("cancel-remove"))
-                .small()
-                .ghost()
-                .label(texts.cancel.as_str())
-                .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx)));
-            return Some(row.child(confirm).child(cancel).into_any_element());
+            let what = format!("tool-{}", tool.tool);
+            let (confirm, cancel) = (Self::confirm_removal, Self::cancel_removal);
+            return Some(panel::confirm_remove_row(&what, ui, cx, confirm, cancel));
         }
         let buttons = tool.actions.iter().map(|action| {
             let (action, name) = (*action, tool.tool.clone());
@@ -294,7 +274,8 @@ impl ToolsPanel {
                 .label(texts.of(action))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(action, name.clone(), cx)))
         });
-        (!tool.actions.is_empty()).then(|| row.children(buttons).into_any_element())
+        (!tool.actions.is_empty())
+            .then(|| (panel::section_buttons(ui).children(buttons)).into_any_element())
     }
 }
 
@@ -330,6 +311,7 @@ impl Render for ToolsPanel {
                     .track_scroll(&self.scroll)
                     .child(self.model.clone())
                     .child(self.answers.clone())
+                    .child(self.accounts.clone())
                     .children(tools),
             )
     }
