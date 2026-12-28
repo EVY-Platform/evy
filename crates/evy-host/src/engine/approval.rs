@@ -19,17 +19,13 @@ use tokio::time::Instant;
 
 use super::Core;
 use super::audit::{AuditReason, Source};
-use super::consent;
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::coverage;
 use super::intent::{Candidate, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
-use super::policy::{
-    self, Basis, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
-};
+use super::policy::{self, Basis, Check, Decision, Operation, Ruling, TaskSource, TurnContext};
 use super::turn::Turn;
 use super::turn_state::AbortOnDrop;
 use crate::acp::{PermissionReply, RequestKey};
@@ -607,16 +603,7 @@ impl Core {
             return;
         };
         let op = &entry.op;
-        let account = (self.launched.as_ref()).and_then(|launched| launched.account.as_ref());
-        let mut coverage = match &approvals.intent {
-            Intent::Ready { text, candidates } => match (&entry.shown, account) {
-                (Shown::Google(step), Some(account)) => {
-                    consent::covers(candidates, text, op, (step, account), &approvals.consumed)
-                }
-                _ => coverage::match_intent(candidates, text, op, &approvals.consumed),
-            },
-            _ => Coverage::none(op),
-        };
+        let mut coverage = self.asked_of(approvals, entry);
         if turn.life.again {
             coverage.allow_nothing();
         }

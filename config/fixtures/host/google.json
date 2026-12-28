@@ -1,5 +1,5 @@
 {
-  "about": "My Google account in tests. `answers` has the shape of the output schemas of Google. `steps` are what EVY makes of a call after those answers. `requests` are what my message allows, given how the local model read it: a request is its verb, target and evidence, an exclusion the same, a constraint its term, value and evidence.",
+  "about": "My Google account in tests. `answers` has the shape of the output schemas of Google. `steps` are what EVY makes of a call after those answers. `requests` are what my message allows, given how the local model read it: a request is its verb, target and evidence, an exclusion the same, a constraint its term, value and evidence. I say each on 2026-12-28, a Monday, or on its `today`.",
   "owner": "me@example.com",
   "answers": [
     {
@@ -161,6 +161,9 @@
             "organizer": {"email": "me@example.com", "self": true},
             "recurringEventId": "e-review"
           },
+          {"id": "e-drinks", "summary": "Friday drinks", "start": {"dateTime": "2027-01-07T18:00:00+01:00"}, "end": {"dateTime": "2027-01-07T19:00:00+01:00"}},
+          {"id": "e-haircut-1", "summary": "Haircut", "start": {"dateTime": "2026-12-29T18:00:00+01:00"}, "end": {"dateTime": "2026-12-29T19:00:00+01:00"}},
+          {"id": "e-haircut-2", "summary": "Haircut", "start": {"dateTime": "2027-01-05T18:00:00+01:00"}, "end": {"dateTime": "2027-01-05T19:00:00+01:00"}},
           {"id": "e-holiday", "summary": "Holiday", "start": {"date": "2027-02-01"}, "end": {"date": "2027-02-02"}}
         ]
       }
@@ -1037,11 +1040,244 @@
       "expect": "runs"
     },
     {
-      "name": "an event on a day EVY does not compare",
+      "name": "an event on another day",
       "message": "Cancel the dentist on Monday.",
       "requests": [["delete", "dentist", "Cancel the dentist on Monday"]],
       "tool": "mcp__google_calendar__delete_event",
       "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "an event by its date",
+      "message": "Cancel the dentist on 5 January.",
+      "requests": [["delete", "dentist", "Cancel the dentist on 5 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "runs"
+    },
+    {
+      "name": "a date with a year",
+      "message": "Cancel the dentist on January 5th, 2027.",
+      "requests": [["delete", "dentist", "Cancel the dentist on January 5th, 2027"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "runs"
+    },
+    {
+      "name": "a date in numbers",
+      "message": "Cancel the dentist on 2027-01-05.",
+      "requests": [["delete", "dentist on 2027-01-05", "Cancel the dentist on 2027-01-05"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "runs"
+    },
+    {
+      "name": "a date with its weekday",
+      "message": "Cancel the dentist on Tuesday, the 5th of Jan.",
+      "requests": [["delete", "dentist", "Cancel the dentist on Tuesday, the 5th of Jan"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "runs"
+    },
+    {
+      "name": "a date of another year",
+      "message": "Cancel the dentist on 5 January 2028.",
+      "requests": [["delete", "dentist", "Cancel the dentist on 5 January 2028"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "a date that is over this year",
+      "message": "Cancel the dentist on 5 January.",
+      "requests": [["delete", "dentist", "Cancel the dentist on 5 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2027-01-06",
+      "expect": "asks"
+    },
+    {
+      "name": "a date that is not the event's",
+      "message": "Cancel the dentist on 6 January.",
+      "requests": [["delete", "dentist", "Cancel the dentist on 6 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "a date that only the target has",
+      "message": "Cancel the dentist. I mean the one on 6 January.",
+      "requests": [["delete", "dentist 6 January", "Cancel the dentist"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "two dates",
+      "message": "Cancel the dentist on 5 or 6 January.",
+      "requests": [["delete", "dentist", "Cancel the dentist on 5 or 6 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "the days before a date",
+      "message": "Cancel the dentist before Tuesday.",
+      "requests": [["delete", "dentist", "Cancel the dentist before Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2027-01-04",
+      "expect": "asks"
+    },
+    {
+      "name": "next Tuesday, a week from tomorrow",
+      "message": "Cancel the dentist next Tuesday.",
+      "requests": [["delete", "dentist", "Cancel the dentist next Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "runs"
+    },
+    {
+      "name": "next Tuesday, tomorrow",
+      "message": "Cancel next Tuesday's dentist.",
+      "requests": [["delete", "dentist", "Cancel next Tuesday's dentist"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2027-01-04",
+      "expect": "runs"
+    },
+    {
+      "name": "next Tuesday, two weeks before",
+      "message": "Cancel the dentist next Tuesday.",
+      "requests": [["delete", "dentist", "Cancel the dentist next Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2026-12-21",
+      "expect": "asks"
+    },
+    {
+      "name": "a weekday to come",
+      "message": "Cancel my dentist appointment this Tuesday.",
+      "requests": [["delete", "dentist appointment", "Cancel my dentist appointment this Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2026-12-31",
+      "expect": "runs"
+    },
+    {
+      "name": "a weekday that comes sooner",
+      "message": "Cancel the dentist on Tuesday.",
+      "requests": [["delete", "dentist", "Cancel the dentist on Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "a weekday that is over",
+      "message": "Cancel the dentist last Tuesday.",
+      "requests": [["delete", "dentist", "Cancel the dentist last Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2026-12-31",
+      "expect": "asks"
+    },
+    {
+      "name": "tomorrow",
+      "message": "Cancel tomorrow's dentist.",
+      "requests": [["delete", "dentist", "Cancel tomorrow's dentist"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2027-01-04",
+      "expect": "runs"
+    },
+    {
+      "name": "today",
+      "message": "Cancel the dentist today.",
+      "requests": [["delete", "dentist", "Cancel the dentist today"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "today": "2027-01-05",
+      "expect": "runs"
+    },
+    {
+      "name": "a day and no other name",
+      "message": "Cancel the event on 5 January.",
+      "requests": [["delete", "event", "Cancel the event on 5 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-dentist"},
+      "expect": "asks"
+    },
+    {
+      "name": "a day in a title",
+      "message": "Cancel the Friday drinks.",
+      "requests": [["delete", "Friday drinks", "Cancel the Friday drinks"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-drinks"},
+      "expect": "runs"
+    },
+    {
+      "name": "a day that fits two of one name",
+      "message": "Cancel the haircut next Tuesday.",
+      "requests": [["delete", "haircut", "Cancel the haircut next Tuesday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-haircut-2"},
+      "expect": "asks"
+    },
+    {
+      "name": "a day that fits one of two",
+      "message": "Cancel the haircut on 5 January.",
+      "requests": [["delete", "haircut", "Cancel the haircut on 5 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-haircut-2"},
+      "expect": "runs"
+    },
+    {
+      "name": "one of an event that repeats, by its date",
+      "message": "Cancel the gym on 8 January.",
+      "requests": [["delete", "gym", "Cancel the gym on 8 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-gym_1"},
+      "expect": "runs"
+    },
+    {
+      "name": "another one of an event that repeats",
+      "message": "Cancel the gym on 15 January.",
+      "requests": [["delete", "gym", "Cancel the gym on 15 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-gym_1"},
+      "expect": "asks"
+    },
+    {
+      "name": "one of an event that repeats, on a day that may be two",
+      "message": "Cancel the gym next Friday.",
+      "requests": [["delete", "gym", "Cancel the gym next Friday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-gym_1"},
+      "expect": "asks"
+    },
+    {
+      "name": "one of an event that repeats, on a day that is one",
+      "message": "Cancel the gym next Friday.",
+      "requests": [["delete", "gym", "Cancel the gym next Friday"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-gym_1"},
+      "today": "2027-01-03",
+      "expect": "runs"
+    },
+    {
+      "name": "every one of an event that repeats, by a date",
+      "message": "Cancel the gym on 8 January.",
+      "requests": [["delete", "gym", "Cancel the gym on 8 January"]],
+      "tool": "mcp__google_calendar__delete_event",
+      "arguments": {"eventId": "e-gym"},
+      "expect": "asks"
+    },
+    {
+      "name": "an email by a day",
+      "message": "Delete the email from Ana on 5 January.",
+      "requests": [["delete", "email from Ana", "Delete the email from Ana on 5 January"]],
+      "tool": "mcp__google_mail__trash_thread",
+      "arguments": {"threadId": "t-lunch"},
       "expect": "asks"
     },
     {

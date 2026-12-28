@@ -128,6 +128,36 @@ pub(crate) enum Argument {
     Answer(BTreeMap<String, Vec<String>>),
 }
 
+/// How the owner names a day in a request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DateWords {
+    pub today: BTreeSet<String>,
+    pub tomorrow: String,
+    /// Before a weekday, it may be the one of this week or of the week after.
+    pub next: String,
+    /// From Monday.
+    pub weekdays: [String; 7],
+    /// From January, each with its short forms.
+    pub months: [BTreeSet<String>; 12],
+    /// Between a number and its month.
+    pub of: String,
+    /// The ends of a number: "5th".
+    pub ordinals: Vec<String>,
+    /// The day after one of these is not the one that is meant, or not the only one.
+    pub unclear_after: BTreeSet<String>,
+}
+
+impl DateWords {
+    /// Whether a day begins with `word`, whatever comes after it.
+    pub(crate) fn begin_with(&self, word: &str) -> bool {
+        self.today.contains(word)
+            || self.tomorrow == word
+            || self.next == word
+            || self.weekdays.iter().any(|day| day == word)
+    }
+}
+
 /// How the owner names people in a request.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,9 +180,7 @@ pub(crate) struct PeopleWords {
     pub belongings: BTreeSet<String>,
     /// A thing follows, and no person.
     pub determiners: BTreeSet<String>,
-    /// The name is over, and so it is with `end`. A thing I call by its day is not known by it: EVY
-    /// does not read days.
-    pub days: BTreeSet<String>,
+    /// The name is over, and so it is with a day.
     pub end: BTreeSet<String>,
     /// Right after a name, and after what the named person gets, it begins what to say: "tell Ana that".
     pub clause: String,

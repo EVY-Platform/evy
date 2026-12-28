@@ -467,6 +467,20 @@
       }
     }
   },
+  "dates": {
+    "today": ["today", "tonight"],
+    "tomorrow": "tomorrow",
+    "next": "next",
+    "weekdays": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+    "months": [
+      ["january", "jan"], ["february", "feb"], ["march", "mar"], ["april", "apr"], ["may"], ["june", "jun"],
+      ["july", "jul"], ["august", "aug"], ["september", "sep", "sept"], ["october", "oct"], ["november", "nov"],
+      ["december", "dec"]
+    ],
+    "of": "of",
+    "ordinals": ["st", "nd", "rd", "th"],
+    "unclear_after": ["before", "after", "until", "by", "from", "to", "or", "over", "into", "any"]
+  },
   "people": {
     "introduce": {
       "correspondence": ["to", "cc", "bcc"],
@@ -485,9 +499,6 @@
     "join": ["and", "or", "plus", "&"],
     "belongings": ["email", "mail", "message", "note", "letter", "question", "invitation", "invite", "meeting", "event"],
     "determiners": ["a", "an", "the", "my", "our", "his", "her", "their", "your", "this", "these", "that", "those"],
-    "days": [
-      "today", "tonight", "tomorrow", "next", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
-    ],
     "end": [
       "it", "them", "him", "me", "us", "in", "on", "at", "for", "of", "by", "into", "over", "via", "before", "after",
       "until", "as", "is", "back", "again", "please", "now", "soon", "asap", "also", "too", "there", "here", "both", "once", "know"

@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use jiff::civil::date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,6 +35,8 @@ struct Case {
     unresolved: Vec<String>,
     #[serde(default)]
     spent: BTreeSet<usize>,
+    /// The day I say it, unless that is `TODAY`.
+    today: Option<String>,
     tool: String,
     arguments: Value,
     expect: Expect,
@@ -46,6 +49,9 @@ enum Expect {
     Asks,
     Denied,
 }
+
+/// A Monday.
+const TODAY: Date = date(2026, 12, 28);
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -97,6 +103,7 @@ impl Case {
             &op,
             (step, &ACCOUNT),
             &self.spent,
+            Some((self.today.as_ref()).map_or(TODAY, |day| day.parse().unwrap())),
         );
         let joined = policy::join(&policy::assess(&op), prediction);
         let expect = match policy::decide_check(&op, &joined, &coverage, &[]).decision {

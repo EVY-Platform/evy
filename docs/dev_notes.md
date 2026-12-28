@@ -72,8 +72,8 @@ While Google lists the app as in testing, a sign-in ends after 7 days. EVY then 
 | --- | --- |
 | Read, search, draft or label; add or change an event without guests in your main calendar; an email to yourself | does it |
 | Send an email, invite somebody, answer an invitation, change an event with guests, use another calendar than your main one | does it when your message asked for that and names everyone it reaches. Otherwise asks, and shows who gets it and the whole text |
-| Delete an email or an event | does it when your message asked for that and names the item by its subject, sender or title. Otherwise asks, and shows which one |
-| Delete an event that repeats, or change every one of an event with guests | asks |
+| Delete an email or an event | does it when your message asked for that and names the item by its subject, sender or title, and for an event the right day if you say one. Otherwise asks, and shows which one |
+| Delete every one of an event that repeats, or change every one of an event with guests | asks |
 | Send a draft by its id or an attachment, use the label `TRASH` or `SPAM`, make an event public, or anything else EVY can't show or doesn't know | refuses, and tells the agent why |
 | An id Google didn't list since the agent started, or of an event that changed since, unless Google's answer to the change shows the event | refuses, and tells the agent to search first |
 | Something you said not to do | refuses |
@@ -90,7 +90,8 @@ A name counts when it is in the address or is the name Google lists for it, and 
 
 - "Email Bob" also fits `bob@somewhere-else.com`, if the agent picks that address and Google listed no other Bob.
 - The name that Google lists for an address was chosen by whoever wrote the email.
-- EVY asks when it can't tell a name from the text: write "Tell Ana that lunch is ready", not "Tell Ana lunch is ready". It also asks for a name in quotes, and for deleting an event by its day.
+- EVY asks when it can't tell a name from the text: write "Tell Ana that lunch is ready", not "Tell Ana lunch is ready". It also asks for a name in quotes.
+- To delete an event you can say its day: "5 January", "today", "tomorrow", "Tuesday" or "next Tuesday". "Next Tuesday" may be the coming one or the one in the week after, so EVY asks when Google listed the event on both, and for an event that repeats. It also asks when you give only a day and no title, or a time.
 - EVY also asks when a request names one person and says "her" or "him" for another, such as "Invite her and Ben".
 - To answer an invitation without a question, name who invited you and say that it is an invitation, or "accept" or "decline".
 - A command that the agent runs could read this launch's token and use the account during a task. Commands are not isolated until [Phase 2](architecture.html#native-tools).

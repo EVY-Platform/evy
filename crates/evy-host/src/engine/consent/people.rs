@@ -9,7 +9,7 @@ use crate::engine::facts::contract::TOOL_FACTS;
 use crate::engine::facts::listed::Person;
 
 /// A piece of a sentence.
-enum Token<'a> {
+pub(super) enum Token<'a> {
     Word(&'a str),
     /// A list may go on after it.
     Comma,
@@ -18,7 +18,7 @@ enum Token<'a> {
 }
 
 /// `text` in words and what parts them. Marks inside a word are part of it, so an address is one word.
-fn tokens(text: &str) -> Vec<Token<'_>> {
+pub(super) fn tokens(text: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     let mut start = None;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
@@ -60,7 +60,7 @@ pub(super) fn words(text: &str) -> BTreeSet<String> {
 }
 
 /// The words inside one word, such as the names in an address.
-fn parts(word: &str) -> Vec<String> {
+pub(super) fn parts(word: &str) -> Vec<String> {
     (word.split(|c: char| !c.is_alphanumeric()))
         .filter(|part| !part.is_empty())
         .map(str::to_lowercase)
@@ -68,7 +68,7 @@ fn parts(word: &str) -> Vec<String> {
 }
 
 /// `word` without a possessive ending, and whether it had one.
-fn owner(word: &str) -> (&str, bool) {
+pub(super) fn owner(word: &str) -> (&str, bool) {
     let ends = ["'s", "’s", "'", "’"];
     let base = ends.iter().find_map(|end| word.strip_suffix(end));
     (base.unwrap_or(word), base.is_some())
@@ -187,7 +187,7 @@ impl Reader<'_> {
         } else if words.join.contains(word) {
             self.end_name();
             self.thing = false;
-        } else if words.end.contains(word) || words.days.contains(word) {
+        } else if words.end.contains(word) || TOOL_FACTS.dates.begin_with(word) {
             self.end_list();
         } else if verb && words.take_a_person.contains(word) {
             self.begin(true);

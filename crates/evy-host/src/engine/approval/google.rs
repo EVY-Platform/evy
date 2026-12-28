@@ -6,11 +6,35 @@
 
 use evy_contracts::fill;
 
+use super::reading::Intent;
+use super::{Approvals, CheckedOp};
 use crate::acp::{PermissionReply, PermissionRequest};
 use crate::engine::Core;
+use crate::engine::consent;
+use crate::engine::facts::Shown;
 use crate::engine::facts::contract::{Choice, TOOL_FACTS, google_server, google_servers};
+use crate::engine::intent::coverage;
 use crate::engine::launched::CallState;
+use crate::engine::policy::Coverage;
 use crate::runtime::profiles::pi_server_name;
+
+impl Core {
+    /// What of the step in `entry` my message of this turn asks for.
+    pub(super) fn asked_of(&self, approvals: &Approvals, entry: &CheckedOp) -> Coverage {
+        let (op, spent) = (&entry.op, &approvals.consumed);
+        let Intent::Ready { text, candidates } = &approvals.intent else {
+            return Coverage::none(op);
+        };
+        let account = (self.launched.as_ref()).and_then(|launched| launched.account.as_ref());
+        match (&entry.shown, account) {
+            (Shown::Google(step), Some(account)) => {
+                let today = self.clock.today();
+                consent::covers(candidates, text, op, (step, account), spent, today)
+            }
+            _ => coverage::match_intent(candidates, text, op, spent),
+        }
+    }
+}
 
 /// What becomes of a question of a Google server.
 pub(super) enum Google {

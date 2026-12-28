@@ -8,6 +8,7 @@ use std::fmt;
 
 use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::ResultEnvelope;
+use jiff::civil::Date;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -53,6 +54,12 @@ pub(crate) enum Series {
 }
 
 impl Event {
+    /// The day it begins, as its calendar shows it.
+    pub(crate) fn day(&self) -> Option<Date> {
+        const DATE: usize = "2027-01-05".len();
+        self.start.get(..DATE)?.parse().ok()
+    }
+
     fn is_part_of(&self, whole: &str) -> bool {
         matches!(&self.series, Series::Part(of) if of == whole)
     }

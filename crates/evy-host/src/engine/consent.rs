@@ -8,9 +8,11 @@
 
 use std::collections::BTreeSet;
 
+use jiff::civil::Date;
+
 use super::facts::accounts::Step;
 use super::facts::contract::{Line, TOOL_FACTS, ToolRule};
-use super::facts::listed::{Account, Item, Person};
+use super::facts::listed::{Account, Item, Person, Series};
 use super::intent::contract::{INTENT, Term, spoken};
 use super::intent::{Candidate, Candidates, Exclusion, OwnerText};
 use super::policy::table::{EffectKind, Kind, PERMISSIONS};
@@ -19,17 +21,20 @@ use super::policy::{Coverage, Operation, TaskSource};
 /// The nature of a step on an email, as opposed to one in the calendar.
 const EMAIL: &str = "correspondence";
 
+mod days;
 mod people;
+use days::On;
 use people::{Name, Read, all_words, read, words};
 
 /// What of `op`, which is `step` in `account`, the `candidates` read from my `message` cover. Those whose
-/// index is in `spent` were used for another step.
+/// index is in `spent` were used for another step. I wrote the message `today`.
 pub(super) fn covers(
     candidates: &Candidates,
     message: &str,
     op: &Operation,
     (step, account): (&Step, &Account),
     spent: &BTreeSet<usize>,
+    today: Option<Date>,
 ) -> Coverage {
     let mut coverage = Coverage::none(op);
     if op.source() != TaskSource::Interactive || candidates.validate(message).is_err() {
@@ -57,7 +62,7 @@ pub(super) fn covers(
             && !candidates.takes_back(&request.evidence)
             && request.kind == Kind::Action
             && means(&step.rule.asked_by, &request.operation)
-            && asks_for(request, &message, step, account)
+            && asks_for(request, &message, step, account, today)
     };
     if let Some((at, _)) = candidates.requests.iter().enumerate().find(asks) {
         coverage.kinds.insert(Kind::Action);
@@ -72,7 +77,13 @@ fn means(verbs: &[String], verb: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(verb.trim()))
 }
 
-fn asks_for(request: &Candidate, message: &OwnerText, step: &Step, account: &Account) -> bool {
+fn asks_for(
+    request: &Candidate,
+    message: &OwnerText,
+    step: &Step,
+    account: &Account,
+    today: Option<Date>,
+) -> bool {
     let deletes = step.rule.effect == EffectKind::Delete;
     // Nothing says that I mean every one of an event that repeats.
     if step.whole_series() && (deletes || !step.people.is_empty()) {
@@ -84,7 +95,7 @@ fn asks_for(request: &Candidate, message: &OwnerText, step: &Step, account: &Acc
     if step.answer.is_some_and(|answer| !gives(&said, answer)) {
         return false;
     }
-    if deletes && !names_the_item(request, &said, message, step, account) {
+    if deletes && !names_the_item(request, &said, message, step, account, today) {
         return false;
     }
     let (nature, verb) = (&step.rule.nature, request.operation.trim().to_lowercase());
@@ -135,30 +146,55 @@ fn gives(said: &str, answer: &[String]) -> bool {
 }
 
 /// Whether every word of `request` that tells one thing from another is one of the item, and of no other
-/// item that Google named.
+/// item that Google named. The days in it are those of an event.
 fn names_the_item(
     request: &Candidate,
     said: &str,
     message: &OwnerText,
     step: &Step,
     account: &Account,
+    today: Option<Date>,
 ) -> bool {
     let Some((of, id, item)) = &step.acts_on else {
         return false;
     };
-    let mut telling = telling_words(&request.target, step);
-    if !telling.is_subset(&words(&message.until(None))) {
+    let target = telling_words(words(&request.target), step);
+    if !target.is_subset(&words(&message.until(None))) {
         return false;
     }
-    telling.extend(telling_words(said, step));
-    let named = |item: &Item| telling.is_subset(&item_words(item));
-    !telling.is_empty() && named(item) && !account.others(*of, id).any(named)
+    let (target, said) = (days::read(&request.target, today), days::read(said, today));
+    let mut telling = telling_words(target.words, step);
+    telling.extend(telling_words(said.words, step));
+    let days: Vec<_> = target.days.into_iter().chain(said.days).collect();
+    let fits = |item: &Item, enough: &dyn Fn(On) -> bool| {
+        let known = item_words(item);
+        let on = |day: &days::Day| match item {
+            Item::Event(event) => enough(day.has(event)),
+            Item::Email { .. } => false,
+        };
+        telling.is_subset(&known) && (days.iter()).all(|day| day.words.is_subset(&known) || on(day))
+    };
+    // One of an event that repeats has a day, and the event itself has none.
+    let dated = !days.is_empty() && matches!(series(item), Some(Series::Part(_)));
+    let another = |item: &Item| {
+        let whole = matches!(series(item), Some(Series::Whole));
+        !(dated && whole) && fits(item, &|on| on != On::Not)
+    };
+    !telling.is_empty()
+        && fits(item, &|on| on == On::Surely)
+        && !account.others(*of, id).any(another)
 }
 
-/// The words of `text` that may tell one thing from another: neither the kind of thing, nor what is done
-/// with it, nor words that only join others. A day stays: an item has none that EVY can compare, so a
-/// request with one is unclear.
-fn telling_words(text: &str, step: &Step) -> BTreeSet<String> {
+fn series(item: &Item) -> Option<&Series> {
+    match item {
+        Item::Event(event) => Some(&event.series),
+        Item::Email { .. } => None,
+    }
+}
+
+/// Those of `words` that may tell one thing from another: neither the kind of thing, nor what is done
+/// with it, nor words that only join others.
+fn telling_words(words: BTreeSet<String>, step: &Step) -> BTreeSet<String> {
     let kinds = &TOOL_FACTS.accounts.kinds[&step.rule.nature];
     let people = &TOOL_FACTS.people;
     let common = |word: &String| {
@@ -172,10 +208,7 @@ fn telling_words(text: &str, step: &Step) -> BTreeSet<String> {
             || PERMISSIONS.intent.operations.contains_key(word)
             || means(&step.rule.forbidden_by, word)
     };
-    words(text)
-        .into_iter()
-        .filter(|word| !common(word))
-        .collect()
+    words.into_iter().filter(|word| !common(word)).collect()
 }
 
 fn item_words(item: &Item) -> BTreeSet<String> {
@@ -239,7 +272,7 @@ fn forbids(
             Forbids::Perhaps
         };
     }
-    let telling = telling_words(&exclusion.target, step);
+    let telling = telling_words(words(&exclusion.target), step);
     let this = if telling.is_empty() {
         // "Don't send it": the one at hand, unless I ask for another just like it.
         let same = |request: &Candidate| means(&step.rule.asked_by, &request.operation);

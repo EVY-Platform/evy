@@ -4,9 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use evy_contracts::record::{ConversationBody, short_id};
-use evy_contracts::schedule::{
-    Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
-};
+use evy_contracts::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
 use evy_contracts::utc::format_utc_ms;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -14,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::clock::host_time_zone;
 use super::recover_state::step_digest;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
@@ -689,10 +688,6 @@ struct ScheduleInput {
     starts_at: String,
     time_zone: Option<String>,
     recurrence: Frequency,
-}
-
-fn host_time_zone() -> Option<TimeZone> {
-    time_zone(&iana_time_zone::get_timezone().ok()?)
 }
 
 #[derive(Deserialize)]
