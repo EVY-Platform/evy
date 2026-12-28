@@ -17,7 +17,8 @@ use evy_host::fresh::now_ms;
 use evy_host::runtime::profiles;
 use gpui_kit::test::TestWindowExt as _;
 
-use crate::{FX, Scene, ferry, replying};
+use crate::replies::replying;
+use crate::{FX, Scene, ferry};
 
 /// The parts of a first start, two of them not ready.
 fn parts_getting_ready() -> Vec<PartStatus> {
