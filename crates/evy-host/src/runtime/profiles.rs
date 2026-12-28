@@ -14,6 +14,7 @@
 //! is what a new one names). `profile_files.rs` applies the rules.
 
 mod google;
+mod hermes_mcp;
 mod pi_mcp;
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
+use self::hermes_mcp::hermes_http_server;
 use self::pi_mcp::PiMcp;
 pub(crate) use self::pi_mcp::pi_server_name;
 use crate::config::claude::CLAUDE;
@@ -32,7 +34,7 @@ use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
-use crate::runtime::endpoints::{ToolEndpoint, below};
+use crate::runtime::endpoints::ToolEndpoint;
 use crate::runtime::native_tools;
 use crate::runtime::profile_files::FileRules;
 
@@ -646,18 +648,6 @@ pub(crate) fn render_hermes(
         config["mcp_servers"] = Value::Object(servers);
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
-}
-
-/// Hermes' entry of EVY's own tools, or of Google's server `google`, which EVY has below them. The
-/// address and the token are other ones at every start of the host, so they are in the profile's `.env`
-/// ([`hermes_env`]) and `config.yaml` stays the same.
-fn hermes_http_server(google: Option<&str>) -> Value {
-    let names = &native_tools::hermes().tools_env;
-    let tools = format!("${{{}}}", names.url);
-    json!({
-        "url": google.map_or_else(|| tools.clone(), |name| below(&tools, name)),
-        "headers": {"Authorization": format!("${{{}}}", names.authorization)},
-    })
 }
 
 /// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway

@@ -10,6 +10,7 @@
 //! [`super::policy::assess`] does that from the facts.
 
 pub(crate) mod accounts;
+mod answer;
 pub(crate) mod contract;
 pub(crate) mod listed;
 mod observe;
@@ -18,13 +19,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
-use evy_contracts::runtime_names::{ResultEnvelope, mcp_tool_name};
-use evy_contracts::{Denial, MCP, PREFLIGHT};
+use evy_contracts::runtime_names::mcp_tool_name;
+use evy_contracts::{Denial, MCP};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use self::accounts::Step;
+use self::answer::reported_answer;
 use self::contract::{AccountTool, BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
 use self::listed::Account;
 use super::intent::PageQuestion;
@@ -554,25 +555,6 @@ impl Pages {
         }
         Some(pages)
     }
-}
-
-/// The answer of a tool's server in the `result` a hook reports, which is JSON: its structured content.
-/// With the `envelope` of a runtime that keeps only the text of an answer that has both, that text too,
-/// which says the same.
-fn reported_answer<T: DeserializeOwned>(
-    result: &str,
-    envelope: Option<&ResultEnvelope>,
-) -> Option<T> {
-    let mut reported: Map<String, Value> = serde_json::from_str(result).ok()?;
-    let structured = reported.remove(&PREFLIGHT.report.structured_content);
-    let answer = match structured.filter(|answer| !answer.is_null()) {
-        Some(structured) => structured,
-        None => match reported.remove(&envelope?.result)? {
-            Value::String(text) => serde_json::from_str(&text).ok()?,
-            value => value,
-        },
-    };
-    serde_json::from_value(answer).ok()
 }
 
 /// What EVY reads of a listing step's answer: the browser server's structured content (its

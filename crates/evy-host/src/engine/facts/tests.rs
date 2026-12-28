@@ -2,6 +2,7 @@ use super::fixture::{self, fixture_paths};
 use super::*;
 use crate::engine::policy::table::{AccessLabel, ActionLabel, Risk};
 use crate::engine::policy::{Operation, TurnContext, assess};
+use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/tool-facts.json`.

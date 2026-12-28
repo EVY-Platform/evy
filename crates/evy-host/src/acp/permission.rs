@@ -286,7 +286,7 @@ impl fmt::Debug for PermissionChoice {
 pub enum PermissionReply {
     /// The id of one of the request's options, allowing or refusing.
     Selected(String),
-    /// Words of EVY's own, for a request that [takes them](PermissionRequest::takes_text).
+    /// Words of EVY's own, for a request that takes them.
     Text(String),
     Cancelled,
 }

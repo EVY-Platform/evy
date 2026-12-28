@@ -11,8 +11,8 @@ use jiff::civil::Date;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::answer::reported_answer;
 use super::contract::{IdOf, Listing};
-use super::reported_answer;
 
 /// Somebody else of whom an answer of Google's had the address.
 #[derive(Clone)]

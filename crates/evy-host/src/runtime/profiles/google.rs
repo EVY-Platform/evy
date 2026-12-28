@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::hermes_http_server;
+use super::hermes_mcp::hermes_http_server;
 use super::pi_mcp::{PiMcp, pi_server_name};
 use crate::config::google::{GOOGLE, Server};
 use crate::runtime::endpoints::ToolEndpoint;

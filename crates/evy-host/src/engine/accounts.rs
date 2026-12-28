@@ -1,5 +1,5 @@
 //! My Google account: connecting it, removing it, and giving both agents Google's servers or taking
-//! them away. The agents then use the account themselves ([`crate::tools::google::forward`]).
+//! them away. The agents then use the account themselves (`tools::google::forward`).
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::RuntimeKind;
