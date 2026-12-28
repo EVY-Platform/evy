@@ -16,14 +16,18 @@ use crate::store::holds_tables;
 /// The data folder while this process uses it. No other EVY opens it before every share is gone.
 pub(super) struct Folder {
     pub(super) local: LocalFile,
+    /// It had no chats when this EVY took it.
+    pub(super) is_new: bool,
     _lock: HostLock,
 }
 
 impl Folder {
     pub(super) fn take(layout: &DataLayout) -> Result<Folder> {
         let lock = layout.lock()?;
+        let local = LocalFile::open(&layout.local_file())?;
         Ok(Folder {
-            local: LocalFile::open(&layout.local_file())?,
+            is_new: !local.is_set_up(StoreName::Chat),
+            local,
             _lock: lock,
         })
     }

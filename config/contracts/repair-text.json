@@ -34,6 +34,7 @@
   "steps": {
     "downloading": "downloading",
     "downloading_part": "downloading, {percent}%",
+    "downloading_sized": "downloading, {percent}% ({size})",
     "gigabytes": "{got} of {all} GB"
   },
   "status_line": {
@@ -107,6 +108,16 @@
       "no_update": "no update of it waits for its check",
       "repeated": "it broke again soon after EVY fixed it"
     }
+  },
+  "first_start": {
+    "installing": "EVY is installing {what}. I can type now. My messages wait until EVY is ready.",
+    "ready": "EVY is ready.",
+    "model": "its own copy of the model",
+    "server": "{names} to run the local model",
+    "agent": "{names} to handle my requests",
+    "step_checker": "{names} to check each step",
+    "names": { "between": ", ", "last": " and " },
+    "what": { "between": ", ", "last": ", and " }
   },
   "browser": {
     "off": "Browser tools are off: {reason}. EVY tries again the next time {agent} starts. Everything else works.",

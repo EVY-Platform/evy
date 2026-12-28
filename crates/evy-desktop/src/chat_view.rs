@@ -238,6 +238,11 @@ impl ChatView {
         chats
     }
 
+    /// No chat is open, and nothing is typed for a new one.
+    pub(crate) fn is_unused(&self, cx: &App) -> bool {
+        self.open.is_none() && self.composer.read(cx).value().trim().is_empty()
+    }
+
     pub fn title(&self) -> SharedString {
         let title = self.open.as_ref().and_then(|_| {
             self.saved_title

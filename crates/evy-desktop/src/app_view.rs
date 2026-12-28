@@ -10,7 +10,7 @@
 //! finished. GPUI's `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that
 //! bypasses the window waits for the engine that long at most; the next start cleans up what is left.
 
-use evy_contracts::messages::SettingsPage;
+use evy_contracts::messages::{EvyMessage, FIRST_START, SettingsPage};
 use evy_host::api::{Command, Commands, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
@@ -72,6 +72,8 @@ pub struct AppView {
     sidebar_width: f32,
     debug_width: f32,
     tools_width: f32,
+    /// The message about all that EVY installs came.
+    first_start_shown: bool,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
@@ -199,6 +201,7 @@ impl AppView {
             sidebar_width: settings.layout.sidebar.width,
             debug_width: settings.layout.debug_panel.width,
             tools_width: settings.layout.tools_panel.width,
+            first_start_shown: false,
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
@@ -288,7 +291,27 @@ impl AppView {
         self.shutdown
     }
 
+    /// Opens the chat of the message about all that EVY installs, as I would not look for it in the list:
+    /// once, and not over what I do.
+    fn show_first_start(
+        &mut self,
+        message: &EvyMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if message.subject != FIRST_START || std::mem::replace(&mut self.first_start_shown, true) {
+            return;
+        }
+        if message.open && self.chat.read(cx).is_unused(cx) {
+            let chat = Some(message.conversation_id.clone());
+            self.chat.update(cx, |view, cx| view.open(chat, window, cx));
+        }
+    }
+
     pub fn apply_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
+        if let Event::MessageChanged(message) = event {
+            self.show_first_start(message, window, cx);
+        }
         match event {
             Event::Log(line) => {
                 let line = line.clone();

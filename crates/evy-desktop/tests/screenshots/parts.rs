@@ -4,7 +4,7 @@ use anyhow::Result;
 use evy_contracts::accounts::{GoogleAccount, GoogleAccounts};
 use evy_contracts::answers::{Choice, Layer, Source};
 use evy_contracts::fill;
-use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind, STOP_FIX};
+use evy_contracts::messages::{EvyMessage, FIRST_START, MessageButton, MessageKind, STOP_FIX};
 use evy_contracts::parts::{
     Blocked, FixKind, PartHealth, PartId, PartStatus, REPAIR_TEXT, troubles,
 };
@@ -172,6 +172,52 @@ pub(super) fn scene_fixing(scene: &mut Scene) -> Result<()> {
     };
     scene.set_snapshot(|s| s.messages = vec![fix.clone()]);
     say(scene, fix)
+}
+
+/// A computer that EVY is new to: the chat of its first message opened by itself.
+pub(super) fn scene_first_start(scene: &mut Scene) -> Result<()> {
+    let texts = &REPAIR_TEXT.first_start;
+    let names =
+        |names: &[&str]| -> Vec<String> { names.iter().copied().map(str::to_owned).collect() };
+    let what = [
+        (PartId::Ollama, names(&["Ollama"])),
+        (PartId::LocalModel, names(&[&texts.model])),
+        (PartId::Classifier, names(&["the step checker’s library"])),
+        (
+            PartId::Pi,
+            names(&["Node.js", "browser support", "Pi", "Pi's ACP adapter"]),
+        ),
+    ]
+    .map(|(part, names)| texts.purpose(part, &names));
+    let step = |part: PartId, name: &str, step: &str| {
+        let doing = &REPAIR_TEXT.fix.of_part(part, FixKind::Install).doing;
+        let doing = fill(doing, &[("name", name)]);
+        fill(&REPAIR_TEXT.fix.step, &[("doing", &doing), ("step", step)])
+    };
+    let steps = REPAIR_TEXT
+        .steps
+        .download(Some(3_700_000_000), Some(8_900_000_000));
+    let progress = [
+        step(PartId::LocalModel, "the model EVY thinks with", &steps),
+        step(PartId::Pi, "Pi", "preparing Pi…"),
+    ];
+    let stop = MessageButton::answer(STOP_FIX, &REPAIR_TEXT.fix.stop);
+    let text = fill(&texts.installing, &[("what", &texts.what.of(&what))]);
+    let message = EvyMessage {
+        conversation_id: "first-start".into(),
+        kind: MessageKind::Fix,
+        progress: Some(progress.join("\n")),
+        ..said(FIRST_START, text, vec![stop])
+    };
+    scene.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Starting;
+        s.blocked = Some(Blocked::GettingReady {
+            parts: parts_getting_ready(),
+        });
+        s.parts = parts_getting_ready();
+        s.messages = vec![message.clone()];
+    });
+    say(scene, message)
 }
 
 fn say(scene: &mut Scene, message: EvyMessage) -> Result<()> {

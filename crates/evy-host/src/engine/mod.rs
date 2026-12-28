@@ -26,6 +26,7 @@ mod clock;
 mod consent;
 mod data_folder;
 pub(crate) mod facts;
+mod first_start;
 mod fixes;
 mod fixes_held;
 mod fixes_said;
@@ -481,6 +482,7 @@ impl Core {
         if !self.refresh_grants() {
             return;
         }
+        self.begin_first_start().await;
         self.start_checker();
         self.load_accounts();
 

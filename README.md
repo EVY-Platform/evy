@@ -37,7 +37,7 @@ cargo build && cargo run -p evy-desktop
 
 The status line says **Ready** once every part EVY needs works. A message you send before that waits and goes out by itself. Press ⌘D (Ctrl+D on Linux) to inspect the runtime, model, peers and logs.
 
-The first start needs an internet connection and takes a while. EVY uses the Ollama and the agent (Pi or Hermes) this computer has, and installs what is missing with the official installers. That can ask for an administrator's password. It also downloads the model:
+The first start needs an internet connection and takes a while. EVY uses the Ollama and the agent (Pi or Hermes) this computer has, and installs what is missing with the official installers. That can ask for an administrator's password. A chat that opens by itself says what EVY installs and how far it is, with **Stop**. It also downloads the model:
 
 | System | Model | Size |
 | --- | --- | ---: |

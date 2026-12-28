@@ -30,6 +30,8 @@ EVY asks before it reads my banking or uses my passwords, whichever way it gets 
 
 ### When EVY needs a repair
 
+The first time EVY starts on a computer, one message says what it installs and shows how far it is. I can already type, and I can stop it.
+
 If a required part breaks, EVY pauses my task and fixes the part by itself. A message says what it is doing, and I can stop it. My task carries on once the part works, under its usual [permission rules](phase_1_specs.md#permissions). If my agent can't be fixed, EVY uses the other one until mine works again. If nothing helps, EVY tells me what is wrong, what it tried and what I can do.
 
 If my saved chats or permissions won't open, I can try again or start with new ones. EVY keeps the old file. It never brings back access I withdrew.
