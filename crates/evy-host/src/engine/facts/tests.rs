@@ -227,7 +227,7 @@ fn browser_step(
         subjects,
         account: None,
     };
-    derive(paths, tool, rule, arguments, &known)
+    derive(paths, rule, arguments, &known)
 }
 
 fn known(pages: &Pages) -> BTreeMap<String, String> {

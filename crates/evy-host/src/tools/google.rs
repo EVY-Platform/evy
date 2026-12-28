@@ -33,15 +33,15 @@ enum Store {
     Reading,
     /// `None`: no account is connected.
     Read(Option<Connected>),
-    /// Why it cannot be used.
-    Failed(String),
+    /// Why it cannot be used, and the task it was last read in, if any.
+    Failed { why: String, turn: Option<u64> },
 }
 
 impl Store {
     fn connected(&self) -> Option<&Connected> {
         match self {
             Store::Read(connected) => connected.as_ref(),
-            Store::Reading | Store::Failed(_) => None,
+            Store::Reading | Store::Failed { .. } => None,
         }
     }
 }
@@ -67,6 +67,8 @@ pub(crate) struct NotRead;
 #[derive(Debug)]
 enum NoToken {
     NotConnected,
+    /// The account that is connected is not the one the agent was started with.
+    Another,
     SignedOut,
     Failed(String),
 }
@@ -77,6 +79,9 @@ impl fmt::Display for NoToken {
         match self {
             NoToken::NotConnected => f.write_str(
                 "No Google account is connected to EVY. The owner can connect one in EVY's Tools panel.",
+            ),
+            NoToken::Another => f.write_str(
+                "The owner connected another Google account. It can be used after this task, once EVY has started the agent again.",
             ),
             NoToken::SignedOut => f.write_str(
                 "Google ended the sign-in of the owner's account. The owner must connect it again in EVY's Tools panel.",
@@ -95,8 +100,8 @@ pub(crate) struct Google {
     saving: tokio::sync::Mutex<()>,
     /// Held while a token is renewed, so that requests that need one at the same time share it.
     renewing: tokio::sync::Mutex<()>,
-    /// Told when Google ended the sign-in.
-    on_end: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Told when what the app shows changed during a request of an agent.
+    on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Google {
@@ -113,7 +118,7 @@ impl Google {
             store: Mutex::new(Store::Reading),
             saving: tokio::sync::Mutex::new(()),
             renewing: tokio::sync::Mutex::new(()),
-            on_end: OnceLock::new(),
+            on_change: OnceLock::new(),
         })
     }
 
@@ -121,14 +126,26 @@ impl Google {
         self.store.lock().expect("google store lock")
     }
 
-    /// `told` runs each time Google ends the sign-in. Only the first counts.
-    pub(crate) fn when_ended(&self, told: impl Fn() + Send + Sync + 'static) {
-        self.on_end.get_or_init(|| Box::new(told));
+    /// `told` runs each time Google ends the sign-in, and when the secret store could be read after all.
+    /// Only the first counts.
+    pub(crate) fn when_changed(&self, told: impl Fn() + Send + Sync + 'static) {
+        self.on_change.get_or_init(|| Box::new(told));
+    }
+
+    fn changed(&self) {
+        if let Some(told) = self.on_change.get() {
+            told();
+        }
     }
 
     /// Reads the sign-in from the secret store, unless it was read. Until then no account is connected. A
     /// copy of EVY with no Google client has none.
     pub(crate) async fn load(&self) {
+        self.read_in(None).await;
+    }
+
+    /// [`Google::load`] in the task `turn`.
+    async fn read_in(&self, turn: Option<u64>) {
         let _saving = self.saving.lock().await;
         if self.settings.client.is_none() || matches!(*self.store(), Store::Read(_)) {
             return;
@@ -146,7 +163,10 @@ impl Google {
                 account,
                 access: Access::None,
             })),
-            Err(e) => Store::Failed(format!("{e:#}")),
+            Err(e) => Store::Failed {
+                why: format!("{e:#}"),
+                turn,
+            },
         };
         *self.store() = store;
     }
@@ -159,7 +179,7 @@ impl Google {
             signed_out: matches!(connected.access, Access::Ended),
         });
         let failure = match &*store {
-            Store::Failed(why) => Some(why.clone()),
+            Store::Failed { why, .. } => Some(why.clone()),
             Store::Reading | Store::Read(_) => None,
         };
         GoogleAccounts {
@@ -177,7 +197,7 @@ impl Google {
         }
         match &*self.store() {
             Store::Read(connected) => Ok(connected.as_ref().map(|c| c.account.email.clone())),
-            Store::Reading | Store::Failed(_) => Err(NotRead),
+            Store::Reading | Store::Failed { .. } => Err(NotRead),
         }
     }
 
@@ -187,7 +207,7 @@ impl Google {
         let client = (self.settings.client.clone())
             .context("this copy of EVY has no Google client yet, so no account can be connected")?;
         self.load().await;
-        if let Store::Failed(why) = &*self.store() {
+        if let Store::Failed { why, .. } = &*self.store() {
             bail!("EVY has nowhere safe to keep the sign-in: {why}");
         }
         SignIn::start(&self.settings, client).await
@@ -260,17 +280,33 @@ impl Google {
         (!ended).then_some(account.email)
     }
 
-    /// An access token that is good for a while, and not `refused`, which Google took no more. Google's
-    /// word that the sign-in ended counts until the owner signs in again.
-    async fn token(&self, refused: Option<&str>) -> Result<String, NoToken> {
-        let reading = matches!(*self.store(), Store::Reading);
-        if reading {
-            self.load().await;
-        }
+    /// An access token for `account` that is good for a while, and not `refused`, which Google took no
+    /// more. Google's word that the sign-in ended counts until the owner signs in again. A secret store
+    /// that could not be read is read once more in each task, `turn`: it may ask the owner each time.
+    async fn token(
+        &self,
+        account: Option<&str>,
+        turn: Option<u64>,
+        refused: Option<&str>,
+    ) -> Result<String, NoToken> {
         let _renewing = self.renewing.lock().await;
+        let (read, failed) = match &*self.store() {
+            Store::Reading => (true, false),
+            Store::Failed { turn: last, .. } => (turn.is_some() && *last != turn, true),
+            Store::Read(_) => (false, false),
+        };
+        if read {
+            self.read_in(turn).await;
+            if failed && self.usable().is_ok() {
+                self.changed();
+            }
+        }
         let account = match &*self.store() {
             Store::Reading | Store::Read(None) => return Err(NoToken::NotConnected),
-            Store::Failed(why) => return Err(NoToken::Failed(why.clone())),
+            Store::Failed { why, .. } => return Err(NoToken::Failed(why.clone())),
+            Store::Read(Some(connected)) if account != Some(&connected.account.email) => {
+                return Err(NoToken::Another);
+            }
             Store::Read(Some(Connected { account, access })) => {
                 match access {
                     Access::Token(token)
@@ -322,10 +358,8 @@ impl Google {
         };
         connected.access = access;
         drop(store);
-        if token.is_err()
-            && let Some(told) = self.on_end.get()
-        {
-            told();
+        if token.is_err() {
+            self.changed();
         }
         token
     }

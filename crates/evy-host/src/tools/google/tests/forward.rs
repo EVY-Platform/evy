@@ -67,6 +67,7 @@ async fn route_with(change: impl FnOnce(&mut GoogleSettings)) -> Route {
     let (tools, _, _) = ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
     tools.use_google(f.google.clone());
     let endpoint = tools.issue_launch(1).tools.unwrap();
+    tools.lend_account(Some(ME.to_owned()));
     tools.publish(|stamp| stamp.turn = Some(TURN));
     Route {
         f,
@@ -221,11 +222,56 @@ async fn a_refused_token_is_renewed_once_and_the_request_repeated_once() {
     assert_eq!(r.tokens(), ["Bearer new", "Bearer newer"]);
 }
 
+/// The steps of a launch are judged by the account it has.
+#[tokio::test]
+async fn a_launch_never_reaches_another_account_than_its_own() {
+    let r = route().await;
+    r.will([renews("fresh")]);
+    // Another account is connected while Google refuses the token of the first.
+    let sign_in = r.f.google.sign_in().await.unwrap();
+    let page = sign_in.page.clone();
+    let (asked, was_asked) = oneshot::channel();
+    let (go, wait) = oneshot::channel();
+    let refuses = async {
+        asked.send(()).unwrap();
+        wait.await.unwrap();
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    r.will([does("POST /google-mail", refuses)]);
+    let connects = async {
+        was_asked.await.unwrap();
+        r.f.signs_in(&r.f.scopes(), "42", "work@example.com");
+        r.will([says("POST /revoke", 200, "")]);
+        let stop = CancellationToken::new();
+        let back = come_back(&page, "code=good", None);
+        let (connected, _) = tokio::join!(r.f.google.finish(sign_in, &stop), back);
+        connected.unwrap();
+        go.send(()).unwrap();
+    };
+    let (said, ()) = tokio::join!(r.refusal(CALL), connects);
+    assert!(said.contains("another Google account"), "{said}");
+    assert_eq!(r.tokens(), ["Bearer fresh"]);
+    for body in [CALL, LIST] {
+        assert_eq!(r.refusal(body).await, said);
+    }
+    assert!(r.tokens().is_empty());
+
+    // The next launch has the new one.
+    let endpoint = r.tools.issue_launch(2).tools.unwrap();
+    r.tools.lend_account(Some("work@example.com".to_owned()));
+    r.will([says("POST /google-mail", 200, "{}")]);
+    let list = (r.client.post(endpoint.server_url(MAIL)))
+        .header(header::AUTHORIZATION, endpoint.authorization())
+        .body(LIST);
+    assert_eq!(list.send().await.unwrap().text().await.unwrap(), "{}");
+    assert_eq!(r.tokens(), ["Bearer first"]);
+}
+
 #[tokio::test]
 async fn a_refused_renewal_signs_the_account_out() {
     let r = route().await;
     let (ended, told) = std::sync::mpsc::channel();
-    r.f.google.when_ended(move || ended.send(()).unwrap());
+    r.f.google.when_changed(move || ended.send(()).unwrap());
     let refuses = |status, error: &str| says("POST /token", status, json!({"error": error}));
     r.will([refuses(503, "unavailable")]);
     let said = r.refusal(LIST).await;
@@ -342,4 +388,34 @@ async fn a_removed_account_answers_no_request() {
     let said = r.refusal(LIST).await;
     assert!(said.contains("No Google account is connected"), "{said}");
     assert!(r.f.server.asked().is_empty());
+}
+
+/// The owner may unlock the secret store late. EVY looks again once for each task, as each look may ask
+/// them.
+#[tokio::test]
+async fn a_secret_store_that_was_locked_is_read_again_once_in_a_task() {
+    let r = route().await;
+    let (changed, told) = std::sync::mpsc::channel();
+    r.f.google.when_changed(move || changed.send(()).unwrap());
+    r.f.script.lock_secrets(true);
+    r.f.google.load().await;
+    let reads = || r.f.script.secrets.reads();
+    let before = reads();
+    for _ in 0..3 {
+        let said = r.refusal(CALL).await;
+        assert!(said.contains("locked"), "{said}");
+    }
+    assert_eq!(reads(), before + 1);
+    r.f.script.lock_secrets(false);
+    r.refusal(CALL).await;
+    r.tools.publish(|stamp| stamp.turn = None);
+    r.refusal(LIST).await;
+    assert_eq!(reads(), before + 1, "not before the next task");
+    assert!(told.try_recv().is_err());
+
+    r.tools.publish(|stamp| stamp.turn = Some(TURN + 1));
+    r.will([renews("fresh"), says("POST /google-mail", 200, "{}")]);
+    assert_eq!(r.send(CALL).await.text().await.unwrap(), "{}");
+    assert_eq!(reads(), before + 2);
+    told.try_recv().unwrap();
 }

@@ -19,7 +19,7 @@ impl Core {
         let google = self.accounts.google.clone();
         let tasks = self.tasks_tx.clone();
         let changed = || TaskMsg::Accounts(AccountsMsg::Changed);
-        google.when_ended(move || channel::tell(&tasks, changed()));
+        google.when_changed(move || channel::tell(&tasks, changed()));
         self.spawn_task(
             async move {
                 google.load().await;

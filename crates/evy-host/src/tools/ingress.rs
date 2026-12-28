@@ -40,6 +40,8 @@ pub(super) struct Ingress {
     /// The credentials of the launch that runs now. `None`: neither route opens.
     pub tokens: Option<Tokens>,
     pub stamp: Stamp,
+    /// The address of the Google account that the launch has.
+    pub account: Option<String>,
     /// The launch of an agent that is tried beside the one that runs, with its credentials.
     pub trial: Option<(u64, Tokens)>,
     /// The reasons the permission route logged a refusal for since that launch started.
@@ -68,6 +70,7 @@ impl Default for Ingress {
             now: Box::new(Instant::now),
             tokens: None,
             stamp: Stamp::default(),
+            account: None,
             trial: None,
             refused: HashSet::new(),
         }

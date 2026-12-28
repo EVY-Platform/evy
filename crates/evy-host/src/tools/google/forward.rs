@@ -73,10 +73,13 @@ async fn pass_on(state: &ForwardState, name: &str, request: Request) -> Result<R
     let calls = method == MCP.methods.tools_call;
     let google = state.google.get();
     let google = google.ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    // The one the engine judges this launch's steps by, which another may have replaced.
+    let account = state.ingress.lock().expect("ingress lock").account.clone();
     let failed = |why: &str| rpc_error(&id, RPC.codes.internal_error, why);
     let mut refused = None;
     loop {
-        let token = google.token(refused.as_deref()).await;
+        let token = google.token(account.as_deref(), came.turn, refused.as_deref());
+        let token = token.await;
         let token = token.map_err(|e| {
             let line = format!("{name}: no access token: {e}");
             state.log.warn(Component::Engine, line);

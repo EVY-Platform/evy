@@ -58,6 +58,9 @@ pub(crate) struct AccountRules {
     pub attendee: Vec<String>,
     /// By a tool's nature: the words that say what kind of thing it touches, and not which one.
     pub kinds: BTreeMap<String, BTreeSet<String>>,
+    /// A verb that asks for an email asks for a step in the calendar when one of these is said, and no
+    /// word for an email.
+    pub invitations: BTreeSet<String>,
 }
 
 /// One tool of an account.
@@ -75,9 +78,6 @@ pub(crate) struct AccountTool {
     pub forbidden_by: Vec<String>,
     /// What its result lists.
     pub lists: Option<Listing>,
-    /// Who gets something of a step on an event.
-    #[serde(default)]
-    pub tells: Tells,
     /// Every argument it takes. A step with any other is refused.
     pub arguments: BTreeMap<String, Argument>,
 }
@@ -89,15 +89,8 @@ pub(crate) enum Listing {
     Threads,
     Thread,
     Events,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Tells {
-    #[default]
-    Everyone,
-    /// An answer goes to who invited me.
-    Organizer,
+    /// The event it made or changed.
+    Event,
 }
 
 /// What kind of thing an id stands for.
@@ -161,6 +154,11 @@ pub(crate) struct PeopleWords {
     /// does not read days.
     pub days: BTreeSet<String>,
     pub end: BTreeSet<String>,
+    /// Right after a name, and after what the named person gets, it begins what to say: "tell Ana that".
+    pub clause: String,
+    /// They come before a person only until somebody is named and something else follows. After that they
+    /// are part of what to say.
+    pub once: BTreeSet<String>,
     /// What follows is what to say, or nobody to reach.
     pub then_the_text: BTreeSet<String>,
 }
@@ -274,7 +272,8 @@ impl AccountRules {
             let known = (tool.asked_by.iter()).all(|verb| verbs.contains_key(verb));
             ensure!(known && !tool.asked_by.is_empty(), "{name}: unknown verb");
             let reads = tool.effect == EffectKind::Read;
-            ensure!(reads || tool.lists.is_none(), "{name} lists and changes");
+            let fits = |lists| reads != matches!(lists, Listing::Event);
+            ensure!(tool.lists.is_none_or(fits), "{name} lists and changes");
             let reaches = |argument: &Argument| matches!(argument, Argument::Reaches(_));
             ensure!(
                 !(reads && tool.arguments.values().any(reaches)),

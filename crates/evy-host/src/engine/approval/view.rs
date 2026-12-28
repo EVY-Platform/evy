@@ -86,7 +86,7 @@ fn wording(
     match (shown, check.kind) {
         (Shown::Account(step), _) => (
             &text.questions.account,
-            vec![("step", text.account_steps.words(step))],
+            vec![("step", text.account_steps.words(tool, step))],
             (text.account_steps.lines(step))
                 .map(|(label, value)| fact(label, value.to_owned()))
                 .collect(),

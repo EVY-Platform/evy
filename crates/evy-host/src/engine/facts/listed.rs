@@ -10,19 +10,19 @@ use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::ResultEnvelope;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::contract::{IdOf, Listing};
 
 /// Somebody else of whom an answer of Google's had the address.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Person {
     pub address: String,
     /// The names Google gave for it.
     pub names: BTreeSet<String>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Item {
     Email {
         subject: String,
@@ -32,7 +32,7 @@ pub(crate) enum Item {
     Event(Event),
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct Event {
     pub title: String,
     pub start: String,
@@ -43,17 +43,32 @@ pub(crate) struct Event {
     pub series: Series,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Series {
     Single,
-    /// One of an event that repeats.
-    Part,
+    /// One of the event that repeats and has this id.
+    Part(String),
     /// Every one of them.
     Whole,
 }
 
+impl Event {
+    fn is_part_of(&self, whole: &str) -> bool {
+        matches!(&self.series, Series::Part(of) if of == whole)
+    }
+
+    fn add_guests(&mut self, guests: &[Person]) {
+        for guest in guests {
+            let same = |known: &Person| known.address.eq_ignore_ascii_case(&guest.address);
+            if !self.guests.iter().any(same) {
+                self.guests.push(guest.clone());
+            }
+        }
+    }
+}
+
 /// What an id stands for. An id of an event is one of its calendar.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Key {
     of: IdOf,
     calendar: Option<String>,
@@ -100,18 +115,18 @@ impl Account {
     }
 
     /// Every other thing of the kind that Google named, besides `id`.
-    pub(super) fn others(&self, of: IdOf, id: &str) -> impl Iterator<Item = &Item> {
+    pub(crate) fn others(&self, of: IdOf, id: &str) -> impl Iterator<Item = &Item> {
         (self.items.iter())
             .filter(move |(key, _)| key.of == of && key.id != id)
             .map(|(_, item)| item)
     }
 
-    pub(super) fn people(&self) -> impl Iterator<Item = &Person> {
+    pub(crate) fn people(&self) -> impl Iterator<Item = &Person> + Clone {
         self.people.iter()
     }
 
     /// The one at `address`, with the names Google gave.
-    pub(super) fn person(&self, address: &str) -> Person {
+    pub(crate) fn person(&self, address: &str) -> Person {
         let address = address.trim();
         let known = |person: &&Person| person.address.eq_ignore_ascii_case(address);
         (self.people.iter()).find(known).cloned().unwrap_or(Person {
@@ -120,14 +135,47 @@ impl Account {
         })
     }
 
+    /// `addresses` are guests of the event `id`, of every one of it when it repeats, and of the whole
+    /// when it is one of those.
+    pub(super) fn invite(&mut self, calendar: Option<&str>, id: &str, addresses: &[&str]) {
+        let part_of = match self.item(IdOf::Event, calendar, id) {
+            Some(Item::Event(Event {
+                series: Series::Part(whole),
+                ..
+            })) => Some(whole.clone()),
+            _ => None,
+        };
+        let guests: Vec<Person> = (addresses.iter())
+            .filter(|address| !self.is_holder(address))
+            .map(|address| self.person(address))
+            .collect();
+        for (key, item) in &mut self.items {
+            let Item::Event(event) = item else { continue };
+            let same = key.id == id || part_of.as_deref() == Some(&key.id) || event.is_part_of(id);
+            if key.calendar.as_deref() == calendar && same {
+                event.add_guests(&guests);
+            }
+        }
+    }
+
+    /// `id` stands for nothing any more, and neither does any part of an event that repeats.
+    pub(super) fn forget(&mut self, of: IdOf, calendar: Option<&str>, id: &str) {
+        self.items.retain(|(key, item)| {
+            let part = matches!(item, Item::Event(event) if event.is_part_of(id));
+            key.of != of || key.calendar.as_deref() != calendar || (key.id != id && !part)
+        });
+    }
+
     /// Learns what the answer `result` lists. `calendar` is the one that was asked about, unless that
-    /// is the main one.
+    /// is the main one. The answer to a change is not believed when it has nobody of `guests`, who must
+    /// be guests now.
     pub(crate) fn learn(
         &mut self,
         lists: Listing,
         calendar: Option<&str>,
         result: &str,
         envelope: Option<&ResultEnvelope>,
+        guests: &[String],
     ) {
         match lists {
             Listing::Threads => {
@@ -138,6 +186,12 @@ impl Account {
             Listing::Thread => self.learn_thread(&answer(result, envelope)),
             Listing::Events => {
                 for event in answer::<Events>(result, envelope).events {
+                    self.learn_event(calendar, event);
+                }
+            }
+            Listing::Event => {
+                let event: GoogleEvent = answer(result, envelope);
+                if guests.is_empty() || event.attendees.iter().any(|one| self.is_guest(one)) {
                     self.learn_event(calendar, event);
                 }
             }
@@ -179,34 +233,38 @@ impl Account {
     }
 
     fn learn_event(&mut self, calendar: Option<&str>, event: GoogleEvent) {
-        let guests = (event.attendees.iter()).filter(|guest| !guest.resource);
-        let everybody: Vec<&Principal> = guests.chain(&event.organizer).collect();
-        for one in everybody {
+        let guests = (event.attendees.iter()).chain(&event.organizer);
+        for one in guests.filter(|one| !one.resource) {
             self.learn_person(&one.email, one.name.as_deref());
         }
-        let other = |one: &Principal| {
-            let other = !one.is_me && !one.email.trim().is_empty() && !self.is_holder(&one.email);
-            other.then(|| self.person(&one.email))
-        };
+        let other = |one: &Principal| self.is_guest(one).then(|| self.person(&one.email));
         let start = event.start.date_time.or(event.start.date);
         let mut item = Event {
             title: event.summary.unwrap_or_default(),
             start: start.unwrap_or_default(),
-            guests: (event.attendees.iter())
-                .filter(|guest| !guest.resource)
-                .filter_map(other)
-                .collect(),
+            guests: event.attendees.iter().filter_map(other).collect(),
             organizer: event.organizer.as_ref().and_then(other),
             series: Series::Single,
         };
         if let Some(series) = event.recurring_event_id {
-            item.series = Series::Whole;
-            self.keep(IdOf::Event, calendar, &series, Item::Event(item.clone()));
-            item.series = Series::Part;
+            let mut whole = item.clone();
+            whole.series = Series::Whole;
+            // Another one of it may have more guests.
+            if let Some(Item::Event(known)) = self.item(IdOf::Event, calendar, &series) {
+                whole.add_guests(&known.guests);
+            }
+            self.keep(IdOf::Event, calendar, &series, Item::Event(whole));
+            item.series = Series::Part(series);
         } else if !event.recurrence.is_empty() {
             item.series = Series::Whole;
         }
         self.keep(IdOf::Event, calendar, &event.id, Item::Event(item));
+    }
+
+    /// Whether it is somebody else, and no room.
+    fn is_guest(&self, one: &Principal) -> bool {
+        let known = !one.resource && !one.is_me && !one.email.trim().is_empty();
+        known && !self.is_holder(&one.email)
     }
 
     fn keep(&mut self, of: IdOf, calendar: Option<&str>, id: &str, item: Item) {
@@ -247,15 +305,14 @@ impl Account {
 /// all Hermes keeps of an answer that has both. An answer of any other shape lists nothing.
 fn answer<T: DeserializeOwned + Default>(result: &str, envelope: Option<&ResultEnvelope>) -> T {
     let read = || -> Option<T> {
-        let mut reported: Value = serde_json::from_str(result).ok()?;
-        let structured = reported[&PREFLIGHT.report.structured_content].take();
-        let answer = if structured.is_null() {
-            match reported[&envelope?.result].take() {
+        let mut reported: Map<String, Value> = serde_json::from_str(result).ok()?;
+        let structured = reported.remove(&PREFLIGHT.report.structured_content);
+        let answer = match structured.filter(|answer| !answer.is_null()) {
+            Some(structured) => structured,
+            None => match reported.remove(&envelope?.result)? {
                 Value::String(text) => serde_json::from_str(&text).ok()?,
                 value => value,
-            }
-        } else {
-            structured
+            },
         };
         serde_json::from_value(answer).ok()
     };

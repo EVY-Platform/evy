@@ -40,7 +40,7 @@ pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Shown {
     File {
         path: String,
@@ -119,7 +119,6 @@ pub(crate) struct Known<'a> {
 
 pub(crate) fn derive(
     paths: &PathContext,
-    tool: &str,
     rule: Option<&'static ToolRule>,
     arguments: &Value,
     known: &Known<'_>,
@@ -166,21 +165,20 @@ pub(crate) fn derive(
             page_facts(*effect, target, subjects)
         }
         Some(ToolRule::Notes { effect, shows }) => note(*effect, shows.as_deref().and_then(text)),
-        Some(ToolRule::Account(rule)) => account_step(tool, rule, arguments, account),
+        Some(ToolRule::Account(rule)) => account_step(rule, arguments, account),
         None => unresolved(Route::Api, Shown::Tool),
     }
 }
 
 /// A step in my Google account, which `account` has.
 pub(crate) fn account_step(
-    tool: &str,
     rule: &'static AccountTool,
     arguments: &Value,
     account: Option<&Account>,
 ) -> Derived {
     let private = local(&rule.nature, Route::Account, None, rule.effect);
     let read = (account.ok_or(Denial::NotEnabled))
-        .and_then(|account| accounts::step(tool, rule, arguments, account, private));
+        .and_then(|account| accounts::step(rule, arguments, account, private));
     match read {
         Ok((facts, step)) => Derived::of(facts, Shown::Account(Box::new(step))),
         Err(why) => Derived {
@@ -719,7 +717,7 @@ pub(crate) mod fixture {
             subjects,
             account: None,
         };
-        super::derive(&paths, &call.tool, rule, &call.arguments, &known)
+        super::derive(&paths, rule, &call.arguments, &known)
     }
 }
 

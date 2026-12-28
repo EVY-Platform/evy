@@ -194,6 +194,37 @@ async fn removing_the_account_waits_for_the_task_before_the_agent_starts_again()
     host.shutdown().await;
 }
 
+/// The agent of a task that runs has what it read of the other account, and EVY judged its steps by it.
+#[tokio::test]
+async fn an_account_i_connect_during_a_task_is_not_used_before_the_agent_starts_again() {
+    let (google, _) = google(Some("old@example.com")).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.start_with_google(&google).await;
+    waits::until("the restart", TIMING.timeout(), || {
+        fixture.fakes.pi.starts() == 2
+    })
+    .await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
+
+    fixture.fakes.pi.hold_turns().unwrap();
+    let (chat, _hook) = host.streaming(&FX.approvals.prompt).await;
+    assert_eq!(host.connect("code=good").await, StatusCode::OK);
+    let mine = |s: &HostSnapshot| s.google.account.as_ref().is_some_and(|a| a.email == ME);
+    host.wait_snap("the other account", mine).await;
+    let refusal = host.list_mail_tools().await["error"]["message"].to_string();
+    assert!(refusal.contains("another Google account"), "{refusal}");
+
+    assert!(host.stop(&chat).await.cancelled);
+    waits::until("the restart", TIMING.timeout(), || {
+        fixture.fakes.pi.starts() == 3
+    })
+    .await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(host.list_mail_tools().await, json!({"google": "answered"}));
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn i_am_told_why_an_account_was_not_connected_and_can_open_the_page_again() {
     let (google, _) = google(None).await;

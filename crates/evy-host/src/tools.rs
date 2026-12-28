@@ -167,8 +167,15 @@ impl ToolServer {
             launch,
             ..Stamp::default()
         };
+        ingress.account = None;
         ingress.refused.clear();
         endpoints
+    }
+
+    /// The launch that just got its tokens has the Google account `address`. Its requests to Google are
+    /// for that one only.
+    pub(crate) fn lend_account(&self, address: Option<String>) {
+        self.ingress.lock().expect("ingress lock").account = address;
     }
 
     /// Fresh tokens for the launch `launch` of an agent that is tried beside the one that runs, whose own

@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::engine::facts::accounts::tests::derived;
+use crate::engine::facts::accounts::tests::{ACCOUNT, derived};
 use crate::engine::facts::fixture::CONTEXT;
 use crate::engine::facts::{Derived, Shown};
 use crate::engine::policy::{self, Decision, Prediction, TaskSource};
@@ -91,7 +91,13 @@ impl Case {
             ..CONTEXT.turn.clone()
         };
         let op = Operation::new("op", turn, facts, self.arguments.clone()).unwrap();
-        let coverage = covers(&self.candidates(), &self.message, &op, step, &self.spent);
+        let coverage = covers(
+            &self.candidates(),
+            &self.message,
+            &op,
+            (step, &ACCOUNT),
+            &self.spent,
+        );
         let joined = policy::join(&policy::assess(&op), prediction);
         let expect = match policy::decide_check(&op, &joined, &coverage, &[]).decision {
             Decision::Proceed => Expect::Runs,
@@ -118,10 +124,18 @@ fn prediction(opinion: &str) -> Prediction {
 #[test]
 fn what_my_message_allows() {
     for opinion in ["clear", "flag"] {
-        for case in &FX.requests {
-            let (decided, _) = case.decided(TaskSource::Interactive, &prediction(opinion));
-            assert_eq!(decided, case.expect, "{} ({opinion})", case.name);
-        }
+        let wrong: Vec<(&str, Expect)> = (FX.requests.iter())
+            .map(|case| {
+                (
+                    case,
+                    case.decided(TaskSource::Interactive, &prediction(opinion))
+                        .0,
+                )
+            })
+            .filter(|(case, decided)| *decided != case.expect)
+            .map(|(case, decided)| (case.name.as_str(), decided))
+            .collect();
+        assert!(wrong.is_empty(), "{opinion}: {wrong:#?}");
     }
 }
 

@@ -260,7 +260,8 @@
     "kinds": {
       "correspondence": ["email", "emails", "mail", "mails", "message", "messages", "thread", "conversation", "inbox", "gmail"],
       "calendar": ["event", "events", "meeting", "meetings", "appointment", "appointments", "invitation", "invitations", "invite", "calendar"]
-    }
+    },
+    "invitations": ["invite", "invites", "invitation", "invitations", "calendar", "accept", "decline"]
   },
   "account_tools": {
     "mcp__google_mail__search_threads": {
@@ -372,6 +373,7 @@
       "effect": "create",
       "asked_by": ["invite", "create", "book", "reserve", "send", "share"],
       "forbidden_by": ["write", "submit", "add", "schedule", "plan", "notify"],
+      "lists": "event",
       "arguments": {
         "calendarId": "calendar",
         "summary": {"shows": "title"},
@@ -404,6 +406,7 @@
       "effect": "edit",
       "asked_by": ["edit", "update", "amend", "move", "invite", "remove"],
       "forbidden_by": ["send", "share", "submit", "add", "change", "reschedule", "postpone", "touch", "notify"],
+      "lists": "event",
       "arguments": {
         "calendarId": "calendar",
         "eventId": {"acts_on": "event"},
@@ -448,7 +451,7 @@
       "effect": "submit",
       "asked_by": ["reply", "send", "submit", "edit", "update"],
       "forbidden_by": ["accept", "decline", "answer", "respond", "confirm", "reject", "notify"],
-      "tells": "organizer",
+      "lists": "event",
       "arguments": {
         "calendarId": "calendar",
         "eventId": {"acts_on": "event"},
@@ -469,7 +472,7 @@
       "correspondence": ["to", "cc", "bcc"],
       "calendar": ["with", "invite", "add", "include", "remove", "uninvite", "from"]
     },
-    "take_a_person": ["email", "mail", "tell", "ask", "remind", "notify", "inform", "answer", "accept", "decline"],
+    "take_a_person": ["email", "mail", "tell", "let", "ask", "remind", "notify", "inform", "answer", "accept", "decline"],
     "take_a_thing_too": ["send", "forward", "write", "give", "reply"],
     "introduce_for": {
       "correspondence": {"reply": ["from"]},
@@ -477,6 +480,8 @@
     },
     "anybody": ["anyone", "anybody", "everyone", "everybody", "someone", "somebody", "nobody", "people", "guests"],
     "infinitive": "to",
+    "clause": "that",
+    "once": ["to", "from"],
     "join": ["and", "or", "plus", "&"],
     "belongings": ["email", "mail", "message", "note", "letter", "question", "invitation", "invite", "meeting", "event"],
     "determiners": ["a", "an", "the", "my", "our", "his", "her", "their", "your", "this", "these", "that", "those"],
@@ -485,7 +490,7 @@
     ],
     "end": [
       "it", "them", "him", "me", "us", "in", "on", "at", "for", "of", "by", "into", "over", "via", "before", "after",
-      "until", "as", "is", "back", "again", "please", "now", "soon", "asap", "also", "too", "there", "here", "both", "once"
+      "until", "as", "is", "back", "again", "please", "now", "soon", "asap", "also", "too", "there", "here", "both", "once", "know"
     ],
     "then_the_text": [
       "which", "who", "saying", "says", "telling", "asking", "about", "regarding", "re", "because", "since", "so",

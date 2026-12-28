@@ -10,7 +10,6 @@ use crate::engine::facts::{Derived, Shown, account_step};
 #[derive(Deserialize)]
 pub(crate) struct Fixture {
     owner: String,
-    arguments: BTreeMap<String, Vec<String>>,
     answers: Vec<Answer>,
     steps: Vec<Case>,
 }
@@ -50,29 +49,18 @@ fn rule(tool: &str) -> &'static AccountTool {
 }
 
 /// My account once Google gave the fixture's answers.
-pub(crate) fn account() -> Account {
+pub(crate) static ACCOUNT: LazyLock<Account> = LazyLock::new(|| {
     let mut account = Account::new(FX.owner.clone(), 100);
     for answer in &FX.answers {
         let rule = rule(&answer.tool);
-        let calendar = calendar(rule, &account, &answer.arguments).map(str::to_owned);
         let result = serde_json::json!({"structuredContent": answer.result}).to_string();
-        account.learn(rule.lists.unwrap(), calendar.as_deref(), &result, None);
+        completed(rule, &mut account, &answer.arguments, Some(&result), None);
     }
     account
-}
+});
 
 pub(crate) fn derived(tool: &str, arguments: &Value) -> Derived {
-    account_step(tool, rule(tool), arguments, Some(&account()))
-}
-
-/// An argument that Google takes and the rules do not name would only be refused when the model uses it.
-#[test]
-fn every_argument_google_takes_has_a_meaning() {
-    assert_eq!(FX.arguments.len(), TOOL_FACTS.account_tools.len());
-    for (tool, arguments) in &FX.arguments {
-        let known: Vec<&String> = rule(tool).arguments.keys().collect();
-        assert_eq!(known, arguments.iter().collect::<Vec<_>>(), "{tool}");
-    }
+    account_step(rule(tool), arguments, Some(&ACCOUNT))
 }
 
 #[test]
@@ -96,6 +84,6 @@ fn a_step_is_what_its_arguments_and_googles_answers_say() {
 #[test]
 fn without_an_account_no_step_runs() {
     let tool = "mcp__google_mail__search_threads";
-    let derived = account_step(tool, rule(tool), &serde_json::json!({}), None);
+    let derived = account_step(rule(tool), &serde_json::json!({}), None);
     assert_eq!(derived.refusal, Some(Denial::NotEnabled));
 }

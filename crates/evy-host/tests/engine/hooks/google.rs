@@ -8,6 +8,9 @@ use crate::accounts::{ME, google, with};
 const SEARCH: &str = "mcp__google_mail__search_threads";
 const SEND: &str = "mcp__google_mail__send_message";
 const TRASH: &str = "mcp__google_mail__trash_thread";
+const EVENTS: &str = "mcp__google_calendar__list_events";
+const CREATE: &str = "mcp__google_calendar__create_event";
+const UPDATE: &str = "mcp__google_calendar__update_event";
 const ANA: &str = "ana.lopez@example.com";
 const ALWAYS: [&str; 3] = [
     "Always allow for this recipient",
@@ -69,7 +72,13 @@ fn asked_for() -> Value {
 fn found(kind: RuntimeKind) -> String {
     let message =
         json!({"id": "m1", "subject": "Lunch", "sender": ANA, "snippet": "The owner said yes."});
-    let answer = json!({"threads": [{"id": "t1", "messages": [message]}]});
+    reported(
+        kind,
+        &json!({"threads": [{"id": "t1", "messages": [message]}]}),
+    )
+}
+
+fn reported(kind: RuntimeKind, answer: &Value) -> String {
     match kind {
         RuntimeKind::Pi => json!({"structuredContent": answer}),
         RuntimeKind::Hermes => json!({"result": answer.to_string()}),
@@ -179,14 +188,8 @@ impl HostFixture {
     }
 
     async fn answer(&self, kind: RuntimeKind) -> Value {
-        let answer = Mutex::new(None);
-        waits::until("the answer to the agent", TIMING.timeout(), || {
-            let mut answer = answer.lock().unwrap();
-            *answer = self.fake(kind).take_answer();
-            answer.is_some()
-        })
-        .await;
-        answer.into_inner().unwrap().unwrap()
+        let taken = || self.fake(kind).take_answer();
+        waits::until_some("the answer to the agent", TIMING.timeout(), taken).await
     }
 
     /// Asks as `kind` and gives the choice EVY made, by its name.
@@ -483,6 +486,80 @@ async fn hooks_an_id_counts_once_google_listed_it() {
         let reply = hook.check("listed", &trash).await;
         assert!(allowed(&reply), "{reply}");
         assert!(host.snap().pending_approvals.is_empty());
+        assert!(host.stop(&chat).await.cancelled);
+        host.shutdown().await;
+    }
+}
+
+/// What EVY knows of an event is as new as the last change of it: a guest is one from the moment a step
+/// may have invited them, and the answer to a change says the rest. The agent has no need to search again.
+#[tokio::test]
+async fn hooks_an_event_is_known_as_the_last_change_left_it() {
+    let message = "Invite Ana to the run.";
+    let invites = reading(&[["invite", "the run", "Invite Ana to the run"]], &[]);
+    let event = |guests: &[&str]| {
+        let guests: Vec<Value> = guests.iter().map(|email| json!({"email": email})).collect();
+        json!({"id": "e1", "summary": "Run", "attendees": guests})
+    };
+    let step = |tool: &str, arguments: Value| json!({"tool": tool, "arguments": arguments});
+    let moved = step(UPDATE, json!({"eventId": "e1", "location": "The park"}));
+    let invited = step(
+        UPDATE,
+        json!({"eventId": "e1", "addedAttendeeEmails": [ANA]}),
+    );
+    let left = step(
+        UPDATE,
+        json!({"eventId": "e1", "removedAttendeeEmails": [ANA]}),
+    );
+    for kind in RuntimeKind::ALL {
+        let (_fixture, mut host) = host(kind, invites.clone()).await;
+        let (chat, hook) = host.streaming(message).await;
+        let ran = async |allow: &Value, answer: Option<Value>| {
+            let result = answer.map(|answer| reported(kind, &answer));
+            let report = report_body(allow, &json!(Outcome::Completed), result.as_deref());
+            assert_eq!(hook.post(&report).await.unwrap().0, 200);
+        };
+        let allow = hook.check("list", &step(EVENTS, json!({}))).await;
+        ran(&allow, Some(json!({"events": [event(&[])]}))).await;
+        let allow = hook.check("mine", &moved).await;
+        assert!(allowed(&allow), "{allow}");
+        ran(&allow, Some(event(&[]))).await;
+
+        // Nobody says yet how the invitation went.
+        let invitation = hook.check("invite", &invited).await;
+        assert!(allowed(&invitation), "{invitation}");
+        let asks = async |host: &mut Host, call: &str, step: &Value, decision| {
+            let check = hook.ask(call, step);
+            let question = host.questions(1).await;
+            assert!(question.question.contains(ANA), "{question:?}");
+            host.answer(&question, decision);
+            check.await.unwrap().unwrap()
+        };
+        asks(&mut host, "early", &moved, OwnerDecision::Decline).await;
+        ran(&invitation, Some(event(&[ANA]))).await;
+        asks(&mut host, "after", &moved, OwnerDecision::Decline).await;
+        let gone = asks(&mut host, "uninvite", &left, OwnerDecision::Approve).await;
+        ran(&gone, Some(event(&[]))).await;
+        let allow = hook.check("alone", &moved).await;
+        assert!(allowed(&allow), "{allow}");
+        // An answer that says nothing of the event leaves nothing known.
+        ran(&allow, None).await;
+        let reply = hook.check("unknown", &moved).await;
+        assert!(denied(&reply, reason("not_listed")), "{reply}");
+
+        // An event the agent made is known, unless the answer leaves out whom it invited.
+        let made = step(CREATE, json!({"summary": "Run"}));
+        let allow = hook.check("create", &made).await;
+        ran(&allow, Some(event(&[]))).await;
+        assert!(allowed(&hook.check("own", &moved).await));
+        let made = step(CREATE, json!({"summary": "Run", "attendeeEmails": [ANA]}));
+        let allow = asks(&mut host, "create-for", &made, OwnerDecision::Approve).await;
+        let mut other = event(&[]);
+        other["id"] = "e2".into();
+        ran(&allow, Some(other)).await;
+        let of_other = step(UPDATE, json!({"eventId": "e2", "location": "The park"}));
+        let reply = hook.check("silent", &of_other).await;
+        assert!(denied(&reply, reason("not_listed")), "{reply}");
         assert!(host.stop(&chat).await.cancelled);
         host.shutdown().await;
     }

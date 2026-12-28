@@ -21,11 +21,18 @@ pub(super) struct Memory(Arc<Mutex<Inner>>);
 struct Inner {
     secret: Option<Vec<u8>>,
     locked: bool,
+    /// How often it was asked for the secret.
+    reads: usize,
 }
 
 impl Memory {
     pub(super) fn secret(&self) -> Option<Vec<u8>> {
         self.0.lock().expect("secrets lock").secret.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn reads(&self) -> usize {
+        self.0.lock().expect("secrets lock").reads
     }
 
     pub(super) fn lock(&self, locked: bool) {
@@ -44,6 +51,7 @@ impl Memory {
 
 impl Secrets for Memory {
     fn read(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
+        self.0.lock().expect("secrets lock").reads += 1;
         Box::pin(async { self.with(|secret| secret.clone()) })
     }
 

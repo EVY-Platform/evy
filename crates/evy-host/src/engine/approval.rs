@@ -500,7 +500,6 @@ impl Core {
             refusal,
         } = facts::derive(
             &launched.paths,
-            &request.tool,
             rule,
             &request.arguments,
             &facts::Known {
@@ -608,10 +607,11 @@ impl Core {
             return;
         };
         let op = &entry.op;
+        let account = (self.launched.as_ref()).and_then(|launched| launched.account.as_ref());
         let mut coverage = match &approvals.intent {
-            Intent::Ready { text, candidates } => match &entry.shown {
-                Shown::Account(step) => {
-                    consent::covers(candidates, text, op, step, &approvals.consumed)
+            Intent::Ready { text, candidates } => match (&entry.shown, account) {
+                (Shown::Account(step), Some(account)) => {
+                    consent::covers(candidates, text, op, (step, account), &approvals.consumed)
                 }
                 _ => coverage::match_intent(candidates, text, op, &approvals.consumed),
             },

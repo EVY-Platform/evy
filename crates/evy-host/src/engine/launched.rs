@@ -137,22 +137,26 @@ impl Launched {
         }
     }
 
-    /// What the report of a call with `rule` and `arguments` says of my Google account. `result` is the
-    /// whole answer, as the hook wrapped it.
-    pub(super) fn learn_listed(
+    /// A call with `rule` and `arguments` was allowed.
+    pub(super) fn may_change(&mut self, rule: Option<&ToolRule>, arguments: &Value) {
+        if let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) {
+            facts::accounts::allowed(tool, account, arguments);
+        }
+    }
+
+    /// What the report of a completed call with `rule` and `arguments` says of my Google account.
+    /// `result` is the whole answer, as the hook wrapped it, when it came whole.
+    pub(super) fn learn(
         &mut self,
         rule: Option<&ToolRule>,
         arguments: &Value,
-        result: &str,
+        result: Option<&str>,
     ) {
-        let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) else {
-            return;
-        };
-        let max = self.limits.max_listing_bytes;
-        if let Some(lists) = tool.lists.filter(|_| result.len() <= max) {
-            let calendar = facts::accounts::calendar(tool, account, arguments).map(str::to_owned);
+        if let (Some(account), Some(ToolRule::Account(tool))) = (&mut self.account, rule) {
+            let max = self.limits.max_listing_bytes;
+            let result = result.filter(|result| result.len() <= max);
             let envelope = self.stream.result_envelope.as_ref();
-            account.learn(lists, calendar.as_deref(), result, envelope);
+            facts::accounts::completed(tool, account, arguments, result, envelope);
         }
     }
 

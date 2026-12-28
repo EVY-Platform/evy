@@ -15,7 +15,7 @@ use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 mod accounts;
 use accounts::AccountRules;
 pub(crate) use accounts::{
-    AccountTool, Argument, Choice, IdOf, Line, Listing, PeopleWords, ServerQuestions, Tells,
+    AccountTool, Argument, Choice, IdOf, Line, Listing, PeopleWords, ServerQuestions,
     google_server, google_servers, google_tools,
 };
 

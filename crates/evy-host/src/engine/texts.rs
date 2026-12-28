@@ -89,9 +89,9 @@ pub(super) struct AccountStep {
 }
 
 impl AccountSteps {
-    /// What `step` does.
-    pub(super) fn words(&self, step: &Step) -> String {
-        let texts = &self.steps[&step.tool];
+    /// What `step`, a call of `tool`, does.
+    pub(super) fn words(&self, tool: &str, step: &Step) -> String {
+        let texts = &self.steps[tool];
         let people: Vec<&str> = step.people.iter().map(|p| p.address.as_str()).collect();
         match &texts.reaching {
             Some(reaching) if !people.is_empty() => {

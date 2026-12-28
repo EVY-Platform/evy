@@ -80,7 +80,9 @@ impl Core {
             model: None,
             account,
         });
-        self.tool_server.issue_launch(number)
+        let endpoints = self.tool_server.issue_launch(number);
+        self.tool_server.lend_account(self.accounts.given.clone());
+        endpoints
     }
 
     /// What the launch's file tools resolve paths against.
@@ -107,6 +109,11 @@ impl Core {
             session.pages = OpenPages::Awaiting {
                 key: call.key.clone(),
             };
+        }
+        if let Some(allowed) = &call.allowed
+            && let Some(detail) = &allowed.detail
+        {
+            launched.may_change(allowed.rule, &detail.arguments);
         }
         if launched.calls.len() >= launched.limits.max_unreported_calls {
             launched.calls.remove(0);
@@ -244,11 +251,11 @@ impl Core {
             return;
         }
         self.save_staged(&allowed.staged);
-        let whole = (request.result.as_deref()).filter(|_| completed && !request.truncated);
-        if let (Some(launched), Some(result), Some(detail)) =
-            (self.launched.as_mut(), whole, allowed.detail.as_ref())
+        if completed
+            && let (Some(launched), Some(detail)) = (self.launched.as_mut(), &allowed.detail)
         {
-            launched.learn_listed(allowed.rule, &detail.arguments, result);
+            let whole = request.result.as_deref().filter(|_| !request.truncated);
+            launched.learn(allowed.rule, &detail.arguments, whole);
         }
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
             let max = self.config.settings.tools().limits.max_result_bytes;

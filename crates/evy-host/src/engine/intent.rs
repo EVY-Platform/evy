@@ -107,14 +107,14 @@ impl Candidates {
     /// also forbid. One that does not contradicts itself, and then nothing of the reading counts:
     /// without the exclusion a request beside it could cover what it is about.
     pub(crate) fn validate(&self, message: &str) -> Result<()> {
-        let quoted = quoted_spans(message);
+        let message = OwnerText::of(message);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
             .chain(self.constraints.iter().map(|c| &c.evidence))
             .chain(self.exclusions.iter().map(|e| &e.evidence));
         for quote in evidence {
             let quote = quote.trim();
             ensure!(!quote.is_empty(), "a candidate has no evidence");
-            if !said_by_owner(message, quote, &quoted) {
+            if message.said(quote).is_none() {
                 // The evidence itself is turn-local owner text: never echo it.
                 bail!("a candidate's evidence is not in the owner's own words");
             }
@@ -127,14 +127,45 @@ impl Candidates {
     }
 }
 
-/// `part` of `message` without what the owner only quotes in it: a stop is in its place.
-pub(crate) fn own_words(message: &str, part: &str) -> String {
-    let quoted = quoted_spans(message);
-    let outside = |from: usize| {
+/// A message of the owner's, and what in it they only quote.
+pub(crate) struct OwnerText<'a> {
+    text: &'a str,
+    quoted: Vec<(usize, usize)>,
+}
+
+impl<'a> OwnerText<'a> {
+    pub(crate) fn of(text: &'a str) -> OwnerText<'a> {
+        OwnerText {
+            text,
+            quoted: quoted_spans(text),
+        }
+    }
+
+    /// The owner's own words up to `end`, or all of them.
+    pub(crate) fn until(&self, end: Option<usize>) -> String {
+        self.own(
+            0,
+            self.text
+                .get(..end.unwrap_or(self.text.len()))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Where `part` is in the owner's own words, and what of it is not quoted. Every occurrence counts,
+    /// so a phrase that is only quoted once can still be the owner's own words later in the text.
+    /// Quotation delimiters, whitespace and punctuation cannot establish authorship.
+    pub(crate) fn said(&self, part: &str) -> Option<(usize, String)> {
+        (self.text.match_indices(part))
+            .map(|(at, _)| (at, self.own(at, part)))
+            .find(|(_, own)| own.contains(char::is_alphanumeric))
+    }
+
+    /// `part`, which is at `from`, with a stop in the place of what is quoted.
+    fn own(&self, from: usize, part: &str) -> String {
         let mut own = String::new();
         for (index, c) in part.char_indices() {
             let at = from + index;
-            let quoted = (quoted.iter()).any(|&(open, close)| (open..close).contains(&at));
+            let quoted = (self.quoted.iter()).any(|&(open, close)| (open..close).contains(&at));
             if !quoted {
                 own.push(c);
             } else if !own.ends_with(';') {
@@ -142,25 +173,7 @@ pub(crate) fn own_words(message: &str, part: &str) -> String {
             }
         }
         own
-    };
-    (message.match_indices(part))
-        .map(|(from, _)| outside(from))
-        .find(|own| own.contains(char::is_alphanumeric))
-        .unwrap_or_default()
-}
-
-/// Whether `quote` occurs in `text` outside every quoted span. Every occurrence counts, so a
-/// phrase that is only quoted once can still be the owner's own words later in the text.
-fn said_by_owner(text: &str, quote: &str, quoted: &[(usize, usize)]) -> bool {
-    text.match_indices(quote).any(|(start, found)| {
-        // Quotation delimiters, whitespace and punctuation cannot establish authorship.
-        found.char_indices().any(|(offset, c)| {
-            c.is_alphanumeric()
-                && !quoted
-                    .iter()
-                    .any(|&(open, close)| (open..close).contains(&(start + offset)))
-        })
-    })
+    }
 }
 
 /// Byte ranges inside the quotation marks (or to the end of the text
