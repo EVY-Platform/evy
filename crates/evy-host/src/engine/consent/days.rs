@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use jiff::ToSpan as _;
 use jiff::civil::{Date, Weekday};
 
-use super::people::{Token, owner, parts, tokens};
+use super::people::{Token, parts, strip_possessive, tokens};
 use crate::engine::facts::contract::TOOL_FACTS;
 use crate::engine::facts::listed::{Event, Series};
 
@@ -54,7 +54,10 @@ const STOP: &str = ".";
 pub(super) fn read(text: &str, today: Option<Date>) -> Dated {
     let said: Vec<String> = (tokens(text).into_iter())
         .map(|token| match token {
-            Token::Word(word) => owner(&word.to_lowercase()).0.to_owned(),
+            Token::Word(word) => {
+                let word = word.to_lowercase();
+                strip_possessive(&word).unwrap_or(&word).to_owned()
+            }
             Token::Comma => COMMA.to_owned(),
             Token::Stop => STOP.to_owned(),
         })
@@ -151,11 +154,12 @@ fn date(said: &[&str], today: Date) -> Option<(Date, usize)> {
         },
         _ => return None,
     };
-    let (year, used) = match said.get(used..)? {
-        [COMMA, word, ..] if year(word).is_some() => (year(word), used + 2),
-        [word, ..] if year(word).is_some() => (year(word), used + 1),
-        _ => (None, used),
+    let (gap, after) = match said.get(used..)? {
+        [COMMA, after @ ..] => (1, after),
+        after => (0, after),
     };
+    let year = after.first().and_then(|word| year(word));
+    let used = year.map_or(used, |_| used + gap + 1);
     let date = match year {
         Some(year) => Date::new(year, month, day).ok()?,
         None => (today.year()..=today.year().checked_add(1)?)
@@ -180,5 +184,8 @@ fn number(word: &str) -> Option<i8> {
 
 fn year(word: &str) -> Option<i16> {
     const DIGITS: usize = 4;
-    (word.len() == DIGITS).then(|| word.parse().ok())?
+    if word.len() != DIGITS {
+        return None;
+    }
+    word.parse().ok()
 }

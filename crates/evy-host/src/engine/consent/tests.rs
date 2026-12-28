@@ -101,7 +101,8 @@ impl Case {
             &self.candidates(),
             &self.message,
             &op,
-            (step, &ACCOUNT),
+            step,
+            &ACCOUNT,
             &self.spent,
             Some((self.today.as_ref()).map_or(TODAY, |day| day.parse().unwrap())),
         );

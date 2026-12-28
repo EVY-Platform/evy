@@ -3,7 +3,6 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 use super::*;
-use crate::engine::facts::contract::ToolRule;
 use crate::engine::facts::{Derived, Shown, google_step};
 
 /// `config/fixtures/host/google.json`, as far as the facts read it.
@@ -42,10 +41,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn rule(tool: &str) -> &'static AccountTool {
-    match &TOOL_FACTS.google_rules[tool] {
-        ToolRule::Account(rule) => rule,
-        other => panic!("{tool} has {other:?}"),
-    }
+    TOOL_FACTS.account_rule(tool).unwrap()
 }
 
 /// My account once Google gave the fixture's answers.

@@ -6,14 +6,13 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
-use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::ResultEnvelope;
 use jiff::civil::Date;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
 
 use super::contract::{IdOf, Listing};
+use super::reported_answer;
 
 /// Somebody else of whom an answer of Google's had the address.
 #[derive(Clone, Debug)]
@@ -174,15 +173,15 @@ impl Account {
     }
 
     /// Learns what the answer `result` lists. `calendar` is the one that was asked about, unless that
-    /// is the main one. The answer to a change is not believed when it has nobody of `guests`, who must
-    /// be guests now.
+    /// is the main one. With `has_guests`, the event that a change left has some, so an answer without
+    /// any is not believed.
     pub(super) fn learn(
         &mut self,
         lists: Listing,
         calendar: Option<&str>,
         result: &str,
         envelope: Option<&ResultEnvelope>,
-        guests: &[String],
+        has_guests: bool,
     ) {
         match lists {
             Listing::Threads => {
@@ -198,7 +197,7 @@ impl Account {
             }
             Listing::Event => {
                 let event: GoogleEvent = answer(result, envelope);
-                if guests.is_empty() || event.attendees.iter().any(|one| self.is_guest(one)) {
+                if !has_guests || event.attendees.iter().any(|one| self.is_guest(one)) {
                     self.learn_event(calendar, event);
                 }
             }
@@ -298,7 +297,10 @@ impl Account {
         let known = (self.people.iter())
             .position(|person| person.address.eq_ignore_ascii_case(address))
             .and_then(|at| self.people.remove(at));
-        let mut person = known.unwrap_or_else(|| self.person(address));
+        let mut person = known.unwrap_or_else(|| Person {
+            address: address.to_owned(),
+            names: BTreeSet::new(),
+        });
         let name = name.map(str::trim).filter(|name| !name.is_empty());
         person.names.extend(name.map(str::to_owned));
         if self.people.len() >= self.max {
@@ -308,22 +310,9 @@ impl Account {
     }
 }
 
-/// The server's answer in what a hook reports: its structured content, or the same as text, which is
-/// all Hermes keeps of an answer that has both. An answer of any other shape lists nothing.
+/// An answer of any other shape lists nothing.
 fn answer<T: DeserializeOwned + Default>(result: &str, envelope: Option<&ResultEnvelope>) -> T {
-    let read = || -> Option<T> {
-        let mut reported: Map<String, Value> = serde_json::from_str(result).ok()?;
-        let structured = reported.remove(&PREFLIGHT.report.structured_content);
-        let answer = match structured.filter(|answer| !answer.is_null()) {
-            Some(structured) => structured,
-            None => match reported.remove(&envelope?.result)? {
-                Value::String(text) => serde_json::from_str(&text).ok()?,
-                value => value,
-            },
-        };
-        serde_json::from_value(answer).ok()
-    };
-    read().unwrap_or_default()
+    reported_answer(result, envelope).unwrap_or_default()
 }
 
 /// What EVY reads of the answers, by Google's own names for the fields.

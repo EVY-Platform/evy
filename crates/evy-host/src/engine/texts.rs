@@ -9,7 +9,7 @@ use evy_contracts::{fill, load};
 use serde::Deserialize;
 
 use crate::engine::facts::accounts::Step;
-use crate::engine::facts::contract::{Argument, IdOf, Line, TOOL_FACTS, ToolRule, google_tools};
+use crate::engine::facts::contract::{Argument, IdOf, Line, TOOL_FACTS, google_tools};
 use crate::engine::policy::table::{EffectKind, PERMISSIONS};
 
 #[derive(Debug, Deserialize)]
@@ -118,7 +118,7 @@ impl AccountSteps {
             "every tool of an account needs words, and no other"
         );
         for (tool, texts) in &self.steps {
-            let Some(ToolRule::Account(rule)) = TOOL_FACTS.google_rules.get(tool) else {
+            let Some(rule) = TOOL_FACTS.account_rule(tool) else {
                 bail!("{tool} has no rule");
             };
             let reaches = rule.effect != EffectKind::Read

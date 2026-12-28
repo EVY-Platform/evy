@@ -18,10 +18,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
-use evy_contracts::runtime_names::mcp_tool_name;
-use evy_contracts::{Denial, MCP};
+use evy_contracts::runtime_names::{ResultEnvelope, mcp_tool_name};
+use evy_contracts::{Denial, MCP, PREFLIGHT};
 use serde::Deserialize;
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use self::accounts::Step;
 use self::contract::{AccountTool, BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
@@ -538,9 +539,9 @@ impl Pages {
     /// The pages a listing step's reported `result` says are open: `None` unless it carries the
     /// browser server's structured list, with no id twice and at most one page selected.
     pub(crate) fn from_listing(result: &str) -> Option<Pages> {
-        let listing: Listing = serde_json::from_str(result).ok()?;
+        let listing: OpenPages = reported_answer(result, None)?;
         let mut pages = Pages::default();
-        for page in listing.structured.pages {
+        for page in listing.pages {
             if page.selected && pages.selected.replace(page.id).is_some() {
                 return None;
             }
@@ -555,14 +556,27 @@ impl Pages {
     }
 }
 
-/// What EVY reads of a listing step's result, which both hooks report as JSON: the browser
-/// server's structured content (its `--experimentalStructuredContent` flag), never its text.
-#[derive(Deserialize)]
-struct Listing {
-    #[serde(rename = "structuredContent")]
-    structured: OpenPages,
+/// The answer of a tool's server in the `result` a hook reports, which is JSON: its structured content.
+/// With the `envelope` of a runtime that keeps only the text of an answer that has both, that text too,
+/// which says the same.
+fn reported_answer<T: DeserializeOwned>(
+    result: &str,
+    envelope: Option<&ResultEnvelope>,
+) -> Option<T> {
+    let mut reported: Map<String, Value> = serde_json::from_str(result).ok()?;
+    let structured = reported.remove(&PREFLIGHT.report.structured_content);
+    let answer = match structured.filter(|answer| !answer.is_null()) {
+        Some(structured) => structured,
+        None => match reported.remove(&envelope?.result)? {
+            Value::String(text) => serde_json::from_str(&text).ok()?,
+            value => value,
+        },
+    };
+    serde_json::from_value(answer).ok()
 }
 
+/// What EVY reads of a listing step's answer: the browser server's structured content (its
+/// `--experimentalStructuredContent` flag), never its text.
 #[derive(Deserialize)]
 struct OpenPages {
     pages: Vec<OpenPage>,

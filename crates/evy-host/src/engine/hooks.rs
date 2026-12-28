@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 use super::audit::Code;
 use super::facts;
 use super::facts::contract::{ToolRule, google_tools};
-use super::launched::{Call, CallState, Detail, Launched, OpenPages, Opening, has_ended};
+use super::launched::{Call, CallState, Launched, OpenPages, Opening, TurnCall, has_ended};
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::channel;
@@ -132,11 +132,8 @@ impl Core {
         }
     }
 
-    /// The calls the live turn allowed in its session: tool call id, state, the command line of a
-    /// command, and detail.
-    pub(super) fn turn_calls(
-        &mut self,
-    ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
+    /// The calls the live turn allowed in its session.
+    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = TurnCall<'_>> {
         let live = (self.turn.as_ref())
             .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
         (self
@@ -150,10 +147,12 @@ impl Core {
         })
         .filter_map(|call| {
             let allowed = call.allowed.as_mut()?;
-            let detail = allowed.detail.as_ref()?;
-            let command = facts::command(allowed.rule, &detail.arguments);
-            let id = call.tool_call_id.as_str();
-            Some((id, &mut allowed.state, command, detail))
+            Some(TurnCall {
+                id: &call.tool_call_id,
+                rule: allowed.rule,
+                state: &mut allowed.state,
+                detail: allowed.detail.as_ref()?,
+            })
         })
     }
 
@@ -306,8 +305,8 @@ impl Core {
     pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
         let end = status(&activity);
         if has_ended(end) {
-            for (_, state, ..) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
-                *state = CallState::Ended;
+            for call in self.turn_calls().filter(|call| call.id == activity.id) {
+                *call.state = CallState::Ended;
             }
         }
         let ran = self.launched.as_ref().map(|launched| launched.stream.ran);

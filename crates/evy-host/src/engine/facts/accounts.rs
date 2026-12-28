@@ -9,7 +9,7 @@ use evy_contracts::Denial;
 use evy_contracts::runtime_names::ResultEnvelope;
 use serde_json::Value;
 
-use super::contract::{AccountTool, Argument, IdOf, Line, TOOL_FACTS};
+use super::contract::{AccountTool, Argument, IdOf, Line, Listing, TOOL_FACTS};
 use super::listed::{Account, Item, Person, Series};
 use crate::engine::policy::table::{Audience, EffectKind};
 use crate::engine::policy::{Destination, Facts, Place};
@@ -21,16 +21,24 @@ pub(crate) struct Step {
     pub lines: Vec<(Line, String)>,
     /// Everybody else it reaches.
     pub people: Vec<Person>,
-    /// What it acts on, with its id.
-    pub acts_on: Option<(IdOf, String, Item)>,
+    pub acts_on: Option<ActedOn>,
     /// My answer to an invitation, with the words of mine that ask for it.
     pub answer: Option<&'static [String]>,
+}
+
+/// What a step acts on, as Google named it.
+#[derive(Clone)]
+pub(crate) struct ActedOn {
+    pub of: IdOf,
+    pub id: String,
+    pub item: Item,
 }
 
 impl Step {
     /// Whether it is about every one of an event that repeats.
     pub(crate) fn whole_series(&self) -> bool {
-        matches!(&self.acts_on, Some((_, _, Item::Event(event))) if matches!(event.series, Series::Whole))
+        let item = self.acts_on.as_ref().map(|on| &on.item);
+        matches!(item, Some(Item::Event(event)) if matches!(event.series, Series::Whole))
     }
 }
 
@@ -116,7 +124,7 @@ struct Reading<'a> {
     calendar: Option<&'a str>,
     lines: BTreeMap<Line, Vec<String>>,
     people: Vec<Person>,
-    acts_on: Option<(IdOf, String, Item)>,
+    acts_on: Option<ActedOn>,
     answer: Option<&'static [String]>,
 }
 
@@ -221,7 +229,11 @@ impl<'a> Reading<'a> {
     fn act_on(&mut self, of: IdOf, id: &str) -> Result<(), Denial> {
         let calendar = self.calendar.filter(|_| of == IdOf::Event);
         let item = (self.account.item(of, calendar, id)).ok_or(Denial::NotListed)?;
-        self.acts_on = Some((of, id.to_owned(), item.clone()));
+        self.acts_on = Some(ActedOn {
+            of,
+            id: id.to_owned(),
+            item: item.clone(),
+        });
         let words = item.words();
         let Item::Event(event) = item else {
             self.line(Line::Email, words);
@@ -258,7 +270,7 @@ impl<'a> Reading<'a> {
                 .ok_or(Denial::Unbound)?;
             facts.audience = Audience::New;
         }
-        facts.resource.document = self.acts_on.as_ref().map(|(_, id, _)| id.clone());
+        facts.resource.document = self.acts_on.as_ref().map(|on| on.id.clone());
         let joined = |(line, values): (Line, Vec<String>)| (line, values.join(", "));
         let step = Step {
             rule: self.rule,
@@ -300,9 +312,31 @@ pub(crate) fn allowed(rule: &AccountTool, account: &mut Account, arguments: &Val
     }
 }
 
+/// Whether an event has a guest once a call with `arguments` changed it, as far as EVY knows.
+fn leaves_guests(
+    rule: &AccountTool,
+    account: &Account,
+    calendar: Option<&str>,
+    arguments: &Value,
+) -> bool {
+    let known = acts_on(rule, arguments).and_then(|(of, id)| account.item(of, calendar, id));
+    let known = match known {
+        Some(Item::Event(event)) => event.guests.as_slice(),
+        _ => &[],
+    };
+    let uninvited = named(rule, Line::Uninvited, arguments);
+    let stays = |guest: &str| {
+        !uninvited
+            .iter()
+            .any(|gone| gone.eq_ignore_ascii_case(guest))
+    };
+    known.iter().any(|guest| stays(&guest.address))
+        || (named(rule, Line::Guests, arguments).into_iter()).any(stays)
+}
+
 /// A call with `arguments` ran. What EVY knew of a thing it changed is old, and `result`, its whole
-/// answer as the hook wrapped it, may have the new state. One that leaves out guests the event must have
-/// does not say it.
+/// answer as the hook wrapped it, may have the new state. One without any guest does not say it when the
+/// event must have some.
 pub(crate) fn completed(
     rule: &AccountTool,
     account: &mut Account,
@@ -312,25 +346,16 @@ pub(crate) fn completed(
 ) {
     let calendar = calendar(rule, account, arguments).map(str::to_owned);
     let calendar = calendar.as_deref();
-    let mut guests: Vec<String> = (named(rule, Line::Guests, arguments).into_iter())
-        .map(str::to_owned)
-        .collect();
-    if let Some((of, id)) = acts_on(rule, arguments) {
-        if let Some(Item::Event(event)) = account.item(of, calendar, id) {
-            guests.extend(event.guests.iter().map(|guest| guest.address.clone()));
-        }
-        if matches!(rule.effect, EffectKind::Edit | EffectKind::Delete) {
-            account.forget(of, calendar, id);
-        }
+    let learns = rule.lists.zip(result);
+    let has_guests = matches!(learns, Some((Listing::Event, _)))
+        && leaves_guests(rule, account, calendar, arguments);
+    if let Some((of, id)) = acts_on(rule, arguments)
+        && matches!(rule.effect, EffectKind::Edit | EffectKind::Delete)
+    {
+        account.forget(of, calendar, id);
     }
-    let uninvited = named(rule, Line::Uninvited, arguments);
-    guests.retain(|guest| {
-        !uninvited
-            .iter()
-            .any(|gone| gone.eq_ignore_ascii_case(guest))
-    });
-    if let Some((lists, result)) = rule.lists.zip(result) {
-        account.learn(lists, calendar, result, envelope, &guests);
+    if let Some((lists, result)) = learns {
+        account.learn(lists, calendar, result, envelope, has_guests);
     }
 }
 

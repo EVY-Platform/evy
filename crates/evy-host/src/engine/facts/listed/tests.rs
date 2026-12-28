@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -21,7 +21,7 @@ fn thread(id: &str, subject: Option<&str>) -> Value {
 
 fn learned(result: &Value, envelope: Option<&ResultEnvelope>) -> Account {
     let mut account = Account::new(ME.to_owned(), 3);
-    account.learn(Listing::Threads, None, &result.to_string(), envelope, &[]);
+    account.learn(Listing::Threads, None, &result.to_string(), envelope, false);
     account
 }
 
@@ -69,7 +69,7 @@ fn the_oldest_makes_room() {
     let mut account = Account::new(ME.to_owned(), 3);
     let mut list = |id: &str| {
         let result = json!({"structuredContent": {"threads": [thread(id, Some(id))]}});
-        account.learn(Listing::Threads, None, &result.to_string(), None, &[]);
+        account.learn(Listing::Threads, None, &result.to_string(), None, false);
     };
     // Each thread is kept with its message.
     list("a");
@@ -88,11 +88,11 @@ fn a_shorter_answer_takes_no_subject_away() {
         None,
     );
     let short = json!({"structuredContent": thread("a", None)});
-    account.learn(Listing::Thread, None, &short.to_string(), None, &[]);
+    account.learn(Listing::Thread, None, &short.to_string(), None, false);
     assert_eq!(subject(&account, "a"), Some("Lunch"));
     // One without a sender says nothing of an email.
     let bare = json!({"structuredContent": {"id": "b", "messages": [{"id": "m-b"}]}});
-    account.learn(Listing::Thread, None, &bare.to_string(), None, &[]);
+    account.learn(Listing::Thread, None, &bare.to_string(), None, false);
     assert_eq!(subject(&account, "b"), None);
 }
 
@@ -106,7 +106,7 @@ fn a_person_has_every_name_google_gave_and_i_am_nobody_else() {
         (Listing::Events, json!({"events": [event]})),
     ] {
         let result = json!({"structuredContent": answer}).to_string();
-        account.learn(lists, None, &result, None, &[]);
+        account.learn(lists, None, &result, None, false);
     }
     let known: Vec<&Person> = account.people().collect();
     let [ana] = known.as_slice() else {
@@ -136,7 +136,7 @@ fn an_event_that_repeats_has_the_guests_of_each_one_of_it() {
         one("e2", json!([]))
     ]);
     let result = json!({"structuredContent": {"events": both}}).to_string();
-    account.learn(Listing::Events, None, &result, None, &[]);
+    account.learn(Listing::Events, None, &result, None, false);
     assert_eq!(guests(&account, "e2"), Some(vec![]));
     assert_eq!(guests(&account, "e"), Some(vec!["ana@example.com"]));
 

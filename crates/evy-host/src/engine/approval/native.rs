@@ -13,7 +13,7 @@ use crate::config::Component;
 use crate::engine::Core;
 use crate::engine::facts;
 use crate::engine::facts::contract::TOOL_FACTS;
-use crate::engine::launched::{CallState, Detail};
+use crate::engine::launched::{CallState, Detail, TurnCall};
 use crate::engine::texts::TEXT;
 use crate::log::LogSink;
 
@@ -128,31 +128,28 @@ impl Core {
         };
         let command = raw.get(&words.command).and_then(Value::as_str);
         let edit = (raw.get(&words.tool).and_then(Value::as_str)).zip(raw.get(&words.arguments));
-        let running = self
-            .turn_calls()
-            .map(|(_, state, line, detail)| (state, line, detail))
-            .filter(|(state, ..)| **state != CallState::Ended);
-        let mut candidates: Vec<(&mut CallState, Option<&str>, &Detail)> =
-            match (command, edit, request.diffs.as_slice()) {
-                (Some(command), _, _) => {
-                    let commands: Vec<_> = running.filter(|(_, line, _)| line.is_some()).collect();
-                    if !matches!(commands.as_slice(), [(_, Some(only), _)] if *only == command) {
-                        return false;
-                    }
-                    commands
+        let running = (self.turn_calls()).filter(|call| *call.state != CallState::Ended);
+        let mut candidates: Vec<TurnCall> = match (command, edit, request.diffs.as_slice()) {
+            (Some(command), _, _) => {
+                let commands: Vec<TurnCall> =
+                    running.filter(|call| call.command().is_some()).collect();
+                if !matches!(commands.as_slice(), [only] if only.command() == Some(command)) {
+                    return false;
                 }
-                (None, Some((tool, arguments)), [diff]) => running
-                    .filter(|(.., call)| edit_asked_about(call, tool, arguments, diff))
-                    .collect(),
-                _ => return false,
-            };
-        let [(state, ..)] = candidates.as_mut_slice() else {
+                commands
+            }
+            (None, Some((tool, arguments)), [diff]) => running
+                .filter(|call| edit_asked_about(call.detail, tool, arguments, diff))
+                .collect(),
+            _ => return false,
+        };
+        let [call] = candidates.as_mut_slice() else {
             return false;
         };
-        if **state != CallState::Running {
+        if *call.state != CallState::Running {
             return false;
         }
-        **state = CallState::Questioned;
+        *call.state = CallState::Questioned;
         true
     }
 

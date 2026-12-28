@@ -297,7 +297,7 @@ fn tool_facts_a_listing_is_believed_only_when_whole() {
 /// Pi's hook puts a server's structured content in this field, and its own suite holds it to that.
 #[test]
 fn tool_facts_a_listing_is_read_from_the_contracts_field() {
-    let field = evy_contracts::PREFLIGHT.report.structured_content.as_str();
+    let field = PREFLIGHT.report.structured_content.as_str();
     let listing = serde_json::json!({ field: { "pages": [] } });
     assert_eq!(listed(&listing), Pages::default());
 }

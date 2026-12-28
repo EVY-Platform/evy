@@ -243,6 +243,21 @@ pub(super) struct Detail {
     pub target: Option<facts::Target>,
 }
 
+/// A call that the live turn allowed.
+pub(super) struct TurnCall<'a> {
+    pub id: &'a str,
+    pub rule: Option<&'static ToolRule>,
+    pub state: &'a mut CallState,
+    pub detail: &'a Detail,
+}
+
+impl<'a> TurnCall<'a> {
+    /// The command line, when it is a command.
+    pub(super) fn command(&self) -> Option<&'a str> {
+        facts::command(self.rule, &self.detail.arguments)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CallState {
     Running,

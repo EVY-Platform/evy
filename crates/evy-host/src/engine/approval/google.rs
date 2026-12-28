@@ -29,7 +29,7 @@ impl Core {
         match (&entry.shown, account) {
             (Shown::Google(step), Some(account)) => {
                 let today = self.clock.today();
-                consent::covers(candidates, text, op, (step, account), spent, today)
+                consent::covers(candidates, text, op, step, account, spent, today)
             }
             _ => coverage::match_intent(candidates, text, op, spent),
         }
@@ -122,7 +122,7 @@ impl Core {
     pub(super) fn google_question(&mut self, request: &PermissionRequest) -> Option<Google> {
         let words = &TOOL_FACTS.server_questions;
         let steps = &words.in_steps;
-        let once = known(request, &words.allow_once);
+        let once = || known(request, &words.allow_once);
         let refused = || known(request, &words.refuse).unwrap_or_else(|| request.refusal());
         let answer = match Heard::of(request)? {
             Heard::Opens(server) => {
@@ -132,7 +132,7 @@ impl Core {
             // Without a question of Google's under way it is another's.
             Heard::MaybeField => {
                 let (opened, chosen) = (CallState::Opened, CallState::Chosen);
-                if let Some(once) = once {
+                if let Some(once) = once() {
                     if !self.asked_about(None, opened, chosen) {
                         return None;
                     }
@@ -159,7 +159,7 @@ impl Core {
             Heard::Whole(server) => {
                 if !self.asked_about(Some(server), CallState::Running, CallState::Questioned) {
                     refused()
-                } else if let Some(once) = once {
+                } else if let Some(once) = once() {
                     once
                 } else {
                     return Some(Google::Unknown);
@@ -178,10 +178,10 @@ impl Core {
     /// EVY did not allow: only calls it allowed reach Google, Google ties an answer to the arguments of
     /// the call it asked about, and there are never more answers than calls.
     fn asked_about(&mut self, server: Option<&str>, from: CallState, to: CallState) -> bool {
-        let found = self.turn_calls().find(|(_, state, _, detail)| {
-            let of = google_server(&detail.tool);
-            **state == from && of.is_some() && (server.is_none() || of == server)
+        let found = self.turn_calls().find(|call| {
+            let of = google_server(&call.detail.tool);
+            *call.state == from && of.is_some() && (server.is_none() || of == server)
         });
-        found.map(|(_, state, ..)| *state = to).is_some()
+        found.map(|call| *call.state = to).is_some()
     }
 }

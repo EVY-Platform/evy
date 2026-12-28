@@ -189,6 +189,18 @@ impl ToolFacts {
             .or_else(|| self.google_rules.get(tool))
     }
 
+    /// The rule of `tool`, when it is one of Google's.
+    pub(crate) fn account_rule(&self, tool: &str) -> Option<&AccountTool> {
+        match self.google_rules.get(tool)? {
+            ToolRule::Account(rule) => Some(rule),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn account_rules(&self) -> impl Iterator<Item = (&String, &AccountTool)> {
+        (self.google_rules.keys()).filter_map(|tool| Some((tool, self.account_rule(tool)?)))
+    }
+
     /// Every nature the facts give a call is one the decision table rules on, and each page
     /// subject's rule is of that category.
     fn validate(&self) -> Result<()> {
@@ -238,14 +250,7 @@ impl ToolFacts {
             self.notes.tools.len() == NOTES.tools.len(),
             "notes.tools must name exactly the tools of the Notes app"
         );
-        let mut google_rules = BTreeMap::new();
-        for (name, rule) in &self.google_rules {
-            let ToolRule::Account(tool) = rule else {
-                bail!("{name} has no rule of an account");
-            };
-            google_rules.insert(name, &**tool);
-        }
-        self.accounts.validate(&google_rules, &self.people)?;
+        (self.accounts).validate(&self.account_rules().collect(), &self.people)?;
         for runtime in RuntimeKind::ALL {
             ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
         }

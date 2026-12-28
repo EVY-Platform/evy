@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 
 use jiff::civil::Date;
 
-use super::facts::accounts::Step;
-use super::facts::contract::{Line, TOOL_FACTS, ToolRule};
+use super::facts::accounts::{ActedOn, Step};
+use super::facts::contract::{Line, TOOL_FACTS};
 use super::facts::listed::{Account, Item, Person, Series};
 use super::intent::contract::{INTENT, Term, spoken};
 use super::intent::{Candidate, Candidates, Exclusion, OwnerText};
@@ -23,7 +23,7 @@ const EMAIL: &str = "correspondence";
 
 mod days;
 mod people;
-use days::On;
+use days::{Day, On};
 use people::{Name, Read, all_words, read, words};
 
 /// What of `op`, which is `step` in `account`, the `candidates` read from my `message` cover. Those whose
@@ -32,7 +32,8 @@ pub(super) fn covers(
     candidates: &Candidates,
     message: &str,
     op: &Operation,
-    (step, account): (&Step, &Account),
+    step: &Step,
+    account: &Account,
     spent: &BTreeSet<usize>,
     today: Option<Date>,
 ) -> Coverage {
@@ -123,11 +124,8 @@ fn asks_for(
 /// email covers nothing in the calendar, and the other way around.
 fn is_of(nature: &str, verb: &str, about: &BTreeSet<String>) -> bool {
     let accounts = &TOOL_FACTS.accounts;
-    let sends = |rule: &ToolRule| {
-        matches!(rule, ToolRule::Account(tool)
-            if tool.effect == EffectKind::Send && means(&tool.asked_by, verb))
-    };
-    let may_be_an_email = TOOL_FACTS.google_rules.values().any(sends);
+    let may_be_an_email = (TOOL_FACTS.account_rules())
+        .any(|(_, rule)| rule.effect == EffectKind::Send && means(&rule.asked_by, verb));
     let email = !about.is_disjoint(&accounts.kinds[EMAIL]);
     let invites = !email && !about.is_disjoint(&accounts.invitations);
     if nature == EMAIL {
@@ -155,7 +153,7 @@ fn names_the_item(
     account: &Account,
     today: Option<Date>,
 ) -> bool {
-    let Some((of, id, item)) = &step.acts_on else {
+    let Some(ActedOn { of, id, item }) = &step.acts_on else {
         return false;
     };
     let target = telling_words(words(&request.target), step);
@@ -163,26 +161,28 @@ fn names_the_item(
         return false;
     }
     let (target, said) = (days::read(&request.target, today), days::read(said, today));
-    let mut telling = telling_words(target.words, step);
-    telling.extend(telling_words(said.words, step));
-    let days: Vec<_> = target.days.into_iter().chain(said.days).collect();
-    let fits = |item: &Item, enough: &dyn Fn(On) -> bool| {
-        let known = item_words(item);
-        let on = |day: &days::Day| match item {
-            Item::Event(event) => enough(day.has(event)),
-            Item::Email { .. } => false,
-        };
-        telling.is_subset(&known) && (days.iter()).all(|day| day.words.is_subset(&known) || on(day))
-    };
+    let telling = telling_words(target.words.into_iter().chain(said.words).collect(), step);
+    let days: Vec<Day> = target.days.into_iter().chain(said.days).collect();
     // One of an event that repeats has a day, and the event itself has none.
     let dated = !days.is_empty() && matches!(series(item), Some(Series::Part(_)));
     let another = |item: &Item| {
         let whole = matches!(series(item), Some(Series::Whole));
-        !(dated && whole) && fits(item, &|on| on != On::Not)
+        !(dated && whole) && fits(item, &telling, &days, &[On::Surely, On::Perhaps])
     };
     !telling.is_empty()
-        && fits(item, &|on| on == On::Surely)
+        && fits(item, &telling, &days, &[On::Surely])
         && !account.others(*of, id).any(another)
+}
+
+/// Whether `item` has all of the `telling` words, and is on each of the `days` in one of the ways that
+/// are `enough`. The words of a day may as well be some of its own.
+fn fits(item: &Item, telling: &BTreeSet<String>, days: &[Day], enough: &[On]) -> bool {
+    let known = item_words(item);
+    let on = |day: &Day| match item {
+        Item::Event(event) => enough.contains(&day.has(event)),
+        Item::Email { .. } => false,
+    };
+    telling.is_subset(&known) && (days.iter()).all(|day| day.words.is_subset(&known) || on(day))
 }
 
 fn series(item: &Item) -> Option<&Series> {
@@ -229,11 +229,7 @@ fn item_words(item: &Item) -> BTreeSet<String> {
 /// The words for what `step` is about: whom it reaches, what it acts on, and for whom and what it writes.
 fn step_words(step: &Step, account: &Account) -> BTreeSet<String> {
     let mut all: BTreeSet<String> = step.people.iter().flat_map(all_words).collect();
-    all.extend(
-        step.acts_on
-            .iter()
-            .flat_map(|(_, _, item)| item_words(item)),
-    );
+    all.extend(step.acts_on.iter().flat_map(|on| item_words(&on.item)));
     for (line, value) in &step.lines {
         match line {
             Line::To | Line::Cc | Line::Bcc => {

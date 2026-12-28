@@ -3,7 +3,7 @@
 //! A name counts only where the sentence puts a person: after "to", after "email", or in a list that
 //! began there. The words for that are in `config/contracts/tool-facts.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::facts::contract::TOOL_FACTS;
 use crate::engine::facts::listed::Person;
@@ -56,7 +56,9 @@ pub(super) fn words(text: &str) -> BTreeSet<String> {
         Token::Word(word) => Some(word.to_lowercase()),
         _ => None,
     });
-    words.flat_map(|word| parts(owner(&word).0)).collect()
+    words
+        .flat_map(|word| parts(strip_possessive(&word).unwrap_or(&word)))
+        .collect()
 }
 
 /// The words inside one word, such as the names in an address.
@@ -67,11 +69,10 @@ pub(super) fn parts(word: &str) -> Vec<String> {
         .collect()
 }
 
-/// `word` without a possessive ending, and whether it had one.
-pub(super) fn owner(word: &str) -> (&str, bool) {
+/// `word` without its possessive ending, if it has one.
+pub(super) fn strip_possessive(word: &str) -> Option<&str> {
     let ends = ["'s", "’s", "'", "’"];
-    let base = ends.iter().find_map(|end| word.strip_suffix(end));
-    (base.unwrap_or(word), base.is_some())
+    ends.iter().find_map(|end| word.strip_suffix(end))
 }
 
 /// One name, in lower case.
@@ -91,6 +92,16 @@ pub(super) struct Read {
     pub words: BTreeSet<String>,
 }
 
+/// Whether the words that come now may be a name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Closed,
+    /// Of a person, or they are a thing.
+    MaybeThing,
+    /// Only a person comes here.
+    Person,
+}
+
 /// Reads the names in one sentence.
 struct Reader<'a> {
     nature: &'a str,
@@ -100,55 +111,53 @@ struct Reader<'a> {
     whole: bool,
     read: Read,
     current: Vec<String>,
-    /// Another name may follow. `true`: only a person comes here. `false`: a thing may, as well.
-    open: Option<bool>,
+    list: List,
     /// A thing is described, so its words are no verbs: "the email Ben sent".
     thing: bool,
     /// A person was named and something else followed. What comes now may be what to say.
     over: bool,
 }
 
+/// Whether `word` puts a person after it in a sentence of some kind.
+fn introduces_somewhere(word: &str) -> bool {
+    let words = &TOOL_FACTS.people;
+    (words.introduce.values())
+        .chain(words.introduce_for.values().flat_map(BTreeMap::values))
+        .any(|introduce| introduce.contains(word))
+}
+
 impl Reader<'_> {
     fn end_name(&mut self) {
         let words = std::mem::take(&mut self.current);
-        if let Some(sure) = self.open.filter(|_| !words.is_empty()) {
+        if self.list != List::Closed && !words.is_empty() {
             self.read.names.push(Name {
                 parts: words.iter().flat_map(|word| parts(word)).collect(),
                 address: words.into_iter().find(|word| word.contains('@')),
-                sure,
+                sure: self.list == List::Person,
             });
         }
     }
 
     fn end_list(&mut self) {
         self.end_name();
-        self.open = None;
+        self.list = List::Closed;
         self.over |= !self.whole && self.read.names.iter().any(|name| name.sure);
     }
 
-    fn begin(&mut self, sure: bool) {
+    fn begin(&mut self, list: List) {
         self.end_name();
-        self.open = Some(sure);
+        self.list = list;
         self.thing = false;
     }
 
-    /// Whether `word` puts a person after it, in any sentence and in this one.
-    fn introduces(&self, word: &str) -> (bool, bool) {
+    /// Whether `word` puts a person after it in this sentence.
+    fn introduces_here(&self, word: &str) -> bool {
         let words = &TOOL_FACTS.people;
-        let any = (words.introduce.values())
-            .chain(
-                words
-                    .introduce_for
-                    .values()
-                    .flat_map(|by_verb| by_verb.values()),
-            )
-            .any(|introduce| introduce.contains(word));
+        let by_verb = words.introduce_for.get(self.nature);
         let here = (words.introduce.get(self.nature).into_iter())
-            .chain(
-                (words.introduce_for.get(self.nature)).and_then(|by_verb| by_verb.get(self.verb)),
-            )
+            .chain(by_verb.and_then(|by_verb| by_verb.get(self.verb)))
             .any(|introduce| introduce.contains(word));
-        (any, here && !(self.over && words.once.contains(word)))
+        here && !(self.over && words.once.contains(word))
     }
 
     /// Whether `word` begins what to say, or what the person just named is to do.
@@ -161,23 +170,22 @@ impl Reader<'_> {
             || (word == words.clause && (named || self.over))
             || (word == words.infinitive
                 && named
-                && self.open == Some(true)
-                && self.introduces(word).1)
+                && self.list == List::Person
+                && self.introduces_here(word))
     }
 
     fn word(&mut self, word: &str) {
         let words = &TOOL_FACTS.people;
-        let (any, here) = self.introduces(word);
         let verb = !self.thing && !self.over;
-        if here {
-            self.begin(true);
-        } else if any {
+        if self.introduces_here(word) {
+            self.begin(List::Person);
+        } else if introduces_somewhere(word) {
             self.end_list();
             self.thing = false;
         } else if words.determiners.contains(word) {
-            if self.open == Some(false) && !self.current.is_empty() {
+            if self.list == List::MaybeThing && !self.current.is_empty() {
                 // "Send Ana the plan": two things in a row, so the first is a person.
-                self.open = Some(true);
+                self.list = List::Person;
                 for name in &mut self.read.names {
                     name.sure = true;
                 }
@@ -190,19 +198,20 @@ impl Reader<'_> {
         } else if words.end.contains(word) || TOOL_FACTS.dates.begin_with(word) {
             self.end_list();
         } else if verb && words.take_a_person.contains(word) {
-            self.begin(true);
+            self.begin(List::Person);
         } else if verb && words.take_a_thing_too.contains(word) {
-            self.begin(false);
-        } else if self.open.is_some() {
+            self.begin(List::MaybeThing);
+        } else if self.list != List::Closed {
             self.current.push(word.to_owned());
         }
     }
 
     /// Somebody's thing means the person only when it is what a person wrote or arranged.
     fn owned(&mut self, owner: &str, thing: Option<&str>) {
-        self.current.push(owner.to_owned());
         let theirs = thing.is_some_and(|thing| TOOL_FACTS.people.belongings.contains(thing));
-        if self.open != Some(true) || !theirs {
+        if theirs && self.list == List::Person {
+            self.current.push(owner.to_owned());
+        } else {
             self.current.clear();
         }
         self.end_list();
@@ -222,7 +231,7 @@ pub(super) fn read(text: &str, nature: &str, verb: &str, whole: bool) -> Read {
             words: BTreeSet::new(),
         },
         current: Vec::new(),
-        open: None,
+        list: List::Closed,
         thing: false,
         over: false,
     };
@@ -243,14 +252,14 @@ pub(super) fn read(text: &str, nature: &str, verb: &str, whole: bool) -> Read {
             }
             break;
         }
-        let (base, owns) = owner(&word);
-        reader.read.words.extend(parts(base));
-        if owns {
+        let owner = strip_possessive(&word);
+        reader.read.words.extend(parts(owner.unwrap_or(&word)));
+        if let Some(owner) = owner {
             let next = match tokens.get(at + 1) {
                 Some(Token::Word(next)) => Some(next.to_lowercase()),
                 _ => None,
             };
-            reader.owned(base, next.as_deref());
+            reader.owned(owner, next.as_deref());
         } else {
             reader.word(&word);
         }
