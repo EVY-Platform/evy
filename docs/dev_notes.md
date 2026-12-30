@@ -398,6 +398,17 @@ cargo run --locked -p evy-host --example model_benchmark -- pages --split final
 cargo run --locked -p evy-host --example model_benchmark -- steer
 ```
 
+**Qwen with CatBoost against Laya.** `permission_comparison` gives the text of fictional commands, file steps and sites to both, and counts the checks each would miss and the questions it would add ([data and method](../training/permissions/comparison/README.md), [results](../training/permissions/reports/qwen-catboost-vs-laya.md)). It never runs a step. It needs a Mac with Apple silicon, Ollama 0.40 or later with the three models, and CatBoost's library. The held-out half takes about six minutes, nearly all of it Qwen's; `--kind command`, `--kind file` or `--kind site` runs one kind and `--skip qwen` or `--skip laya` leaves one out.
+
+```sh
+ollama pull qwen3.5:9b-mlx
+ollama pull laya:421m-english-mlx-fp16
+ollama pull laya:421m-typed-decisions-mlx-fp16
+scripts/fetch-classifier.sh
+cargo build --release --locked -p evy-host --bin evy-classifier
+cargo run --release --locked -p evy-host --example permission_comparison -- --split final
+```
+
 The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; the pre-push hook runs it. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:
 
 ```sh

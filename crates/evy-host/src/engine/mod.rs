@@ -83,7 +83,7 @@ pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
-/// The classifier as the engine starts it, for the test that measures it.
+/// The classifier as the engine starts it, for the test and the benchmark that measure it.
 #[cfg(feature = "test-support")]
 pub use classifier::program::Measured as MeasuredClassifier;
 pub use classifier::reference as permission_reference;

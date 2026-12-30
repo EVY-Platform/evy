@@ -1,5 +1,5 @@
-//! The model benchmark's entry point (`examples/model_benchmark`, re-exported as
-//! `evy_host::intent_benchmark`): the real extractor and the host matcher over JSON, without
+//! The entry point of the benchmarks (`examples/model_benchmark` and `examples/permission_comparison`,
+//! re-exported as `evy_host::intent_benchmark`): the real extractor and the host matcher over JSON, without
 //! making the engine's types public. An operation is decided by the decision table alone, without
 //! the classifier or the rules for a hook's check. Not for anything else.
 

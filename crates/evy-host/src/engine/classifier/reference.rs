@@ -1,8 +1,8 @@
 //! The training scripts' entry point (`training/permissions/host_ref.py`, through the
 //! `evy-permission-ref` binary, re-exported as `evy_host::engine::permission_reference`): the
 //! host's own head resolution, feature encoding, evidence rule and decision rule over JSON, so
-//! training measures exactly what the host runs without a second copy of the rules. Not for
-//! anything else.
+//! training measures exactly what the host runs without a second copy of the rules. The benchmark
+//! `examples/permission_comparison` asks it too. Not for anything else.
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
