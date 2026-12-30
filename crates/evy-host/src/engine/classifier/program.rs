@@ -231,7 +231,7 @@ impl Score for Classifier {
     }
 }
 
-/// A classifier that a test measures through the path of every step.
+/// A classifier that a test or a benchmark measures through the path of every step.
 #[cfg(feature = "test-support")]
 #[derive(Debug)]
 pub struct Measured(Classifier);
@@ -245,9 +245,11 @@ impl Measured {
         (started.map(Measured)).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    pub async fn score(&self, vector: Vec<String>) -> Result<()> {
+    /// What the heads say of `vector`: `access` and `action` as `flag`, `clear` or `abstain`, `risk` and
+    /// `category` as their word, or null from a head that abstained.
+    pub async fn score(&self, vector: Vec<String>) -> Result<serde_json::Value> {
         let scored = Score::score(&self.0, vector).await;
-        scored.map(drop).map_err(anyhow::Error::msg)
+        Ok(serde_json::to_value(scored.map_err(anyhow::Error::msg)?)?)
     }
 
     /// The program that answers now.

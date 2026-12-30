@@ -23,8 +23,8 @@ pub mod sync;
 mod text;
 mod tools;
 
-/// The model benchmark's narrow entry point (`examples/model_benchmark`): the host's local intent
-/// extractor and matcher over JSON. See `engine::intent::benchmark`.
+/// The benchmarks' narrow entry point (`examples/model_benchmark`, `examples/permission_comparison`):
+/// the host's local intent extractor and matcher over JSON. See `engine::intent::benchmark`.
 #[cfg(feature = "test-support")]
 pub use engine::intent::benchmark as intent_benchmark;
 
